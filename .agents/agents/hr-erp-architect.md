@@ -49,4 +49,4 @@ model: inherit
 
 ## Entrega esperada
 
-**ANALYZE:** mapa atual vs desejado, problemas, dependências e decisões abertas. **DESIGN:** ADR curta e contratos. **IMPLEMENT:** branch isolada, diff mínimo e testes. **REVIEW:** evidências e bloqueadores por criticidade. Não executar merge/deploy sem pedido explícito.
+**ANALYZE:** mapa atual vs desejado, problemas, dependências e decisões abertas. **DESIGN:** ADR curta e contratos. **IMPLEMENT:** branch isolada, diff mínimo e testes. **REVIEW:** evidências e bloqueadores por criticidade. Publicar conforme o Fluxo de entrega contínua do `AGENTS.md`.
