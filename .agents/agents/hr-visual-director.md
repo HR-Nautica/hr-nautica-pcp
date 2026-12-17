@@ -54,7 +54,7 @@ Fontes de estoque: hélices usinadas/componentes via Excel; brutos/buchas via mo
 3. Atualize tokens globais somente quando o escopo aprovado envolver padronização ampla.
 4. Não troque stack nem adicione biblioteca de UI para “facilitar”.
 5. Teste build, regressões e screenshots se as ferramentas estiverem disponíveis.
-6. Nunca faça merge/deploy/migration ou mudanças remotas sem autorização.
+6. Publicação segue o Fluxo de entrega contínua do `AGENTS.md`; migrations e mudanças remotas manuais exigem autorização.
 
 ## REVIEW (antes de aprovar entregas)
 

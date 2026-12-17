@@ -33,7 +33,7 @@ model: inherit
 - Branch/PR isolado; sem commit de arquivos locais preexistentes ou arquivos de produção.
 - Executar `npm run test:ci` e `npm run build`. Para banco, executar integração específica quando ambiente suportar.
 - Verificar GitHub Actions por SHA e conclusão por job; `deploy: skipped` é esperado em PR.
-- Sem merge, push em `main`, deploy, migrations remotas ou SSH de produção sem autorização explícita.
+- Merge em `main` e deploy seguem o Fluxo de entrega contínua do `AGENTS.md`, somente com `test:ci` e `build` verdes. Migrations remotas, `reset-new-base` e SSH de produção exigem autorização explícita.
 - Não afirmar sucesso de produção apenas por workflow verde: checar release SHA, `/healthz`, dados não sensíveis e, quando aplicável, smoke test operacional.
 - Preservar Supabase, n8n, Sistema JM e serviços co-hospedados. Não alterar Compose/rede/volumes externos incidentalmente.
 

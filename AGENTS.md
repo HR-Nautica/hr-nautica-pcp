@@ -8,7 +8,7 @@
 2. Leia as regras pertinentes em `.agents/rules/` antes de editar.
 3. Consulte o(s) especialista(s) correspondente(s) em `.agents/agents/` e produza um plano breve quando houver impacto de domínio, integração, navegação ou banco.
 4. Inspecione o código atual: **documentos de proposta não significam funcionalidades já implementadas**.
-5. Implemente de forma incremental, com testes, evidências e sem publicação automática de mudanças além do que o usuário autorizou.
+5. Implemente de forma incremental, com testes e evidências, e publique seguindo o **Fluxo de entrega contínua** abaixo.
 
 ## Orquestração por especialista
 
@@ -40,7 +40,7 @@ Se o ambiente não suportar subagentes automáticos, use os arquivos como **pap�
 - API: Node.js/Express; banco central PostgreSQL 17; sessões/autorização no servidor.
 - `server/database.js` concentra lógica relevante de transações de estoque/OP.
 - `public/js/remote-storage.js` mantém estado remoto versionado com conflitos; **não tratar localStorage como verdade oficial**.
-- **Estado dos PRs muda**: confirmar branch/commit real antes de propor merge; PR #3 foi deixado em homologação na revisão que originou este pacote.
+- **Estado do repositório muda**: confirmar branch/commit real (`git pull`) antes de editar.
 
 ## Produto-alvo (proposta, NÃO migração aprovada)
 
@@ -66,7 +66,19 @@ A Central de Estoque é a visão e a API agregadora; **não é autorização par
 9. A regra vigente no código para OP manual de hélices consome bruto na **criação**; o usuário manifestou intenção de usar OP só como acompanhamento. **É uma decisão pendente**: não mudar momento do consumo sem aprovação e testes transacionais.
 10. Multiusuário: sempre considerar concorrência, idempotência, permissões, falha de rede e reconciliação de estado.
 11. Alterações de UX/UI não podem mudar saldo, OP, importação, API ou permissões implicitamente.
-12. Sem merge, deploy, migrations ou mudanças no servidor de produção sem instrução explícita.
+12. Entrega contínua autorizada (ver seção abaixo). Continuam exigindo instrução explícita: workflow `reset-new-base`, migrations no banco de produção, SSH/alterações manuais no servidor, mudanças em segredos/`.env` e qualquer operação destrutiva de dados.
+
+## Fluxo de entrega contínua (autorizado pelo responsável em 2026-12-17)
+
+O sistema está em produção **sem usuários ativos**; o responsável valida cada mudança diretamente em produção, 1:1. Por isso, toda alteração solicitada é publicada automaticamente:
+
+1. Partir da `main` atualizada (`git pull`) e implementar a mudança com diff mínimo.
+2. Rodar `npm run test:ci` e `npm run build` localmente (e testes de domínio quando aplicável). Se falhar, corrigir antes de publicar — nunca publicar com teste vermelho.
+3. A `main` é protegida (exige PR, 0 aprovações): criar branch `claude/<assunto>`, commit com mensagem clara em português, `git push -u origin <branch>`, `gh pr create` e `gh pr merge --merge --delete-branch` imediatamente. Não alterar a proteção da branch.
+4. O merge dispara no GitHub Actions o `test` e, se passar, o `deploy` (com rollback automático se o health check não confirmar o SHA).
+5. Acompanhar a execução até o fim e reportar: commit/SHA, resultado de `test` e `deploy`, e o que o responsável deve conferir na tela.
+
+Quando houver usuários ativos, esta seção deve ser revista (merge manual após revisão humana).
 
 ## Contrato de conclusão de tarefa
 
