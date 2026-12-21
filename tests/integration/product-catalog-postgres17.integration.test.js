@@ -579,3 +579,29 @@ test('lista única das OCs em aberto da Brandex traz data, OC, código, descriç
   assert.ok(table[header+1][3].includes('NR 10'));
   assert.equal(table.at(-1)[4],400);
 });
+
+import { deactivateProduct, setProductStatus, setProductVisibility } from '../../server/product-catalog.js';
+test('inativo pode ficar oculto das telas, escolhido item a item, e reativar volta a exibir',async()=>{
+  await orderFixture('COQUILHA 02');
+  await registerBrutoModels({preview:false},'pcp');
+  const find=async sku=>(await admin.query('SELECT id,version,status,source_metadata FROM public.master_items WHERE primary_sku=$1',[sku])).rows[0];
+  const c23=await find('COQUILHA 23'),c22=await find('COQUILHA 22');
+  await deactivateProduct(c23.id,c23.version,'pcp',true);
+  await deactivateProduct(c22.id,c22.version,'pcp');
+  assert.deepEqual([(await find('COQUILHA 23')).source_metadata.hiddenWhenInactive,(await find('COQUILHA 22')).source_metadata.hiddenWhenInactive],[true,false]);
+  let rows=(await getBrutoAnalysis()).rows;
+  assert.equal(rows.some(row=>row.sku==='COQUILHA 23'),false);
+  assert.deepEqual(rows.filter(row=>row.sku==='COQUILHA 22').map(row=>row.registered),[false]);
+  const hidden=await find('COQUILHA 22');
+  await setProductVisibility(hidden.id,true,hidden.version,'pcp');
+  assert.equal((await getBrutoAnalysis()).rows.some(row=>row.sku==='COQUILHA 22'),false);
+  const back=await find('COQUILHA 22');
+  await setProductStatus(back.id,'active',back.version,'pcp');
+  const active=await find('COQUILHA 22');
+  assert.deepEqual([active.status,active.source_metadata.hiddenWhenInactive],['active',false]);
+  await assert.rejects(setProductVisibility(active.id,true,active.version,'pcp'),/Somente itens inativos/);
+  const c23now=await find('COQUILHA 23');
+  await updateProduct(c23now.id,{sku:'COQUILHA 23',description:'Hélice bruta COQUILHA 23',itemType:'Hélice bruta',family:'brutos',unit:'UN',status:'active',version:Number(c23now.version)},'pcp');
+  assert.equal((await find('COQUILHA 23')).source_metadata.hiddenWhenInactive,false);
+  assert.ok((await getBrutoAnalysis()).rows.some(row=>row.sku==='COQUILHA 23'&&row.registered));
+});

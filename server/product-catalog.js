@@ -108,27 +108,31 @@ export async function updateProduct(productId, data, username) {
     const product = (await client.query(updateSql, updateValues)).rows[0];
     if (!product) fail("Produto foi alterado por outro usuário.", "PRODUCT_VERSION_CONFLICT", 409);
     const fields=input.tinyFields??(input.tiny!==previous.tiny_import_enabled?(input.tiny?[...TINY_IMPORT_FIELDS]:[]):tinyImportFields(previous));
-    product.source_metadata=(await client.query("UPDATE public.master_items SET source_metadata=source_metadata||jsonb_build_object('tinyImportFields',$2::jsonb) WHERE id=$1 RETURNING source_metadata",[product.id,JSON.stringify(fields)])).rows[0].source_metadata;
+    // Ativo sempre aparece; inativo mantém a escolha anterior, salvo se o formulário enviar uma nova.
+    const hidden=input.status==='active'?false:data?.hideWhenInactive!==undefined?data.hideWhenInactive===true:previous.source_metadata?.hiddenWhenInactive===true;
+    product.source_metadata=(await client.query("UPDATE public.master_items SET source_metadata=source_metadata||jsonb_build_object('tinyImportFields',$2::jsonb,'hiddenWhenInactive',$3::boolean) WHERE id=$1 RETURNING source_metadata",[product.id,JSON.stringify(fields),hidden])).rows[0].source_metadata;
     return product;
   }); } catch (error) { if (error?.code === "23505") fail("SKU já cadastrado.", "PRODUCT_SKU_CONFLICT", 409); throw error; }
 }
 
-export async function deactivateProduct(productId, expectedVersion, username) {
+// Item inativo pode ficar oculto das telas (source_metadata.hiddenWhenInactive), escolhido item a item (21/12/2026).
+// Continua no histórico, nas OPs e no banco; reativar volta a exibir.
+export async function deactivateProduct(productId, expectedVersion, username, hide = false) {
   const expected=Number(expectedVersion);
   if (!Number.isInteger(expected) || expected<1) fail("Versão inválida.");
   return transaction(async client=>{
-    const result=(await client.query("UPDATE public.master_items SET status='inactive',version=version+1,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1 AND version=$2 RETURNING *",[id(productId),expected,actor(username)])).rows[0];
+    const result=(await client.query("UPDATE public.master_items SET status='inactive',source_metadata=source_metadata||jsonb_build_object('hiddenWhenInactive',$4::boolean),version=version+1,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1 AND version=$2 RETURNING *",[id(productId),expected,actor(username),hide===true])).rows[0];
     if(!result) fail("Produto não encontrado ou alterado por outro usuário.","PRODUCT_VERSION_CONFLICT",409);
     return result;
   });
 }
 
-export async function setProductStatus(productId,status,expectedVersion,username){
+export async function setProductStatus(productId,status,expectedVersion,username,hide=false){
   if(!['active','inactive'].includes(status))fail('Status inválido.');
   const expected=Number(expectedVersion);
   if(!Number.isInteger(expected)||expected<1)fail('Versão inválida.');
   return transaction(async client=>{
-    const product=(await client.query("UPDATE public.master_items SET status=$1,version=version+1,updated_at=clock_timestamp(),updated_by=$2 WHERE id=$3 AND version=$4 RETURNING *",[status,actor(username),id(productId),expected])).rows[0];
+    const product=(await client.query("UPDATE public.master_items SET status=$1,source_metadata=source_metadata||jsonb_build_object('hiddenWhenInactive',$5::boolean),version=version+1,updated_at=clock_timestamp(),updated_by=$2 WHERE id=$3 AND version=$4 RETURNING *",[status,actor(username),id(productId),expected,status==='inactive'&&hide===true])).rows[0];
     if(!product)fail('Produto não encontrado ou alterado por outro usuário.','PRODUCT_VERSION_CONFLICT',409);
     return product;
   });
@@ -186,4 +190,17 @@ export async function addRoutingStep(productId, data, username) {
 export async function deleteRoutingStep(productId, routingId, expectedVersion) {
   const expected=Number(expectedVersion); if(!Number.isInteger(expected)||expected<1) fail("Versão inválida.");
   return withConnection(async client=>(await client.query("DELETE FROM public.product_routing_steps WHERE id=$1 AND product_id=$2 AND version=$3 RETURNING id",[id(routingId,"vínculo da etapa"),id(productId,"produto"),expected])).rows[0]||fail("Etapa do produto não encontrada ou alterada por outro usuário.","ROUTING_VERSION_CONFLICT",409));
+}
+
+export async function setProductVisibility(productId, hidden, expectedVersion, username) {
+  const expected=Number(expectedVersion);
+  if(!Number.isInteger(expected)||expected<1)fail('Versão inválida.');
+  if(typeof hidden!=='boolean')fail('Informe se o item deve ficar oculto.');
+  return transaction(async client=>{
+    const current=(await client.query('SELECT status,version FROM public.master_items WHERE id=$1 FOR UPDATE',[id(productId)])).rows[0];
+    if(!current)fail('Produto não encontrado.','PRODUCT_NOT_FOUND',404);
+    if(Number(current.version)!==expected)fail('Produto foi alterado por outro usuário.','PRODUCT_VERSION_CONFLICT',409);
+    if(hidden&&current.status!=='inactive')fail('Somente itens inativos podem ser ocultados.');
+    return (await client.query("UPDATE public.master_items SET source_metadata=source_metadata||jsonb_build_object('hiddenWhenInactive',$2::boolean),version=version+1,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1 RETURNING *",[id(productId),hidden,actor(username)])).rows[0];
+  });
 }

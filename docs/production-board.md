@@ -99,3 +99,7 @@ Decisões do responsável: quantidade pela regra de meses de cobertura; OC regis
 - Leitura da planilha real: 84 lotes (56 hélices, 28 coquilhas), nenhum ignorado.
 
 Rollback: reverter o commit. OPs e lotes importados permanecem em `app_state` e continuam visíveis na lista de OPs; não apagar sem transação compensatória aprovada.
+
+## Itens inativos ocultos (21/12/2026)
+
+Ao desativar um produto, a opção **Ocultar este item das telas** grava `source_metadata.hiddenWhenInactive`. Oculto, ele sai da lista de Produtos (caixa **Mostrar inativos ocultos** reexibe), das escolhas de BOM e da Análise de Brutos. No menu da linha de um inativo: **Ocultar das telas** / **Mostrar nas telas**; no cadastro, **Se inativo, ocultar das telas**. Reativar sempre volta a exibir. Continua no banco, no histórico e nas OPs.

@@ -137,7 +137,9 @@ export function buildBrutoRows(context) {
   const models = new Set(BRUTO_MODEL_CODES);
   const listed = new Set([...BRUTO_MODEL_CODES, ...(context.codes ?? []).map(normalizeIdentifier)]);
   const { groups } = groupBrutos({ ...context, codes: [...listed] });
-  return rankBrutoRows([...groups.values()].filter(group => listed.has(normalizeIdentifier(group.code))).map(group => {
+  // Bruto inativo marcado como oculto não aparece (sem cadastro ativo com o mesmo código).
+  const hidden = context.hiddenCodes ?? new Set();
+  return rankBrutoRows([...groups.values()].filter(group => listed.has(normalizeIdentifier(group.code)) && (group.product || !hidden.has(normalizeIdentifier(group.code)))).map(group => {
     const own = models.has(normalizeIdentifier(group.code));
     const months = context.targetMonths ?? 2;
     // Regras do responsável (21/12/2026):
@@ -263,7 +265,8 @@ export async function getBrutoAnalysis() {
     for (const [code, skus] of Object.entries(links)) bruteLinks[code] = [...new Set([...(bruteLinks[code] ?? []), ...skus])];
     const codes = [...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {}), ...(opsImport?.codes ?? [])];
     const onOrder = await readOnOrder(client);
-    const rows = buildBrutoRows({ items, orders, brutoLots, brutoProducts, bruteLinks, codes, onOrder, targetMonths: settings.parameters.targetMonths });
+    const hiddenCodes = new Set((await client.query("SELECT primary_sku_normalized FROM public.master_items WHERE status='inactive' AND item_type='Hélice bruta' AND source_metadata->>'hiddenWhenInactive'='true'")).rows.map(row => row.primary_sku_normalized));
+    const rows = buildBrutoRows({ items, orders, brutoLots, brutoProducts, bruteLinks, codes, onOrder, hiddenCodes, targetMonths: settings.parameters.targetMonths });
     return {
       ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
       initialImport: Boolean(initial),
