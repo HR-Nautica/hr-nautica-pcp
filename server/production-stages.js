@@ -27,3 +27,10 @@ export const BRUTO_MODEL_CODES = Object.freeze([
   ...Array.from({ length: 22 }, (_, index) => `COQUILHA ${String(index + 2).padStart(2, '0')}`),
   'INJETADA'
 ]);
+
+// OP de bucha (decisão do responsável em 21/12/2026): Usinagem → Vulcanização → Em retrabalho → Finalizada.
+// Finalizada é o estoque físico: apontar "Em retrabalho" credita as aprovadas no saldo da bucha.
+export const BUCHA_STAGES = Object.freeze(['Usinagem', 'Vulcanização', 'Em retrabalho']);
+export function buchaRouting() {
+  return BUCHA_STAGES.map((name, index) => ({ id: null, sequence: index + 1, code: `BUC-${String(index + 1).padStart(2, '0')}`, name, instructions: null }));
+}

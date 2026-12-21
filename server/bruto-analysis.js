@@ -190,7 +190,7 @@ export function parseCoverageSheet(buffer) {
     // Célula vazia é "sem valor", nunca zero (cobertura vazia não pode disparar compra).
     const number = label => { const at = col(label); const raw = at < 0 ? null : row[at]; if (raw === null || raw === undefined || String(raw).trim() === '') return null; const value = Number(raw); return Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null; };
     helices.push({ sku, description: String(row[col('produto')] ?? '').trim() || null, bruto_code: code, monthly: number('media mensal'),
-      coverage: number('cobertura est. virtual'), colocar_op: number('colocar op') });
+      coverage: number('cobertura est. virtual'), colocar_op: number('colocar op'), prio2: number('prio2'), stock_one: number('estoque 1') });
   }
   if (!helices.length) throw new CatalogError('Nenhuma hélice com Código Bruto encontrada na aba Cobertura.');
   return { sheetName, helices, codes: [...new Set(helices.map(item => item.bruto_code))] };
@@ -205,13 +205,15 @@ export function mergePlanilhaAverages(items, planilha) {
     const known = item.monthly_average !== null && item.monthly_average !== undefined;
     // Sem média do Tiny, a hélice usa média, cobertura virtual e Colocar OP da aba Cobertura.
     return known || !entry || entry.monthly === null ? { ...item, average_source: 'tiny' }
-      : { ...item, monthly_average: entry.monthly, coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null, average_source: 'planilha' };
+      : { ...item, monthly_average: entry.monthly, coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null,
+        prio2: entry.prio2 ?? null, stock_one_quantity: entry.stock_one ?? null, average_source: 'planilha' };
   });
   const present = new Set(items.map(item => normalizeIdentifier(item.primary_sku)));
   for (const entry of planilha.helices) {
     if (present.has(normalizeIdentifier(entry.sku))) continue;
     merged.push({ id: 'planilha:' + normalizeIdentifier(entry.sku), primary_sku: entry.sku, description: entry.description, monthly_average: entry.monthly,
-      coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null, raw_products: [], average_source: 'planilha' });
+      coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null, prio2: entry.prio2 ?? null, stock_one_quantity: entry.stock_one ?? null,
+      raw_products: [], average_source: 'planilha' });
   }
   const links = {};
   for (const entry of planilha.helices) (links[entry.bruto_code] ??= []).push(entry.sku);

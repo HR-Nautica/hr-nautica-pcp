@@ -327,6 +327,7 @@ export function buildProductionBoard({ items, orders, brutoLots = [], brutoProdu
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
   const active = [], unmapped = [];
   for (const order of orders) {
+    if (order.kind === 'bucha') continue; // buchas têm análise e OPs próprias
     if (order.kind === 'bruto' && order.status === 'completed') continue;
     if (order.status === 'completed' && !(Date.parse(order.finished_at) >= cutoff)) continue;
     const stage = boardStageOf(order);

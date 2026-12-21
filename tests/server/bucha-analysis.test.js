@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import XLSX from 'xlsx';
+import { buildBuchaRows, parseBuchaSheet, validateBuchaSettings } from '../../server/bucha-analysis.js';
+import { buchaRouting } from '../../server/production-stages.js';
+
+export function buchaWorkbook() {
+  const head = ['Cód', 'Descrição', 'Retrabalho', 'Para Vulcanizar', 'Finalizada', 'Total', 'OP em aberto', 'Total + OP', 'Consumo mensal', 'Sugestão OP', 'Qtd. OP', 'Nec. crítica', 'Urgente?', 'Cobertura', 'Chave', 'Ordem', null,
+    'Código hélice', 'Hélice', 'Bucha', 'Buchas por hélice', 'Média', 'Consumo', 'Cobertura hélice', 'Nec', null,
+    'Cód bucha', 'Descrição', 'Diâmetro latão', 'Comp. bucha (mm)', 'Consumo/peça (mm)', 'Peças/barra', 'OP em aberto (pç)', 'Necessidade (m)', null,
+    'Diâmetro', 'SKU Tiny', 'Estoque (m)', 'Necessidade OP (m)', 'Saldo (m)', 'Barras a comprar', 'Status'];
+  const line = (left, helice = [], latao = [], resumo = []) => {
+    const row = Array(42).fill(null);
+    left.forEach((value, index) => { row[index] = value; });
+    helice.forEach((value, index) => { row[17 + index] = value; });
+    latao.forEach((value, index) => { row[26 + index] = value; });
+    resumo.forEach((value, index) => { row[35 + index] = value; });
+    return row;
+  };
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+    ['ESTOQUE DE BUCHAS POR PROCESSO'],
+    ['Data inventário:', 46373, null, 'Cobertura (meses):', 2, ...Array(22).fill(null), 'Comp. barra (m):', 3, 'Sobremetal corte (mm):', 4],
+    [],
+    head,
+    line(['HR BH 001', 'BUCHA (3/4 x 78) PARA HÉLICE YAMAHA 15 HP', 0, 1034, 117], ['HR HY 008', 'HÉLICE YAMAHA 15', 'BUCHA (3/4 x 78) PARA HÉLICE YAMAHA 15 HP', 1], ['HR BH 001', 'B1', '3/4"', 78], ['3/4"', 'HR LR 007', null]),
+    line(['HR BH 008', 'BUCHA (7/8 x 80) PARA HÉLICE MERCURY 15 HP', 5, 0, 231], ['HR HM 005', 'HÉLICE MERCURY 15', 'BUCHA (7/8 x 80) PARA HÉLICE MERCURY 15 HP', 1], ['HR BH 008', 'B8', '7/8"', 80], ['7/8"', 'HR LR 001', 10]),
+    line(['Total'], ['HR HY 001', 'SEM', 'N/A', 1], ['Total']),
+    [], ['ORDENS DE PRODUÇÃO DE BUCHA'], [],
+    ['Data Pedido', 'OP', 'Prio', 'Decrição', 'Código (SKU)', 'ENTREGUE', 'Qtde', 'Data Entrega'],
+    [46337, '002/26_01', 6, 'B1', 'HR BH 001', null, 681, null],
+    [46337, '001/26', null, 'B1', 'HR BH 001', 46343, 500, 46343],
+    [46364, '019/26', 1, 'B8', 'HR BH 008', '', 250, null]
+  ]), 'Estoque Buchas');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+test('aba Estoque Buchas: buchas por situação, hélice → bucha, latão e OPs em aberto', () => {
+  const parsed = parseBuchaSheet(buchaWorkbook());
+  assert.deepEqual(parsed.params, { targetMonths: 2, barMeters: 3, allowanceMm: 4 });
+  assert.deepEqual(parsed.buchas.map(item => [item.code, item.retrabalho, item.para_vulcanizar, item.finalizada]), [['HR BH 001', 0, 1034, 117], ['HR BH 008', 5, 0, 231]]);
+  assert.deepEqual(parsed.helices, [{ sku: 'HR HY 008', bucha_code: 'HR BH 001', per_helice: 1 }, { sku: 'HR HM 005', bucha_code: 'HR BH 008', per_helice: 1 }]);
+  assert.deepEqual(parsed.pieces.map(item => [item.bucha_code, item.diameter, item.length_mm]), [['HR BH 001', '3/4"', 78], ['HR BH 008', '7/8"', 80]]);
+  assert.deepEqual(parsed.latao.map(item => [item.diameter, item.sku, item.stock_m]), [['3/4"', 'HR LR 007', null], ['7/8"', 'HR LR 001', 10]]);
+  assert.deepEqual(parsed.openOps.map(op => [op.number, op.code, op.quantity, op.ordered_at]), [['002/26_01', 'HR BH 001', 681, '2026-11-11'], ['019/26', 'HR BH 008', 250, '2026-12-08']]);
+  assert.equal(parsed.deliveredOps, 1);
+});
+
+test('análise de bucha reproduz a planilha: sugestão em dezenas, necessidade crítica, urgência e latão', () => {
+  const parsed = parseBuchaSheet(buchaWorkbook());
+  const products = [{ id: 'B1', primary_sku: 'HR BH 001', primary_sku_normalized: 'HR BH 001', status: 'active', item_type: 'Bucha', stock_authority: 'erp', physical_quantity: '117' },
+    { id: 'B8', primary_sku: 'HR BH 008', primary_sku_normalized: 'HR BH 008', status: 'active', item_type: 'Bucha', stock_authority: 'erp', physical_quantity: '231' }];
+  const order = (id, product, stage, quantity) => ({ id, kind: 'bucha', product_id: product, status: 'open', completed_stage_count: stage - 1, remaining_quantity: quantity });
+  const items = [{ primary_sku: 'HR HY 008', monthly_average: 829.2, prio2: 0, stock_one_quantity: 73 }, { primary_sku: 'HR HM 005', monthly_average: 395.3, prio2: 0.2, stock_one_quantity: 104 }];
+  const { rows, latao } = buildBuchaRows({ buchas: parsed.buchas, products, items, links: parsed.helices, pieces: parsed.pieces, latao: parsed.latao,
+    orders: [order('a', 'B1', 2, 1034), order('b', 'B1', 1, 681), order('c', 'B8', 1, 708), order('d', 'B8', 3, 5)], settings: { targetMonths: 2, barMeters: 3, allowanceMm: 4, latao: { '3/4"': 20 } } });
+  const b1 = rows.find(row => row.code === 'HR BH 001'), b8 = rows.find(row => row.code === 'HR BH 008');
+  assert.deepEqual([b1.finalizada, b1.usinagem, b1.vulcanizacao, b1.in_production, b1.need, b1.coverage, b1.virtual_coverage, b1.critical, b1.urgent], [117, 681, 1034, 1715, 0, 0.1, 2.2, 756.2, false]);
+  assert.deepEqual([b8.need, b8.critical, b8.urgent, b8.priority], [0, 291.3, true, 1]);
+  const l34 = latao.find(row => row.diameter === '3/4"'), l78 = latao.find(row => row.diameter === '7/8"');
+  assert.deepEqual([l34.stock_m, l34.need_m, l34.balance_m, l34.bars, l34.status], [20, 55.842, -35.842, 12, 'COMPRAR']);
+  assert.deepEqual([l78.need_m, l78.balance_m, l78.bars], [59.472, -49.472, 17]);
+  assert.equal(rows.find(row => row.code === 'HR BH 001').latao[0].pieces_per_bar, 36);
+});
+
+test('roteiro e parâmetros da bucha', () => {
+  assert.deepEqual(buchaRouting().map(step => step.name), ['Usinagem', 'Vulcanização', 'Em retrabalho']);
+  assert.throws(() => validateBuchaSettings({ targetMonths: 0 }));
+  assert.throws(() => validateBuchaSettings({ targetMonths: 2, latao: { '3/4"': -1 } }));
+  assert.deepEqual(validateBuchaSettings({ targetMonths: 2, latao: { '3/4"': 12.5, '7/8"': null } }).latao, { '3/4"': 12.5 });
+});

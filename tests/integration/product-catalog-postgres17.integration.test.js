@@ -605,3 +605,53 @@ test('inativo pode ficar oculto das telas, escolhido item a item, e reativar vol
   assert.equal((await find('COQUILHA 23')).source_metadata.hiddenWhenInactive,false);
   assert.ok((await getBrutoAnalysis()).rows.some(row=>row.sku==='COQUILHA 23'&&row.registered));
 });
+
+import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../../server/bucha-analysis.js';
+function buchaSheet(){
+  const row=(left,helice=[],latao=[],resumo=[])=>{const r=Array(42).fill(null);left.forEach((v,i)=>{r[i]=v;});helice.forEach((v,i)=>{r[17+i]=v;});latao.forEach((v,i)=>{r[26+i]=v;});resumo.forEach((v,i)=>{r[35+i]=v;});return r;};
+  const head=row(['Cód','Descrição','Retrabalho','Para Vulcanizar','Finalizada'],['Código hélice','Hélice','Bucha','Buchas por hélice'],['Cód bucha','Descrição','Diâmetro latão','Comp. bucha (mm)'],['Diâmetro','SKU Tiny','Estoque (m)']);
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[],['x',null,null,'Cobertura (meses):',2],[],head,
+    row(['HR BH 001','BUCHA YAMAHA 15',3,100,40],['HE','Hélice teste','BUCHA YAMAHA 15',1],['HR BH 001','B1','3/4"',78],['3/4"','HR LR 007',null]),
+    row(['HR BH 002','BUCHA YAMAHA 25',0,0,0],[],['HR BH 002','B2','7/8"',73.8],['7/8"','HR LR 001',null]),
+    row(['Total']),[],
+    ['Data Pedido','OP','Prio','Decrição','Código (SKU)','ENTREGUE','Qtde','Data Entrega'],[46337,'002/26_01',1,'BUCHA YAMAHA 15','HR BH 001',null,60,null]]),'Estoque Buchas');
+  return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+}
+test('buchas: cadastro, carga inicial, análise como a planilha, OP com crédito na Finalizada e latão',async()=>{
+  await orderFixture('COQUILHA 02');
+  const file=buchaSheet();
+  assert.equal((await getBuchaAnalysis()).planilha,null);
+  await loadBuchaPlanilha(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  const before=await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  assert.ok(before.blocked.some(item=>/sem cadastro/i.test(item.reason)));
+  const reg=await registerBuchaModels({preview:false},'pcp');
+  assert.deepEqual(reg.created.map(item=>item.primary_sku).sort(),['HR BH 001','HR BH 002']);
+  const preview=await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  assert.deepEqual([preview.blocked.length,preview.byStage.map(stage=>stage.pieces),preview.finalizada.pieces],[0,[60,100,3],40]);
+  await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:preview.planToken});
+  assert.equal((await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:preview.planToken})).idempotent,true);
+  let analysis=await getBuchaAnalysis();
+  let b1=analysis.rows.find(row=>row.code==='HR BH 001');
+  // HE: média 5 (Tiny), Estoque 1 = -10 → Prio2 < 1 → crítica = 1 × (5 − (−10)) = 15.
+  assert.deepEqual([b1.finalizada,b1.usinagem,b1.vulcanizacao,b1.retrabalho,b1.consumption,b1.coverage,b1.critical,b1.urgent,b1.need],[40,60,100,3,5,8,15,false,0]);
+  const l34=analysis.latao.find(row=>row.diameter==='3/4"');
+  assert.deepEqual([l34.need_m,l34.status],[4.92,'COMPRAR']);
+  await saveBuchaSettings({parameters:{targetMonths:50,barMeters:3,allowanceMm:4,latao:{'3/4"':10}},version:0},'pcp');
+  analysis=await getBuchaAnalysis();b1=analysis.rows.find(row=>row.code==='HR BH 001');
+  assert.deepEqual([b1.need,analysis.latao.find(row=>row.diameter==='3/4"').status],[50,'OK']);
+  const {order}=await openBuchaOrder(b1.product_id,{quantity:10,requestId:'ab'.repeat(16)},'pcp');
+  assert.deepEqual([order.number.startsWith('OPBU-'),order.current_stage.name],[true,'Usinagem']);
+  const stock=async()=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[b1.product_id])).rows[0].physical_quantity);
+  let version=1;
+  for(const [index,approved] of [[0,10],[1,9],[2,9]].entries()){
+    const result=await executeHeliceOrder(order.id,{action:'report',requestId:String(index+1).repeat(32).slice(0,32).replace(/./g,(c,i)=>'cdef'[index]),version,approved:approved[1],scrap:index===1?1:0,waiting:0,location:''},'pcp');
+    version=result.order.version;
+  }
+  assert.equal(await stock(),49);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='CREDIT_BUCHA'")).rows[0].total,1);
+  const board=await getProductionBoard();
+  assert.ok(!board.stages.flatMap(stage=>stage.cards).some(card=>card.sku==='HR BH 001'));
+  const other=buchaSheet();
+  assert.equal((await importBuchaStart(other,{actor:'pcp',fileName:'Outra.xlsm',preview:false,expectedPlan:preview.planToken})).idempotent,true);
+});
