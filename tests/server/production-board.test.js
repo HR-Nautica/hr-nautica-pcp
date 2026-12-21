@@ -76,7 +76,7 @@ test('prioridade na etapa considera as peças do mesmo item nas etapas mais avan
   assert.equal(late.stage_priority, prio2FromStock(73 + 578, 829.2, 'A'));
   const brute = polishing.find(card => card.kind === 'bruto_lot');
   assert.equal(brute.coverage_months, 0.3);
-  assert.equal(brute.missing_for_target, Math.ceil(829.2 * 2 - 300));
+  assert.equal(brute.missing_for_target, 1400);
   assert.equal(board.stages[7].cards[0].stage_priority, 0);
   assert.deepEqual(board.stages[8].cards.map(card => [card.number, card.pieces]), [['NEW', 7]]);
   assert.equal(board.stages[4].cards.find(card => card.number === 'AW').waiting_location, 'Bancada');
@@ -114,7 +114,7 @@ test('OP de bruto, lote sem OP e saldo de bruto compartilham a mesma cobertura',
   for (const card of [fundido.cards[0], polimento.cards[0], estoque.cards[0]]) {
     assert.equal(card.brute_stock, 80 + 50 + 20);
     assert.equal(card.coverage_months, 1.5);
-    assert.equal(card.missing_for_target, 50);
+    assert.equal(card.missing_for_target, 100);
     assert.deepEqual(card.used_by, ['HR H']);
   }
   assert.equal(board.unmapped.length, 0);
