@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { executeHeliceOrder } from '../helice-order-execution.js';
-import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder } from '../production-board.js';
+import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
 import { getBrutoAnalysis, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
@@ -48,6 +48,11 @@ for (const preview of [true, false]) {
       }
       res.json({ ok: true, ...await importBrutoOps(Buffer.from(fileBase64, 'base64'), { actor: actor(req), fileName, preview, expectedPlan }) });
     } catch (error) { reply(error, res, next); }
+  });
+}
+for (const preview of [true, false]) {
+  router.post(preview ? '/board/reset/preview' : '/board/reset', async (req, res, next) => {
+    try { res.json({ ok: true, ...await resetManualProduction({ preview, expectedPlan: req.body?.expectedPlan, reason: req.body?.reason }, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
 router.get('/board/brutos/products', async (_req, res, next) => {

@@ -10,7 +10,8 @@ async function renderBrutoAnalysis() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-brutos') return;
   const host = $('content');
   const months = data.parameters.targetMonths;
-  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  $('bruto-reset').onclick = () => renderProductionReset();
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
   $('bruto-planilha').onclick = () => renderBrutoPlanilha();
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();
