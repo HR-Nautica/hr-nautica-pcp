@@ -51,7 +51,9 @@ test('necessidade reproduz a coluna Produzir: média × meses − estoque − pr
   const coquilha = target['COQUILHA 06'];
   assert.deepEqual([coquilha.casting, coquilha.polishing, coquilha.in_production, coquilha.coverage, coquilha.issue], [200, 311, 511, 1.2, null]);
   assert.equal(target.INJETADA.registered, false);
-  assert.equal(target['NR 10'].supplier, true);
+  assert.equal(target['NR 10'], undefined);
+  assert.equal(Object.keys(target).length, 23);
+  assert.equal(target['COQUILHA 23'].registered, false);
   assert.deepEqual(buildBrutoRows({ ...context, targetMonths: 2 }).map(row => row.sku).slice(0, 2), ['INJETADA', 'COQUILHA 06']);
 });
 

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { executeHeliceOrder } from '../helice-order-execution.js';
 import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder } from '../production-board.js';
-import { getBrutoAnalysis, importBrutoOps } from '../bruto-analysis.js';
+import { getBrutoAnalysis, importBrutoOps, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
@@ -20,6 +20,11 @@ router.get('/board/helices', async (_req, res, next) => {
 router.get('/analysis/brutos', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
 });
+for (const preview of [true, false]) {
+  router.post(preview ? '/analysis/brutos/register/preview' : '/analysis/brutos/register', async (req, res, next) => {
+    try { res.json({ ok: true, ...await registerBrutoModels({ preview }, actor(req)) }); } catch (error) { reply(error, res, next); }
+  });
+}
 router.put('/analysis/brutos/parameters', async (req, res, next) => {
   try { res.json({ ok: true, ...await saveBrutoSettings(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
 });

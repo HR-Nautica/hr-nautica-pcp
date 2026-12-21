@@ -5,6 +5,7 @@ import { CatalogError } from './product-catalog.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { readHeliceOrders } from './helice-order-store.js';
 import { readBrutoSettings } from './bruto-settings.js';
+import { BRUTO_MODEL_CODES } from './production-stages.js';
 import {
   BRUTO_LOT_PREFIX, boardStageOf, brutoStockIssue, groupBrutos, normalizeIdentifier,
   readBrutoProducts, readImport, readOpenBrutoLots
@@ -130,9 +131,11 @@ export function rankBrutoRows(rows) {
   }).map((row, index) => ({ ...row, priority: index + 1 }));
 }
 
+// Linhas = os 23 modelos de bruto (BRUTO_MODEL_CODES), com ou sem cadastro.
 export function buildBrutoRows(context) {
-  const { groups } = groupBrutos(context);
-  return rankBrutoRows([...groups.values()].map(group => ({
+  const models = new Set(BRUTO_MODEL_CODES);
+  const { groups } = groupBrutos({ ...context, codes: [...BRUTO_MODEL_CODES, ...(context.codes ?? [])] });
+  return rankBrutoRows([...groups.values()].filter(group => models.has(normalizeIdentifier(group.code))).map(group => ({
     key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
     registered: Boolean(group.product), issue: group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
     supplier: isSupplierCode(group.code), physical: group.physical, casting: group.casting, polishing: group.polishing,
@@ -153,8 +156,42 @@ export async function getBrutoAnalysis() {
     const rows = buildBrutoRows({ items: analysis.items, orders, brutoLots, brutoProducts, bruteLinks: initial?.brute_links ?? {},
       codes: opsImport?.codes ?? [], targetMonths: settings.parameters.targetMonths });
     return {
-      ...settings, rows, pendingBrutoLots: brutoLots.length,
+      ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
       opsImport: opsImport ? { fileName: opsImport.file_name, importedAt: opsImport.imported_at, importedBy: opsImport.imported_by, totals: opsImport.totals } : null
     };
+  });
+}
+
+// Cadastra, numa única transação, os modelos de bruto que ainda não existem como Hélice bruta.
+// Produto novo: família brutos, unidade UN, estoque físico 0 controlado pelo ERP (como Cadastros → Produtos).
+async function planBrutoRegistration(client) {
+  const found = (await client.query(`SELECT id,primary_sku,primary_sku_normalized,item_type,status FROM public.master_items
+    WHERE primary_sku_normalized=ANY($1::text[])`, [BRUTO_MODEL_CODES])).rows;
+  const byCode = new Map(found.map(row => [row.primary_sku_normalized, row]));
+  const create = [], existing = [], conflicts = [];
+  for (const code of BRUTO_MODEL_CODES) {
+    const row = byCode.get(code);
+    if (!row) create.push(code);
+    else if (row.item_type === 'Hélice bruta' && row.status === 'active') existing.push(code);
+    else conflicts.push({ code, reason: row.status !== 'active' ? 'Produto inativo com este SKU: reative em Cadastros → Produtos.' : `SKU já usado por um produto do tipo ${row.item_type}.` });
+  }
+  return { create, existing, conflicts };
+}
+export async function registerBrutoModels({ preview = true } = {}, actor) {
+  if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.');
+  if (preview) return withConnection(planBrutoRegistration);
+  return transaction(async client => {
+    await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    const plan = await planBrutoRegistration(client);
+    const created = [];
+    for (const code of plan.create) {
+      const product = (await client.query(`INSERT INTO public.master_items (primary_sku,family,description,unit,status,item_type,basic_characteristics,tiny_import_enabled,created_by,updated_by)
+        VALUES ($1,'brutos',$2,'UN','active','Hélice bruta','{}'::jsonb,false,$3,$3) RETURNING id,primary_sku`, [code, 'Hélice bruta ' + code, actor])).rows[0];
+      await client.query("INSERT INTO public.product_stock_balances(product_id,stock_authority,updated_by) VALUES($1,'erp',$2)", [product.id, actor]);
+      created.push(product);
+    }
+    if (created.length) await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,1,$3,$4,clock_timestamp())',
+      ['hrn_bruto_models_v1', 'REGISTER_BRUTOS', JSON.stringify({ created }), actor]);
+    return { ...plan, created };
   });
 }
