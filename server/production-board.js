@@ -5,6 +5,7 @@ import { CatalogError } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
+import { readBrutoSettings } from './bruto-settings.js';
 import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
 
 export { FINISHED_STAGE, PRODUCTION_STAGES, standardRouting, brutoRouting };
@@ -121,7 +122,7 @@ async function matchProducts(client, codes, itemType) {
 }
 const matchHelices = (client, skus) => matchProducts(client, skus, 'Hélice usinada');
 
-async function readImport(client) {
+export async function readImport(client) {
   const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [IMPORT_KEY])).rows[0];
   return row ? JSON.parse(row.value) : null;
 }
@@ -250,11 +251,73 @@ const sumAverages = list => {
   return known.length ? known.reduce((sum, item) => sum + Number(item.monthly_average), 0) : null;
 };
 
+// Agrupa por bruto (produto cadastrado ou, sem cadastro, código da planilha) o saldo físico, as peças em
+// fundição/polimento (OPs e lotes) e a média das hélices que usam o bruto (BOM ou vínculo da aba Cobertura).
+// Necessidade = arredondar para cima em centenas(média × meses − estoque − produzindo), como a aba BRUTO (coluna F).
+export function groupBrutos({ items, orders = [], brutoLots = [], brutoProducts = [], bruteLinks = {}, codes = [], targetMonths = BRUTO_TARGET_MONTHS }) {
+  const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
+  const productById = new Map(brutoProducts.map(product => [product.id, product]));
+  const productByCode = new Map(brutoProducts.map(product => [normalizeIdentifier(product.primary_sku), product]));
+  const entries = [
+    ...orders.map(({ order, stage, pieces }) => ({
+      key: 'p:' + order.product_id, product: productById.get(order.product_id), code: normalizeIdentifier(order.origin?.code ?? order.sku),
+      card: { kind: 'bruto', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku, description: order.description,
+        stage, pieces, status: order.status, waiting_location: order.waiting_location ?? null, origin: order.origin?.type ?? 'sistema' }
+    })),
+    ...brutoLots.map(lot => {
+      const product = productByCode.get(lot.code);
+      return { key: product ? 'p:' + product.id : 'c:' + lot.code, product, code: lot.code,
+        card: { kind: 'bruto_lot', id: lot.id, number: lot.number, product_id: product?.id ?? null, sku: lot.code, description: lot.description,
+          stage: lot.stage, pieces: lot.quantity, status: lot.status, origin: 'planilha' } };
+    }),
+    ...brutoProducts.filter(product => Number(product.physical_quantity) > 0).map(product => ({
+      key: 'p:' + product.id, product, code: normalizeIdentifier(product.primary_sku),
+      card: { kind: 'bruto_stock', id: 'stock:' + product.id, number: 'Estoque', product_id: product.id, sku: product.primary_sku,
+        description: product.description, stage: BRUTO_STOCK_STAGE, pieces: Number(product.physical_quantity), status: 'stock', origin: 'estoque' }
+    }))
+  ];
+  const groups = new Map();
+  const touch = (key, product, code) => {
+    const group = groups.get(key) ?? { key, product: null, codes: new Set(), casting: 0, polishing: 0 };
+    group.product ??= product ?? null;
+    if (code) group.codes.add(code);
+    groups.set(key, group);
+    return group;
+  };
+  for (const product of brutoProducts) touch('p:' + product.id, product, normalizeIdentifier(product.primary_sku));
+  for (const code of codes.map(normalizeIdentifier)) {
+    const product = productByCode.get(code);
+    touch(product ? 'p:' + product.id : 'c:' + code, product, code);
+  }
+  for (const entry of entries) {
+    const group = touch(entry.key, entry.product, entry.code);
+    if (entry.card.kind === 'bruto_stock') continue;
+    if (entry.card.stage <= 1) group.casting += entry.card.pieces; else group.polishing += entry.card.pieces;
+  }
+  for (const group of groups.values()) {
+    const users = new Map();
+    if (group.product) for (const item of items) if ((item.raw_products ?? []).some(raw => raw.id === group.product.id)) users.set(item.id, item);
+    for (const code of group.codes) for (const sku of bruteLinks[code] ?? []) {
+      const item = bySku.get(normalizeIdentifier(sku));
+      if (item) users.set(item.id, item);
+    }
+    group.code = group.product ? group.product.primary_sku : [...group.codes][0];
+    group.users = [...users.values()].sort((x, y) => x.primary_sku.localeCompare(y.primary_sku, 'pt-BR'));
+    group.monthly = sumAverages(group.users);
+    group.physical = group.product ? Math.max(0, Number(group.product.physical_quantity ?? 0)) : 0;
+    group.inProduction = group.casting + group.polishing;
+    group.stock = group.physical + group.inProduction;
+    group.coverage = group.monthly ? Math.trunc(group.stock / group.monthly * 10) / 10 : null;
+    group.need = group.monthly === null ? null : Math.ceil(Math.max(0, group.monthly * targetMonths - group.stock) / 100) * 100;
+  }
+  return { entries, groups };
+}
+
 // Prioridade na etapa: a Prio2 da Cobertura recalculada como se as peças do mesmo item em etapas
 // mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
 // Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
 // que usam o bruto, como as colunas D/E da aba BRUTO; meta de 2 meses.
-export function buildProductionBoard({ items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, now = new Date() }) {
+export function buildProductionBoard({ items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, now = new Date() }) {
   const byId = new Map(items.map(item => [item.id, item]));
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
@@ -284,54 +347,12 @@ export function buildProductionBoard({ items, orders, brutoLots = [], brutoProdu
     };
   });
 
-  // Identidade do bruto: produto cadastrado ou, para lote ainda sem OP, o código da planilha.
-  const productById = new Map(brutoProducts.map(product => [product.id, product]));
-  const productByCode = new Map(brutoProducts.map(product => [normalizeIdentifier(product.primary_sku), product]));
-  const entries = [
-    ...active.filter(entry => entry.order.kind === 'bruto').map(({ order, stage, pieces }) => ({
-      key: 'p:' + order.product_id, product: productById.get(order.product_id), code: normalizeIdentifier(order.origin?.code ?? order.sku),
-      card: { kind: 'bruto', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku, description: order.description,
-        stage, pieces, status: order.status, waiting_location: order.waiting_location ?? null, origin: order.origin?.type ?? 'sistema' }
-    })),
-    ...brutoLots.map(lot => {
-      const product = productByCode.get(lot.code);
-      return { key: product ? 'p:' + product.id : 'c:' + lot.code, product, code: lot.code,
-        card: { kind: 'bruto_lot', id: lot.id, number: lot.number, product_id: product?.id ?? null, sku: lot.code, description: lot.description,
-          stage: lot.stage, pieces: lot.quantity, status: lot.status, origin: 'planilha' } };
-    }),
-    ...brutoProducts.filter(product => Number(product.physical_quantity) > 0).map(product => ({
-      key: 'p:' + product.id, product, code: normalizeIdentifier(product.primary_sku),
-      card: { kind: 'bruto_stock', id: 'stock:' + product.id, number: 'Estoque', product_id: product.id, sku: product.primary_sku,
-        description: product.description, stage: BRUTO_STOCK_STAGE, pieces: Number(product.physical_quantity), status: 'stock', origin: 'estoque' }
-    }))
-  ];
-  const groups = new Map();
-  for (const entry of entries) {
-    const group = groups.get(entry.key) ?? { product: entry.product, codes: new Set(), inProduction: 0 };
-    group.product ??= entry.product;
-    group.codes.add(entry.code);
-    if (entry.card.kind !== 'bruto_stock') group.inProduction += entry.card.pieces;
-    groups.set(entry.key, group);
-  }
-  for (const group of groups.values()) {
-    const users = new Map();
-    if (group.product) for (const item of items) if ((item.raw_products ?? []).some(raw => raw.id === group.product.id)) users.set(item.id, item);
-    for (const code of group.codes) for (const sku of bruteLinks[code] ?? []) {
-      const item = bySku.get(normalizeIdentifier(sku));
-      if (item) users.set(item.id, item);
-    }
-    group.users = [...users.values()];
-    group.monthly = sumAverages(group.users);
-    group.physical = group.product ? Math.max(0, Number(group.product.physical_quantity ?? 0)) : 0;
-    group.stock = group.physical + group.inProduction;
-    group.coverage = group.monthly ? Math.trunc(group.stock / group.monthly * 10) / 10 : null;
-  }
+  const { entries, groups } = groupBrutos({ items, orders: active.filter(entry => entry.order.kind === 'bruto'), brutoLots, brutoProducts, bruteLinks, targetMonths });
   const brutos = entries.map(({ key, card }) => {
     const group = groups.get(key);
     return { ...card, ahead: 0, monthly_average: group.monthly, brute_stock: group.stock, physical_stock: group.physical,
-      coverage_months: group.coverage, target_months: BRUTO_TARGET_MONTHS,
-      missing_for_target: group.monthly === null ? null : Math.max(0, Math.ceil(group.monthly * BRUTO_TARGET_MONTHS - group.stock)),
-      used_by: group.users.map(item => item.primary_sku).sort(), general_priority: null, stage_priority: group.coverage };
+      coverage_months: group.coverage, target_months: targetMonths, missing_for_target: group.need,
+      used_by: group.users.map(item => item.primary_sku), general_priority: null, stage_priority: group.coverage };
   });
 
   const stages = PRODUCTION_STAGES.map((name, index) => {
@@ -355,7 +376,7 @@ export function brutoStockIssue(product) {
   }
   return null;
 }
-async function readBrutoProducts(client, ids = null) {
+export async function readBrutoProducts(client, ids = null) {
   return (await client.query(`SELECT i.id,i.primary_sku,i.description,i.unit,i.status,i.item_type,i.source_metadata,i.tiny_import_enabled,
       s.physical_quantity,s.stock_authority FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
       WHERE i.item_type='Hélice bruta' ${ids ? 'AND i.id=ANY($1::uuid[])' : "AND i.status='active'"} ORDER BY i.primary_sku_normalized`, ids ? [ids] : [])).rows;
@@ -366,7 +387,7 @@ export async function listBrutoProducts() {
     physical_quantity: product.physical_quantity, issue: brutoStockIssue(product)
   })));
 }
-async function readOpenBrutoLots(client, lock = false) {
+export async function readOpenBrutoLots(client, lock = false) {
   return (await client.query(`SELECT key,value FROM public.app_state WHERE key LIKE '${BRUTO_LOT_PREFIX}%' ORDER BY key${lock ? ' FOR UPDATE' : ''}`)).rows
     .map(row => ({ key: row.key, ...JSON.parse(row.value) })).filter(lot => lot.status === 'open');
 }
@@ -484,9 +505,10 @@ export async function getProductionBoard() {
     const brutoLots = await readOpenBrutoLots(client);
     const brutoProducts = await readBrutoProducts(client);
     const record = await readImport(client);
-    const board = buildProductionBoard({ items: analysis.items, orders, brutoLots, brutoProducts, bruteLinks: record?.brute_links ?? {} });
+    const { parameters } = await readBrutoSettings(client);
+    const board = buildProductionBoard({ items: analysis.items, orders, brutoLots, brutoProducts, bruteLinks: record?.brute_links ?? {}, targetMonths: parameters.targetMonths });
     return {
-      ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: BRUTO_TARGET_MONTHS, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
+      ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
       pendingBrutoLots: brutoLots.length,
       initialImport: record ? { fileName: record.file_name, importedAt: record.imported_at, importedBy: record.imported_by, totals: record.totals, unmatched: record.unmatched } : null
     };

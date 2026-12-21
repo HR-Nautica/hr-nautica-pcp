@@ -175,7 +175,7 @@ function showProductionImport(result, payload, done = false) {
 const boardRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 
 // Nova OP de bruto (coquilha): começa em Produzindo fundido; ao concluir o polimento, as aprovadas entram no estoque do bruto.
-async function openBrutoOrderModal() {
+async function openBrutoOrderModal(preset = {}) {
   const { items } = await request('/api/catalog/board/brutos/products');
   const requestId = boardRequestId();
   const ready = items.filter(item => !item.issue);
@@ -194,12 +194,14 @@ async function openBrutoOrderModal() {
   });
   const select = document.querySelector('#modal-body select[name="productId"]');
   if (select && !ready.length) select.value = '';
-  else if (select) select.value = ready[0].id;
+  else if (select) select.value = ready.some(item => item.id === preset.productId) ? preset.productId : ready[0].id;
+  const quantity = document.querySelector('#modal-body input[name="quantity"]');
+  if (quantity && preset.quantity > 0) quantity.value = preset.quantity;
 }
 
 function renderBrutoConversion() {
   const host = $('content');
-  $('page-actions').innerHTML = '<button class="secondary" id="pb-back">Voltar ao quadro</button>';
+  $('page-actions').innerHTML = '<button class="secondary" id="pb-back">Voltar</button>';
   $('pb-back').onclick = () => render();
   host.innerHTML = '<section class="sync-shell"><p id="pb-status" role="status" aria-live="polite">Conferindo lotes de bruto…</p><div id="pb-preview"></div></section>';
   const status = $('pb-status'), panel = $('pb-preview');

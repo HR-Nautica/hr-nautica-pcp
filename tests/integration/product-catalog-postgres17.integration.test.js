@@ -388,3 +388,42 @@ test('lotes de bruto da carga viram OPs na mesma etapa, ligadas ao bruto cadastr
   assert.deepEqual(board.stages[1].cards.map(card=>card.kind).sort(),['bruto','bruto_lot']);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='CONVERT_BRUTO'")).rows[0].total,1);
 });
+
+import { getBrutoAnalysis, importBrutoOps } from '../../server/bruto-analysis.js';
+import { saveBrutoSettings } from '../../server/bruto-settings.js';
+function brutoSheetWorkbook(rows){
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[null,'Cobertura (meses)',1.2],['Prioridade','Código Bruto','Status','Estoque','Média Mensal'],[null,'BR','OK',0,5],[null,'COQUILHA 77','OK',0,0],[],['Controle de OPs'],['Prioridade','Código OP','Data Geração','Coquilha','Qtd OP','Qtd Produzida','Status'],...rows]),'BRUTO');
+  return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+}
+test('análise de brutos: meses salvos, OPs de fundição da planilha e necessidade de OP',async()=>{
+  const {raw}=await orderFixture();
+  let analysis=await getBrutoAnalysis();
+  assert.deepEqual([analysis.parameters.targetMonths,analysis.version],[2,0]);
+  let row=analysis.rows.find(item=>item.product_id===raw.id);
+  assert.deepEqual([row.physical,row.in_production,row.monthly,row.coverage,row.need,row.used_by],[10,0,5,2,0,['HE']]);
+  const saved=await saveBrutoSettings({parameters:{targetMonths:6},version:0},'pcp');
+  assert.equal(saved.version,1);
+  await assert.rejects(saveBrutoSettings({parameters:{targetMonths:3},version:0},'outro'),{code:'BRUTO_SETTINGS_CONFLICT'});
+  row=(await getBrutoAnalysis()).rows.find(item=>item.product_id===raw.id);
+  assert.equal(row.need,100);
+  assert.equal((await getProductionBoard()).bruteTargetMonths,6);
+  const file=brutoSheetWorkbook([[1,'OP-0001',46345,'BR',12,null,'Aberta'],[null,'OP-0002',46345,'BR',99,99,'Enviada p/ Polimento']]);
+  const preview=await importBrutoOps(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  assert.deepEqual([preview.totals.open,preview.totals.pieces,preview.totals.others],[1,12,1]);
+  await importBrutoOps(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:preview.planToken});
+  assert.equal((await importBrutoOps(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:preview.planToken})).idempotent,true);
+  const other=brutoSheetWorkbook([[1,'OP-0009',46345,'BR',5,null,'Aberta']]);
+  const otherPreview=await importBrutoOps(other,{actor:'pcp',fileName:'Outra.xlsm'});
+  await assert.rejects(importBrutoOps(other,{actor:'pcp',fileName:'Outra.xlsm',preview:false,expectedPlan:otherPreview.planToken}),{code:'BRUTO_OPS_IMPORT_DONE'});
+  analysis=await getBrutoAnalysis();
+  row=analysis.rows.find(item=>item.product_id===raw.id);
+  assert.deepEqual([row.casting,row.in_production,row.need,analysis.pendingBrutoLots],[12,12,100,1]);
+  assert.ok(analysis.rows.some(item=>item.sku==='COQUILHA 77'&&!item.registered));
+  const conversion=await convertBrutoLots({},'pcp');
+  await convertBrutoLots({preview:false,expectedPlan:conversion.planToken},'pcp');
+  const [order]=(await listHeliceOrders()).filter(item=>item.kind==='bruto');
+  assert.deepEqual([order.completed_stage_count,order.remaining_quantity,order.origin.planilha.op_number],[0,12,'OP-0001']);
+  row=(await getBrutoAnalysis()).rows.find(item=>item.product_id===raw.id);
+  assert.deepEqual([row.casting,row.need],[12,100]);
+});
