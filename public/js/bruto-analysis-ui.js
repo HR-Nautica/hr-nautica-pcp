@@ -21,6 +21,27 @@ async function renderBrutoAnalysis() {
   if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
 
   let term = '', onlyNeed = false, origin = '';
+  // Ordenação por coluna: clicar alterna crescente/decrescente; Bruto em A–Z; vazios sempre no fim.
+  const columns = [
+    ['priority', 'Prio.', row => row.priority, true], ['sku', 'Bruto', row => row.sku, false], ['stock', 'Estoque', row => row.stock, true],
+    ['in_progress', 'Em fundição / em pedido', row => row.supplier ? row.on_order : row.casting, true], ['monthly', 'Média mensal', row => row.monthly, true],
+    ['coverage', 'Cobertura (meses)', row => row.coverage, true], ['need', 'Produzir / comprar', row => row.need, true]
+  ];
+  let sort = { key: 'priority', desc: false };
+  const sorted = rows => {
+    const [, , value] = columns.find(([key]) => key === sort.key);
+    return [...rows].sort((a, b) => {
+      const x = value(a), y = value(b);
+      if ((x === null || x === undefined) !== (y === null || y === undefined)) return x === null || x === undefined ? 1 : -1;
+      const order = typeof x === 'string' ? x.localeCompare(y, 'pt-BR', { numeric: true }) : (x ?? 0) - (y ?? 0);
+      return (sort.desc ? -order : order) || a.priority - b.priority;
+    });
+  };
+  const head = () => `<tr>${columns.map(([key, label, , numeric]) => {
+    const active = sort.key === key;
+    const next = active && !sort.desc ? 'decrescente' : 'crescente';
+    return `<th class="${numeric ? 'stock-number' : ''}" aria-sort="${active ? (sort.desc ? 'descending' : 'ascending') : 'none'}"><button type="button" class="stock-sort" data-ba-sort="${key}" aria-label="Ordenar por ${label}: ${key === 'sku' ? (next === 'crescente' ? 'A a Z' : 'Z a A') : next}"><span>${label}</span><span class="stock-sort-arrow" aria-hidden="true">${active ? (sort.desc ? '↓' : '↑') : '↕'}</span></button></th>`;
+  }).join('')}<th><span class="sr-only">Ações</span></th></tr>`;
   const total = key => data.rows.reduce((sum, row) => sum + (row[key] ?? 0), 0);
   const below = data.rows.filter(row => row.own_production && row.coverage !== null && row.coverage < months).length;
   const saved = data.updatedAt ? `Salvo por ${escapeHtml(data.updatedBy ?? '')} em ${escapeHtml(new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}.` : 'Valor padrão (ainda não salvo).';
@@ -50,8 +71,7 @@ async function renderBrutoAnalysis() {
     <p class="pb-origin">Estoque = saldo físico + OPs de bruto do Polimento em diante (já fundido; aba BRUTO, coluna D). Em fundição = OPs de bruto em Produzindo fundido. Cobertura = estoque ÷ média mensal das hélices que usam o bruto (meta: meses desejados). Produzir = média × meses − estoque − em fundição, arredondado para cima em centenas (coluna F); só para produção própria. ${sources}</p>
     </section>
     <div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">
-      <table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em fundição / em pedido</th>
-      <th class="stock-number">Média mensal</th><th class="stock-number">Cobertura (meses)</th><th class="stock-number">Produzir / comprar</th><th><span class="sr-only">Ações</span></th></tr></thead>
+      <table class="ba-table"><thead id="ba-head"></thead>
       <tbody id="ba-rows"></tbody></table></div>`;
 
   const paint = () => {
@@ -59,7 +79,15 @@ async function renderBrutoAnalysis() {
     const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) && (!origin || (origin === 'own') === row.own_production) &&
       (!needle || [row.sku, row.description, ...row.used_by].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
     $('ba-count').textContent = `${rows.length} de ${data.rows.length} brutos`;
-    $('ba-rows').innerHTML = rows.map(row => {
+    $('ba-head').innerHTML = head();
+    $('ba-head').querySelectorAll('[data-ba-sort]').forEach(button => {
+      button.onclick = () => {
+        sort = sort.key === button.dataset.baSort ? { key: sort.key, desc: !sort.desc } : { key: button.dataset.baSort, desc: false };
+        paint();
+        $('ba-head').querySelector(`[data-ba-sort="${sort.key}"]`)?.focus();
+      };
+    });
+    $('ba-rows').innerHTML = sorted(rows).map(row => {
       const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
       // NR: botão igual ao Abrir OP; a janela mostra quantos meses a quantidade cobre.
       const action = row.supplier ? (row.need > 0 ? (row.registered && !row.issue ? `<button class="secondary" data-bruto-po="${escapeHtml(row.key)}">Gerar OC de ${brutoPieces(row.need)}</button>` : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`) : '')

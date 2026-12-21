@@ -76,3 +76,7 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .po-qty-line label { flex: 0 0 200px; }
 .po-months { margin: 0 0 8px; font-size: 14px; color: var(--text); }
 .po-months small { color: var(--muted); }
+.ba-table th .stock-sort { display: inline-flex; align-items: center; gap: 6px; padding: 0; min-height: 32px; width: 100%; background: transparent; border: 0; border-radius: 4px; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; text-align: inherit; cursor: pointer; }
+.ba-table th.stock-number .stock-sort { justify-content: flex-end; }
+.ba-table th .stock-sort:hover, .ba-table th[aria-sort="ascending"] .stock-sort, .ba-table th[aria-sort="descending"] .stock-sort { color: var(--accent); }
+.ba-table th .stock-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
