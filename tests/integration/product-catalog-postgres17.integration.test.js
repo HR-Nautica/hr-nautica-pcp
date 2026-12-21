@@ -304,3 +304,37 @@ test('permissões Tiny por coluna preservam físico ERP e métricas desmarcadas'
  item=(await listProducts({query:'METRICS'})).items[0];assert.equal(Number(item.physical_quantity),12);assert.equal(item.expected_outgoing_quantity,8);assert.deepEqual(item.source_metadata.tinyImportFields,[]);
  await assert.rejects(createProduct({sku:'INVALID',description:'Inválido',family:'componentes',itemType:'Componente',tinyImportFields:['stock_one_quantity']},'tiny.test'));
 });
+
+import { importProductionLots, getProductionBoard } from '../../server/production-board.js';
+function pcpWorkbook(rows){
+  const header=['Data de entrada','Descrição','Prioridade','Código (SKU)','Bruto','1 - Produzindo Fundido','2 - Polimento','3 -Estoque Bruto (CODAN)','4 - CODAN \nUsinagem','5 - Estoque Usinado','6 - Pintura','7 - Embuchamento','8 - Gravação','9 - Finalizado'];
+  const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[],header,...rows]),'prod-comp helices');
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[],[],[],[],[],['Prioridade GERAL','Produto','prio','Código (SKU)','Código Bruto'],[1,'Hélice teste',1,'HE','COQUILHA 01']]),'Cobertura');
+  return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+}
+test('carga inicial da planilha cria OPs na etapa atual sem baixar bruto e é única',async()=>{
+  const {product,raw}=await orderFixture();
+  const file=pcpWorkbook([[null,'HÉLICE TESTE',null,'he',null,null,10,null,20],[null,'HÉLICE SEM CADASTRO',null,'HR ZZ 999',null,5],[null,'COQUILHA 01',null,'COQUILHA 01',null,null,300]]);
+  const preview=await importProductionLots(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  assert.deepEqual([preview.totals.helices,preview.totals.brutos,preview.totals.unmatched],[1,1,1]);
+  assert.equal((await listHeliceOrders()).length,0);
+  await assert.rejects(importProductionLots(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:'0'.repeat(64)}),{code:'PRODUCTION_IMPORT_STALE'});
+  const saved=await importProductionLots(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:preview.planToken});
+  assert.equal(saved.idempotent,false);
+  const [order]=await listHeliceOrders();
+  assert.deepEqual([order.number,order.completed_stage_count,order.remaining_quantity,order.current_stage.name,order.consumption.length],['OPH-000001',3,20,'CODAN usinagem',0]);
+  assert.equal(Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity),10);
+  assert.equal((await getHeliceAnalysis()).items[0].incoming_quantity,20);
+  const again=await importProductionLots(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:preview.planToken});
+  assert.equal(again.idempotent,true);assert.equal((await listHeliceOrders()).length,1);
+  const other=pcpWorkbook([[null,'HÉLICE TESTE',null,'HE',null,7]]);
+  const otherPreview=await importProductionLots(other,{actor:'pcp',fileName:'Outra.xlsx'});
+  await assert.rejects(importProductionLots(other,{actor:'pcp',fileName:'Outra.xlsx',preview:false,expectedPlan:otherPreview.planToken}),{code:'PRODUCTION_IMPORT_DONE'});
+  let board=await getProductionBoard();
+  assert.equal(board.stages[3].cards[0].number,'OPH-000001');assert.equal(board.stages[1].cards[0].kind,'bruto');
+  assert.equal(board.stages[1].cards[0].monthly_average,5);assert.equal(board.initialImport.unmatched[0].sku,'HR ZZ 999');
+  await executeHeliceOrder(order.id,{action:'report',requestId:'7'.repeat(32),version:1,approved:18,scrap:2,waiting:0,location:''},'operador');
+  board=await getProductionBoard();
+  assert.deepEqual([board.stages[3].cards.length,board.stages[4].cards[0].pieces],[0,18]);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('IMPORT_OP','IMPORT_BRUTO_LOT','IMPORT_PCP_LOTS')")).rows[0].total,3);
+});
