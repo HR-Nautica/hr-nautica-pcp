@@ -11,11 +11,10 @@ async function renderBrutoAnalysis() {
   const host = $('content');
   const months = data.parameters.targetMonths;
   const toBuy = data.rows.filter(row => row.supplier && row.need > 0);
-  $('page-actions').innerHTML = `${toBuy.length ? `<button id="bruto-purchase">Gerar ordem de compra (${toBuy.length})</button>` : ''}${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
   $('bruto-reset').onclick = () => renderProductionReset();
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
   $('bruto-planilha').onclick = () => renderBrutoPlanilha();
-  if ($('bruto-purchase')) $('bruto-purchase').onclick = () => renderPurchaseOrderCreate();
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();
   if ($('bruto-convert')) $('bruto-convert').onclick = () => renderBrutoConversion();
   if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
@@ -61,7 +60,8 @@ async function renderBrutoAnalysis() {
     $('ba-count').textContent = `${rows.length} de ${data.rows.length} brutos`;
     $('ba-rows').innerHTML = rows.map(row => {
       const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
-      const action = row.supplier ? (row.need > 0 ? (row.registered && !row.issue ? '<small>Comprar · use Gerar ordem de compra</small>' : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`) : '')
+      // NR: botão igual ao Abrir OP; a janela mostra quantos meses a quantidade cobre.
+      const action = row.supplier ? (row.need > 0 ? (row.registered && !row.issue ? `<button class="secondary" data-bruto-po="${escapeHtml(row.key)}">Gerar OC de ${brutoPieces(row.need)}</button>` : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`) : '')
         : row.need > 0 && row.registered && !row.issue
         ? `<button class="secondary" data-bruto-op="${escapeHtml(row.product_id)}" data-quantity="${row.need}">Abrir OP de ${brutoPieces(row.need)}</button>`
         : row.need > 0 ? `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>` : '';
@@ -77,6 +77,9 @@ async function renderBrutoAnalysis() {
         <td class="stock-number"><strong>${row.need === null ? '—' : brutoPieces(row.need)}</strong></td>
         <td class="row-actions">${action}</td></tr>`;
     }).join('') || '<tr><td colspan="8"><div class="compact-empty"><strong>Nenhum bruto para os filtros escolhidos.</strong></div></td></tr>';
+    host.querySelectorAll('[data-bruto-po]').forEach(button => {
+      button.onclick = () => openPurchaseOrderModal(data.rows.find(row => row.key === button.dataset.brutoPo), months);
+    });
     host.querySelectorAll('[data-bruto-op]').forEach(button => {
       button.onclick = () => openBrutoOrderModal({ productId: button.dataset.brutoOp, quantity: Number(button.dataset.quantity) }).catch(error => notify(error.message, true));
     });

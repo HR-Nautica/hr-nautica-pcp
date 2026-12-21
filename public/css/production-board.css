@@ -72,3 +72,7 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ba-toolbar .pb-origin { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
 .po-card { margin-bottom: 16px; }
 .po-qty { width: 110px; text-align: right; }
+.po-qty-line { display: flex; gap: 16px; align-items: end; flex-wrap: wrap; }
+.po-qty-line label { flex: 0 0 200px; }
+.po-months { margin: 0 0 8px; font-size: 14px; color: var(--text); }
+.po-months small { color: var(--muted); }

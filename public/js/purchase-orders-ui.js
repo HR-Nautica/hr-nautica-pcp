@@ -124,3 +124,32 @@ function openPurchaseReceive(order) {
     await request(`/api/catalog/purchase-orders/${order.id}/receive`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, lines, notes: form.get('notes') }) });
   });
 }
+
+// OC de um bruto NR a partir da linha da Análise de Brutos (como Abrir OP): quantidade editável e,
+// ao lado, os meses de venda que a compra cobre e a cobertura do bruto depois dela.
+function openPurchaseOrderModal(row, targetMonths) {
+  const requestId = poRequestId();
+  const monthly = row.monthly, base = (row.physical ?? 0) + (row.on_order ?? 0);
+  openModal(`Gerar ordem de compra · ${row.sku}`, 'COMPRAS · BRANDEX', `<p><strong>${escapeHtml(row.sku)}</strong><br><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : ''}</small></p>
+    <p class="order-suggestion">Estoque ${poPieces(row.physical)} · em pedido ${poPieces(row.on_order)} · média ${poPieces(monthly)} pç/mês · cobertura atual ${poMonths(row.coverage)} meses · sugestão para ${poMonths(targetMonths)} meses: <strong>${poPieces(row.need)} pç</strong></p>
+    <div class="po-qty-line"><label>Quantidade a comprar<input name="quantity" type="number" min="1" max="1000000000" step="1" required value="${row.need > 0 ? row.need : ''}"></label>
+      <p class="po-months" id="po-months" role="status" aria-live="polite"></p></div>
+    <label>Observação para o fornecedor (opcional)<input name="notes" maxlength="500"></label>
+    <p class="analysis-hint">Ao gerar, a OC fica registrada em Suprimentos → Ordens de Compra e o Excel é baixado para enviar à Brandex.</p>`, async form => {
+    const quantity = Number(form.get('quantity'));
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
+    const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify({ requestId, lines: [{ productId: row.product_id, quantity }], notes: form.get('notes') }) });
+    await downloadPurchaseOrder(result.order).catch(error => notify(error.message, true));
+  });
+  $('modal-save').textContent = 'Gerar OC';
+  $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });
+  const input = document.querySelector('#modal-body input[name="quantity"]'), out = $('po-months');
+  const update = () => {
+    const quantity = Number(input.value);
+    if (!Number.isFinite(quantity) || quantity <= 0) { out.textContent = 'Informe a quantidade.'; return; }
+    if (!monthly) { out.textContent = 'Sem média mensal: não é possível calcular os meses.'; return; }
+    out.innerHTML = `<strong>${poMonths(quantity / monthly)} meses</strong> de venda nesta compra<br><small>Cobertura depois da compra: ${poMonths((base + quantity) / monthly)} meses</small>`;
+  };
+  input.oninput = update;
+  update();
+}
