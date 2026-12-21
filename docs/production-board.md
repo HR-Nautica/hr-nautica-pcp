@@ -71,7 +71,8 @@ Decisões do responsável: quantidade pela regra de meses de cobertura; OC regis
 
 - Fornecedor: **Brandex** (aba Cobertura, coluna P, para todo código fora da lista de coquilhas). Cadastrado em Fornecedores na primeira OC, se não existir.
 - **Comprar** (linhas NR da Análise de Brutos) = arredondar para cima em centenas(média × meses − estoque − em pedido). Em pedido = pendente de OCs abertas ou recebidas em parte.
-- **Gerar ordem de compra**: lista os NR com Comprar > 0, prioridade de 1 em diante na ordem da análise (OC primeiro, menor cobertura, maior média); quantidades editáveis; NR sem cadastro aparecem como bloqueados (Cadastrar brutos faltantes agora inclui os códigos NR). Gera `OC-xxxxxx` (`OPEN_PO`), idempotente pelo identificador, e baixa o Excel.
+- **Gerar OC de N** (botão em cada linha NR, como o Abrir OP): janela com a quantidade (sugestão já preenchida), os meses de venda que a quantidade cobre (quantidade ÷ média) e a cobertura depois da compra ((estoque + em pedido + quantidade) ÷ média). Gera a OC de um item e baixa o Excel.
+- **Gerar ordem de compra** (Ordens de Compra, várias linhas): lista os NR com Comprar > 0, prioridade de 1 em diante na ordem da análise (OC primeiro, menor cobertura, maior média); quantidades editáveis; NR sem cadastro aparecem como bloqueados (Cadastrar brutos faltantes agora inclui os códigos NR). Gera `OC-xxxxxx` (`OPEN_PO`), idempotente pelo identificador, e baixa o Excel.
 - **Suprimentos → Ordens de Compra**: lista, Exportar Excel, Receber (quantidade por item até o pendente; entra no estoque físico ERP do bruto; `RECEIVE_PO`; status Recebida em parte / Recebida) e Cancelar OC (só sem recebimento; `CANCEL_PO`).
 - Atenção: com o arredondamento em centenas, todo NR com média baixa recebe sugestão mínima de 100 peças.
 
