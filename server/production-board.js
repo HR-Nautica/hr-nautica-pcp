@@ -5,15 +5,11 @@ import { CatalogError } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
+import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
 
-// Etapas oficiais do PCP de hélices (sequência única definida pelo responsável em 21/12/2026).
-// "Finalizado" não é uma operação: é a conclusão do lote após a gravação.
-export const PRODUCTION_STAGES = Object.freeze([
-  'Produzindo fundido', 'Polimento', 'Estoque bruto (CODAN)', 'CODAN usinagem', 'Estoque usinado',
-  'Pintura', 'Embuchamento', 'Gravação', 'Finalizado'
-]);
-export const FINISHED_STAGE = PRODUCTION_STAGES.length;
+export { FINISHED_STAGE, PRODUCTION_STAGES, standardRouting, brutoRouting };
 export const BRUTO_TARGET_MONTHS = 2;
+export const BRUTO_STOCK_STAGE = 3;
 export const IMPORT_KEY = 'hrn_production_import_v1';
 export const BRUTO_LOT_PREFIX = 'hrn_bruto_lot_v1:';
 const SHEET_NAME = 'prod-comp helices';
@@ -21,17 +17,10 @@ const COMPLETED_VISIBLE_DAYS = 7;
 
 const plain = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 export const normalizeIdentifier = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
-const stageCode = number => `PCP-${String(number).padStart(2, '0')}`;
-
-export function standardRouting() {
-  return PRODUCTION_STAGES.slice(0, FINISHED_STAGE - 1).map((name, index) => ({
-    id: null, sequence: index + 1, code: stageCode(index + 1), name, instructions: null
-  }));
-}
-
-// Posição de uma OP no quadro: etapa pendente do roteiro; concluídas ficam em Finalizado.
+// Posição de uma OP no quadro: etapa pendente do roteiro; concluídas ficam em Finalizado
+// (bruto concluído vira saldo do Estoque bruto, mostrado pelo saldo do produto).
 export function boardStageOf(order) {
-  if (order.status === 'completed') return FINISHED_STAGE;
+  if (order.status === 'completed') return order.kind === 'bruto' ? null : FINISHED_STAGE;
   const step = order.routing?.[order.completed_stage_count];
   if (!step) return null;
   const byCode = /^PCP-0([1-9])$/.exec(String(step.code ?? '').trim().toUpperCase());
@@ -117,19 +106,20 @@ export function parseProductionWorkbook(buffer) {
   return { sheetName, lots, skipped, finished, bruteLinks };
 }
 
-async function matchHelices(client, skus) {
-  const normalized = [...new Set(skus.map(normalizeIdentifier))];
+async function matchProducts(client, codes, itemType) {
+  const normalized = [...new Set(codes.map(normalizeIdentifier))];
   if (!normalized.length) return new Map();
   const rows = (await client.query(`SELECT DISTINCT ON (code) code,id,primary_sku,description,unit FROM (
       SELECT i.primary_sku_normalized AS code,i.id,i.primary_sku,i.description,i.unit,0 AS rank FROM public.master_items i
-        WHERE i.status='active' AND i.item_type='Hélice usinada' AND i.primary_sku_normalized=ANY($1::text[])
+        WHERE i.status='active' AND i.item_type=$2 AND i.primary_sku_normalized=ANY($1::text[])
       UNION ALL
       SELECT a.normalized_code,i.id,i.primary_sku,i.description,i.unit,1 FROM public.item_aliases a
         JOIN public.master_items i ON i.id=a.item_id
-        WHERE a.status='active' AND i.status='active' AND i.item_type='Hélice usinada' AND a.normalized_code=ANY($1::text[])
-    ) found ORDER BY code,rank,primary_sku`, [normalized])).rows;
+        WHERE a.status='active' AND i.status='active' AND i.item_type=$2 AND a.normalized_code=ANY($1::text[])
+    ) found ORDER BY code,rank,primary_sku`, [normalized, itemType])).rows;
   return new Map(rows.map(row => [row.code, row]));
 }
+const matchHelices = (client, skus) => matchProducts(client, skus, 'Hélice usinada');
 
 async function readImport(client) {
   const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [IMPORT_KEY])).rows[0];
@@ -254,23 +244,33 @@ function rankStage(cards) {
   }).map((card, index) => ({ ...card, stage_rank: index + 1 }));
 }
 
+const pieceCount = order => order.status === 'completed' ? order.finished_quantity ?? 0 : order.remaining_quantity;
+const sumAverages = list => {
+  const known = list.filter(item => item?.monthly_average !== null && item?.monthly_average !== undefined);
+  return known.length ? known.reduce((sum, item) => sum + Number(item.monthly_average), 0) : null;
+};
+
 // Prioridade na etapa: a Prio2 da Cobertura recalculada como se as peças do mesmo item em etapas
 // mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
-export function buildProductionBoard({ items, orders, brutoLots, bruteLinks = {}, now = new Date() }) {
+// Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
+// que usam o bruto, como as colunas D/E da aba BRUTO; meta de 2 meses.
+export function buildProductionBoard({ items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, now = new Date() }) {
   const byId = new Map(items.map(item => [item.id, item]));
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
   const active = [], unmapped = [];
   for (const order of orders) {
-    const stage = boardStageOf(order);
+    if (order.kind === 'bruto' && order.status === 'completed') continue;
     if (order.status === 'completed' && !(Date.parse(order.finished_at) >= cutoff)) continue;
+    const stage = boardStageOf(order);
     if (stage === null) { unmapped.push(order); continue; }
-    active.push({ order, stage, pieces: order.status === 'completed' ? order.finished_quantity ?? 0 : order.remaining_quantity });
+    active.push({ order, stage, pieces: pieceCount(order) });
   }
-  const helices = active.map(({ order, stage, pieces }) => {
+
+  const helices = active.filter(entry => entry.order.kind !== 'bruto').map(({ order, stage, pieces }) => {
     const item = byId.get(order.product_id);
     const ahead = stage === FINISHED_STAGE ? 0 : active
-      .filter(other => other.order.product_id === order.product_id && other.stage > stage && other.stage < FINISHED_STAGE)
+      .filter(other => other.order.kind !== 'bruto' && other.order.product_id === order.product_id && other.stage > stage && other.stage < FINISHED_STAGE)
       .reduce((sum, other) => sum + other.pieces, 0);
     const stockOne = item?.stock_one_quantity ?? null;
     const priority = stage === FINISHED_STAGE || stockOne === null ? null
@@ -284,22 +284,54 @@ export function buildProductionBoard({ items, orders, brutoLots, bruteLinks = {}
     };
   });
 
-  // Brutos: cobertura = peças do código em produção de bruto ÷ média mensal das hélices que o usam (meta: 2 meses).
-  const bruteTotals = new Map();
-  for (const lot of brutoLots) bruteTotals.set(lot.code, (bruteTotals.get(lot.code) ?? 0) + lot.quantity);
-  const brutos = brutoLots.map(lot => {
-    const users = (bruteLinks[lot.code] ?? []).map(sku => bySku.get(normalizeIdentifier(sku))).filter(Boolean);
-    const known = users.filter(item => item.monthly_average !== null && item.monthly_average !== undefined);
-    const monthly = known.length ? known.reduce((sum, item) => sum + Number(item.monthly_average), 0) : null;
-    const stock = bruteTotals.get(lot.code);
-    const coverage = monthly ? Math.trunc(stock / monthly * 10) / 10 : null;
-    return {
-      kind: 'bruto', id: lot.id, number: lot.number, sku: lot.code, description: lot.description, stage: lot.stage,
-      pieces: lot.quantity, status: lot.status, ahead: 0, monthly_average: monthly, brute_stock: stock,
-      coverage_months: coverage, target_months: BRUTO_TARGET_MONTHS,
-      missing_for_target: monthly === null ? null : Math.max(0, Math.ceil(monthly * BRUTO_TARGET_MONTHS - stock)),
-      used_by: users.map(item => item.primary_sku), general_priority: null, stage_priority: coverage, origin: 'planilha'
-    };
+  // Identidade do bruto: produto cadastrado ou, para lote ainda sem OP, o código da planilha.
+  const productById = new Map(brutoProducts.map(product => [product.id, product]));
+  const productByCode = new Map(brutoProducts.map(product => [normalizeIdentifier(product.primary_sku), product]));
+  const entries = [
+    ...active.filter(entry => entry.order.kind === 'bruto').map(({ order, stage, pieces }) => ({
+      key: 'p:' + order.product_id, product: productById.get(order.product_id), code: normalizeIdentifier(order.origin?.code ?? order.sku),
+      card: { kind: 'bruto', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku, description: order.description,
+        stage, pieces, status: order.status, waiting_location: order.waiting_location ?? null, origin: order.origin?.type ?? 'sistema' }
+    })),
+    ...brutoLots.map(lot => {
+      const product = productByCode.get(lot.code);
+      return { key: product ? 'p:' + product.id : 'c:' + lot.code, product, code: lot.code,
+        card: { kind: 'bruto_lot', id: lot.id, number: lot.number, product_id: product?.id ?? null, sku: lot.code, description: lot.description,
+          stage: lot.stage, pieces: lot.quantity, status: lot.status, origin: 'planilha' } };
+    }),
+    ...brutoProducts.filter(product => Number(product.physical_quantity) > 0).map(product => ({
+      key: 'p:' + product.id, product, code: normalizeIdentifier(product.primary_sku),
+      card: { kind: 'bruto_stock', id: 'stock:' + product.id, number: 'Estoque', product_id: product.id, sku: product.primary_sku,
+        description: product.description, stage: BRUTO_STOCK_STAGE, pieces: Number(product.physical_quantity), status: 'stock', origin: 'estoque' }
+    }))
+  ];
+  const groups = new Map();
+  for (const entry of entries) {
+    const group = groups.get(entry.key) ?? { product: entry.product, codes: new Set(), inProduction: 0 };
+    group.product ??= entry.product;
+    group.codes.add(entry.code);
+    if (entry.card.kind !== 'bruto_stock') group.inProduction += entry.card.pieces;
+    groups.set(entry.key, group);
+  }
+  for (const group of groups.values()) {
+    const users = new Map();
+    if (group.product) for (const item of items) if ((item.raw_products ?? []).some(raw => raw.id === group.product.id)) users.set(item.id, item);
+    for (const code of group.codes) for (const sku of bruteLinks[code] ?? []) {
+      const item = bySku.get(normalizeIdentifier(sku));
+      if (item) users.set(item.id, item);
+    }
+    group.users = [...users.values()];
+    group.monthly = sumAverages(group.users);
+    group.physical = group.product ? Math.max(0, Number(group.product.physical_quantity ?? 0)) : 0;
+    group.stock = group.physical + group.inProduction;
+    group.coverage = group.monthly ? Math.trunc(group.stock / group.monthly * 10) / 10 : null;
+  }
+  const brutos = entries.map(({ key, card }) => {
+    const group = groups.get(key);
+    return { ...card, ahead: 0, monthly_average: group.monthly, brute_stock: group.stock, physical_stock: group.physical,
+      coverage_months: group.coverage, target_months: BRUTO_TARGET_MONTHS,
+      missing_for_target: group.monthly === null ? null : Math.max(0, Math.ceil(group.monthly * BRUTO_TARGET_MONTHS - group.stock)),
+      used_by: group.users.map(item => item.primary_sku).sort(), general_priority: null, stage_priority: group.coverage };
   });
 
   const stages = PRODUCTION_STAGES.map((name, index) => {
@@ -310,16 +342,152 @@ export function buildProductionBoard({ items, orders, brutoLots, bruteLinks = {}
   return { stages, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
 }
 
+const tinyControlsPhysical = item => {
+  const fields = item.source_metadata?.tinyImportFields;
+  return Array.isArray(fields) ? fields.includes('physical_quantity') : Boolean(item.tiny_import_enabled);
+};
+export function brutoStockIssue(product) {
+  if (!product) return 'Bruto não encontrado.';
+  if (product.status !== 'active') return `${product.primary_sku}: bruto inativo.`;
+  if (product.item_type !== 'Hélice bruta') return `${product.primary_sku}: o produto não é do tipo Hélice bruta.`;
+  if (product.stock_authority !== 'erp' || tinyControlsPhysical(product)) {
+    return `${product.primary_sku}: estoque físico controlado pelo Tiny. Configure o bruto para controle interno antes de produzir.`;
+  }
+  return null;
+}
+async function readBrutoProducts(client, ids = null) {
+  return (await client.query(`SELECT i.id,i.primary_sku,i.description,i.unit,i.status,i.item_type,i.source_metadata,i.tiny_import_enabled,
+      s.physical_quantity,s.stock_authority FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
+      WHERE i.item_type='Hélice bruta' ${ids ? 'AND i.id=ANY($1::uuid[])' : "AND i.status='active'"} ORDER BY i.primary_sku_normalized`, ids ? [ids] : [])).rows;
+}
+export async function listBrutoProducts() {
+  return withConnection(async client => (await readBrutoProducts(client)).map(product => ({
+    id: product.id, primary_sku: product.primary_sku, description: product.description, unit: product.unit,
+    physical_quantity: product.physical_quantity, issue: brutoStockIssue(product)
+  })));
+}
+async function readOpenBrutoLots(client, lock = false) {
+  return (await client.query(`SELECT key,value FROM public.app_state WHERE key LIKE '${BRUTO_LOT_PREFIX}%' ORDER BY key${lock ? ' FOR UPDATE' : ''}`)).rows
+    .map(row => ({ key: row.key, ...JSON.parse(row.value) })).filter(lot => lot.status === 'open');
+}
+
+const BRUTO_COUNTER_KEY = 'hrn_bruto_order_counter_v1';
+async function nextBrutoNumbers(client, count) {
+  const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1 FOR UPDATE', [BRUTO_COUNTER_KEY])).rows[0];
+  const first = Number(row ? JSON.parse(row.value) : 0) + 1;
+  await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp()',
+    [BRUTO_COUNTER_KEY, JSON.stringify(first + count - 1)]);
+  return Array.from({ length: count }, (_, index) => 'OPB-' + String(first + index).padStart(6, '0'));
+}
+function brutoOrder({ number, product, quantity, stage, actor, at, requestId, origin = null }) {
+  const routing = brutoRouting();
+  return {
+    id: randomUUID(), kind: 'bruto', number, product_id: product.id, sku: product.primary_sku, description: product.description,
+    unit: product.unit, quantity, remaining_quantity: quantity, status: 'open', completed_stage_count: stage - 1,
+    current_stage: routing[stage - 1], routing, consumption: [], suggested_quantity: null, created_by: actor, created_at: at,
+    version: 1, request_id: requestId, events: [], ...(origin ? { origin } : {})
+  };
+}
+const validActor = actor => { if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.'); };
+const auditRow = (client, key, action, payload, actor) => client.query(
+  'INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,1,$3,$4,clock_timestamp())',
+  [key, action, JSON.stringify(payload), actor]);
+
+// Nova OP de bruto (coquilha): começa em "Produzindo fundido"; não consome insumos (regra ainda não definida).
+export async function openBrutoOrder(productId, input, actor) {
+  validActor(actor);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(productId))) throw new CatalogError('Bruto inválido.');
+  const quantity = input?.quantity, requestId = String(input?.requestId ?? '');
+  if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 1e9) throw new CatalogError('Informe uma quantidade inteira de peças entre 1 e 1 bilhão.');
+  if (!/^[a-f0-9]{32}$/.test(requestId)) throw new CatalogError('Identificador da solicitação inválido.');
+  const id = productId.toLowerCase();
+  return transaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('helice-orders-v1'))");
+    const key = HELICE_ORDER_PREFIX + 'bruto:' + requestId;
+    const previous = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [key])).rows[0];
+    if (previous) {
+      const order = JSON.parse(previous.value);
+      if (order.product_id !== id || order.quantity !== quantity || order.created_by !== actor) throw new CatalogError('Identificador de abertura já usado com outros dados.', 'OP_REQUEST_CONFLICT', 409);
+      return { order, idempotent: true };
+    }
+    await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    const [product] = await readBrutoProducts(client, [id]);
+    const issue = brutoStockIssue(product);
+    if (issue) throw new CatalogError(issue, 'BRUTO_NOT_PRODUCIBLE', 409);
+    const [number] = await nextBrutoNumbers(client, 1);
+    const order = brutoOrder({ number, product, quantity, stage: 1, actor, at: new Date().toISOString(), requestId });
+    await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
+    await auditRow(client, key, 'OPEN_BRUTO_OP', order, actor);
+    return { order, idempotent: false };
+  });
+}
+
+async function planLotConversion(client) {
+  const lots = await readOpenBrutoLots(client);
+  const matches = await matchProducts(client, lots.map(lot => lot.code), 'Hélice bruta');
+  const ids = [...new Set([...matches.values()].map(match => match.id))];
+  const products = new Map((ids.length ? await readBrutoProducts(client, ids) : []).map(product => [product.id, product]));
+  const convert = [], blocked = [], unmatched = [];
+  for (const lot of lots) {
+    const match = matches.get(normalizeIdentifier(lot.code));
+    const summary = { id: lot.id, number: lot.number, code: lot.code, stage: lot.stage, quantity: lot.quantity };
+    if (!match) { unmatched.push(summary); continue; }
+    const product = products.get(match.id);
+    const issue = lot.stage > BRUTO_LAST_STAGE ? `${lot.code}: lote já em estoque bruto; lance o saldo pelo inventário.` : brutoStockIssue(product);
+    if (issue) blocked.push({ ...summary, sku: product.primary_sku, reason: issue });
+    else convert.push({ lot, product, summary: { ...summary, sku: product.primary_sku, product_id: product.id } });
+  }
+  const planToken = createHash('sha256').update(JSON.stringify({
+    convert: convert.map(entry => [entry.lot.id, entry.lot.version, entry.product.id]), blocked: blocked.map(entry => entry.id), unmatched: unmatched.map(entry => entry.id)
+  })).digest('hex');
+  return { convert, blocked, unmatched, planToken };
+}
+const conversionSummary = plan => ({
+  planToken: plan.planToken, convert: plan.convert.map(entry => entry.summary), blocked: plan.blocked, unmatched: plan.unmatched,
+  totals: { convert: plan.convert.length, pieces: plan.convert.reduce((sum, entry) => sum + entry.lot.quantity, 0), blocked: plan.blocked.length, unmatched: plan.unmatched.length }
+});
+
+// Lotes de bruto da carga inicial → OPs de bruto na mesma etapa, ligadas ao produto bruto cadastrado.
+export async function convertBrutoLots({ preview = true, expectedPlan } = {}, actor) {
+  validActor(actor);
+  if (preview) return withConnection(async client => conversionSummary(await planLotConversion(client)));
+  if (!/^[0-9a-f]{64}$/.test(String(expectedPlan ?? ''))) throw new CatalogError('Confira os lotes antes de confirmar.');
+  return transaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('helice-orders-v1'))");
+    await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    await readOpenBrutoLots(client, true);
+    const plan = await planLotConversion(client);
+    if (plan.planToken !== expectedPlan) throw new CatalogError('Os lotes ou cadastros mudaram. Confira novamente.', 'BRUTO_CONVERSION_STALE', 409);
+    if (!plan.convert.length) throw new CatalogError('Nenhum lote pronto para gerar OP.');
+    const numbers = await nextBrutoNumbers(client, plan.convert.length), at = new Date().toISOString(), orders = [];
+    for (const [index, { lot, product }] of plan.convert.entries()) {
+      const requestId = createHash('sha256').update('lot:' + lot.id).digest('hex').slice(0, 32);
+      const order = brutoOrder({ number: numbers[index], product, quantity: lot.quantity, stage: lot.stage, actor, at, requestId,
+        origin: { type: 'lote_bruto', lot_id: lot.id, lot_number: lot.number, code: lot.code, ...(lot.origin ? { planilha: lot.origin } : {}) } });
+      const key = HELICE_ORDER_PREFIX + 'bruto:' + requestId;
+      await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
+      await auditRow(client, key, 'OPEN_BRUTO_OP', order, actor);
+      const { key: lotKey, ...stored } = lot;
+      const converted = { ...stored, status: 'converted', order_id: order.id, order_number: order.number, converted_at: at, converted_by: actor, version: lot.version + 1 };
+      await client.query('UPDATE public.app_state SET value=$2,version=version+1,updated_at=clock_timestamp() WHERE key=$1', [lotKey, JSON.stringify(converted)]);
+      await auditRow(client, lotKey, 'CONVERT_BRUTO', converted, actor);
+      orders.push(order);
+    }
+    return { ...conversionSummary(plan), orders: orders.map(order => ({ id: order.id, number: order.number, sku: order.sku, quantity: order.quantity })) };
+  });
+}
+
 export async function getProductionBoard() {
   const analysis = await getHeliceAnalysis();
   return withConnection(async client => {
     const orders = (await readHeliceOrders(client)).filter(order => ['open', 'waiting', 'completed'].includes(order.status));
-    const brutoLots = (await client.query(`SELECT value FROM public.app_state WHERE key LIKE '${BRUTO_LOT_PREFIX}%' ORDER BY key`)).rows
-      .map(row => JSON.parse(row.value)).filter(lot => lot.status === 'open');
+    const brutoLots = await readOpenBrutoLots(client);
+    const brutoProducts = await readBrutoProducts(client);
     const record = await readImport(client);
-    const board = buildProductionBoard({ items: analysis.items, orders, brutoLots, bruteLinks: record?.brute_links ?? {} });
+    const board = buildProductionBoard({ items: analysis.items, orders, brutoLots, brutoProducts, bruteLinks: record?.brute_links ?? {} });
     return {
       ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: BRUTO_TARGET_MONTHS, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
+      pendingBrutoLots: brutoLots.length,
       initialImport: record ? { fileName: record.file_name, importedAt: record.imported_at, importedBy: record.imported_by, totals: record.totals, unmatched: record.unmatched } : null
     };
   });

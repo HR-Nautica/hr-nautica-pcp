@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { HELICE_ORDER_PREFIX, readHeliceOrders, recordHeliceOrder } from './helice-order-store.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { COVERAGE_DEFAULTS, calculateHeliceCoverage, rankHeliceCoverage } from './helice-coverage.js';
+import { HELICE_FIRST_STAGE, standardRouting } from './production-stages.js';
 
 const SETTINGS_KEY = 'hrn_helice_coverage_v1';
 export function validateCoverageParameters(input) {
@@ -134,8 +135,11 @@ export async function openHeliceOrder(productId,input,actor){
       if(!changed.rowCount)throw new CatalogError('O saldo do bruto mudou. Confira novamente.','RAW_STOCK_CONFLICT',409);
       consumption.push({product_id:raw.id,sku:raw.primary_sku,quantity:raw.required,unit:raw.unit,previous:raw.available,current:changed.rows[0].physical_quantity,previous_version:raw.stock_version,current_version:changed.rows[0].version});
     }
-    const routing=(await client.query(`SELECT r.id,r.sequence,r.instructions,p.code,p.name FROM public.product_routing_steps r JOIN public.production_steps p ON p.id=r.production_step_id WHERE r.product_id=$1 ORDER BY r.sequence`,[productId])).rows;
-    const order=await recordHeliceOrder(client,{requestId,product:plan.product,quantity,routing,consumption,suggestedQuantity:plan.suggestedQuantity},actor);
+    const catalogRouting=(await client.query(`SELECT r.id,r.sequence,r.instructions,p.code,p.name FROM public.product_routing_steps r JOIN public.production_steps p ON p.id=r.production_step_id WHERE r.product_id=$1 ORDER BY r.sequence`,[productId])).rows;
+    // Sem roteiro no cadastro: roteiro padrão do PCP. O bruto já saiu do estoque, então o lote começa na usinagem.
+    const routing=catalogRouting.length?catalogRouting:standardRouting();
+    const startStage=catalogRouting.length?0:HELICE_FIRST_STAGE-1;
+    const order=await recordHeliceOrder(client,{requestId,product:plan.product,quantity,routing,consumption,suggestedQuantity:plan.suggestedQuantity,startStage},actor);
     return {order,idempotent:false};
   });
 }

@@ -6,10 +6,12 @@ const boardPieces = value => Number(value ?? 0).toLocaleString('pt-BR');
 const boardMonths = value => value === null || value === undefined ? 'sem dados' :
   Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
+const isBrutoCard = card => card.kind === 'bruto' || card.kind === 'bruto_lot' || card.kind === 'bruto_stock';
+
 function boardUrgency(card) {
   if (card.stage === 9) return { tone: 'done', label: 'Finalizado' };
   if (card.stage_priority === null || card.stage_priority === undefined) return { tone: 'none', label: 'Sem dados de estoque' };
-  if (card.kind === 'bruto') {
+  if (isBrutoCard(card)) {
     return card.stage_priority < 1 ? { tone: 'danger', label: 'Bruto abaixo de 1 mês' }
       : card.stage_priority < card.target_months ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
   }
@@ -19,17 +21,22 @@ function boardUrgency(card) {
 
 function boardCard(card) {
   const urgency = boardUrgency(card);
-  const meta = card.kind === 'bruto'
-    ? `<span>Bruto · cobertura ${boardMonths(card.coverage_months)} m de ${card.target_months}</span>`
-    : `<span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
+  const brute = isBrutoCard(card);
+  const coverage = `<span>Cobertura ${boardMonths(card.coverage_months)} m de ${card.target_months}</span>`;
+  const meta = card.kind === 'bruto_stock' ? `<span>Saldo em estoque</span>${coverage}`
+    : card.kind === 'bruto_lot' ? `<span>${escapeHtml(card.number)} · lote sem OP</span>${coverage}`
+    : card.kind === 'bruto' ? `<span>${escapeHtml(card.number)}</span>${coverage}`
+    : `<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
   const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
-  const tag = card.kind === 'helice' ? 'button' : 'div';
-  return `<${tag} class="pb-card pb-${urgency.tone}" ${card.kind === 'helice' ? `type="button" data-board-order="${escapeHtml(card.id)}" aria-label="Abrir ${escapeHtml(card.number)} · ${escapeHtml(card.sku)}"` : ''} title="${escapeHtml(urgency.label)}">
+  const target = card.kind === 'helice' ? 'orders-helices' : card.kind === 'bruto' ? 'orders-brutos' : null;
+  const tag = target ? 'button' : 'div';
+  const description = brute ? (card.used_by?.length ? 'Usado por ' + escapeHtml(card.used_by.join(', ')) : 'Bruto sem hélice vinculada') : escapeHtml(card.description);
+  return `<${tag} class="pb-card pb-${urgency.tone}${brute ? ' pb-brute' : ''}" ${target ? `type="button" data-board-page="${target}" data-board-order="${escapeHtml(card.id)}" aria-label="Abrir ${escapeHtml(card.number)} · ${escapeHtml(card.sku)}"` : ''} title="${escapeHtml(urgency.label)}">
     <span class="pb-rank" aria-label="${card.stage === 9 ? 'Finalizado' : 'Prioridade na etapa ' + card.stage_rank}">${card.stage === 9 ? '✓' : card.stage_rank}</span>
     <span class="pb-body">
       <span class="pb-line"><strong class="pb-sku">${escapeHtml(card.sku)}</strong><span class="pb-qty">${boardPieces(card.pieces)} pç</span></span>
-      <span class="pb-desc">${card.kind === 'bruto' ? (card.used_by?.length ? 'Usado por ' + escapeHtml(card.used_by.join(', ')) : 'Bruto sem hélice vinculada na planilha') : escapeHtml(card.description)}</span>
-      <span class="pb-meta"><span>${escapeHtml(card.number)}</span>${meta}</span>
+      <span class="pb-desc">${description}</span>
+      <span class="pb-meta">${brute ? '<span class="pb-kind">Bruto</span>' : ''}${meta}</span>
       <span class="sr-only">${escapeHtml(urgency.label)}</span>${waiting}
     </span>
   </${tag}>`;
@@ -40,14 +47,16 @@ async function renderProductionBoard() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'board-helices') return;
   const host = $('content');
   const actions = $('page-actions');
-  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}<button class="secondary" id="board-refresh">Atualizar</button>`;
+  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="board-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="board-new-bruto">Nova OP de bruto</button><button class="secondary" id="board-refresh">Atualizar</button>`;
   $('board-refresh').onclick = () => render();
+  $('board-new-bruto').onclick = () => openBrutoOrderModal().catch(error => notify(error.message, true));
   if ($('board-import')) $('board-import').onclick = () => renderProductionImport();
+  if ($('board-convert')) $('board-convert').onclick = () => renderBrutoConversion();
 
   let kind = '', term = '';
   const working = data.stages.filter(stage => stage.stage < 9);
   const helicePieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice').reduce((sum, card) => sum + card.pieces, 0);
-  const brutoPieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'bruto').reduce((sum, card) => sum + card.pieces, 0);
+  const brutoPieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'bruto' || card.kind === 'bruto_lot').reduce((sum, card) => sum + card.pieces, 0);
   const shortage = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice' && card.stage_priority !== null && card.stage_priority < 0);
   const generated = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(data.generatedAt));
   const origin = data.initialImport
@@ -74,7 +83,7 @@ async function renderProductionBoard() {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
     let shown = 0;
     $('pb-board').innerHTML = data.stages.map(stage => {
-      const cards = stage.cards.filter(card => (!kind || card.kind === kind) &&
+      const cards = stage.cards.filter(card => (!kind || (kind === 'bruto' ? isBrutoCard(card) : card.kind === kind)) &&
         (!needle || [card.sku, card.description, card.number].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
       shown += cards.length;
       const pieces = cards.reduce((sum, card) => sum + card.pieces, 0);
@@ -86,7 +95,7 @@ async function renderProductionBoard() {
     }).join('');
     $('pb-count').textContent = `${shown} lote${shown === 1 ? '' : 's'}`;
     host.querySelectorAll('[data-board-order]').forEach(button => {
-      button.onclick = () => navigateErpPage('orders-helices', button.dataset.boardOrder);
+      button.onclick = () => navigateErpPage(button.dataset.boardPage, button.dataset.boardOrder);
     });
   };
   $('pb-search').oninput = event => { term = event.target.value; paint(); };
@@ -161,4 +170,73 @@ function showProductionImport(result, payload, done = false) {
       status.textContent = saved.idempotent ? 'Esta planilha já tinha sido carregada; nada foi duplicado.' : 'Carga concluída.';
     } catch (error) { status.textContent = error.message; button.disabled = false; }
   };
+}
+
+const boardRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+
+// Nova OP de bruto (coquilha): começa em Produzindo fundido; ao concluir o polimento, as aprovadas entram no estoque do bruto.
+async function openBrutoOrderModal() {
+  const { items } = await request('/api/catalog/board/brutos/products');
+  const requestId = boardRequestId();
+  const ready = items.filter(item => !item.issue);
+  const options = items.map(item => `<option value="${escapeHtml(item.id)}" ${item.issue ? 'disabled' : ''}>${escapeHtml(item.primary_sku)} — ${escapeHtml(item.description)} · estoque ${item.physical_quantity == null ? 'não informado' : boardPieces(item.physical_quantity)}${item.issue ? ' (estoque pelo Tiny)' : ''}</option>`).join('');
+  openModal('Nova OP de bruto', 'BRUTOS', items.length ? `<div class="grid">
+      <label class="wide">Bruto<select name="productId" required>${options}</select></label>
+      <label>Quantidade de peças<input name="quantity" type="number" min="1" max="1000000000" step="1" required></label>
+    </div>
+    <p class="analysis-hint">A OP começa em Produzindo fundido e segue para Polimento. Ao apontar o polimento, as peças aprovadas entram no estoque físico do bruto. Nenhum insumo é baixado na abertura.</p>
+    ${ready.length < items.length ? '<p class="analysis-hint">Brutos com estoque controlado pelo Tiny ficam indisponíveis até serem configurados para controle interno no cadastro.</p>' : ''}`
+    : '<p>Nenhum produto do tipo Hélice bruta cadastrado. Cadastre o bruto em Cadastros → Produtos.</p>', async form => {
+    const quantity = Number(form.get('quantity'));
+    if (!form.get('productId')) throw new Error('Selecione um bruto disponível.');
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
+    await request('/api/catalog/board/brutos/orders', { method: 'POST', body: JSON.stringify({ productId: form.get('productId'), quantity, requestId }) });
+  });
+  const select = document.querySelector('#modal-body select[name="productId"]');
+  if (select && !ready.length) select.value = '';
+  else if (select) select.value = ready[0].id;
+}
+
+function renderBrutoConversion() {
+  const host = $('content');
+  $('page-actions').innerHTML = '<button class="secondary" id="pb-back">Voltar ao quadro</button>';
+  $('pb-back').onclick = () => render();
+  host.innerHTML = '<section class="sync-shell"><p id="pb-status" role="status" aria-live="polite">Conferindo lotes de bruto…</p><div id="pb-preview"></div></section>';
+  const status = $('pb-status'), panel = $('pb-preview');
+  const table = (rows, extra) => `<div class="table-wrap"><table><thead><tr><th>Lote</th><th>Código na planilha</th><th>Etapa</th><th class="stock-number">Peças</th>${extra ? `<th>${extra[0]}</th>` : ''}</tr></thead><tbody>
+    ${rows.map(row => `<tr><td>${escapeHtml(row.number)}</td><td>${escapeHtml(row.code)}</td><td>${row.stage}</td><td class="stock-number">${boardPieces(row.quantity)}</td>${extra ? `<td>${escapeHtml(extra[1](row))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  const show = (result, done = false) => {
+    panel.innerHTML = `<div class="sync-review-head"><div><h3>${done ? 'OPs de bruto geradas' : 'Lotes de bruto da carga inicial'}</h3>
+      <p>Cada lote vira uma OP de bruto na etapa em que está. Ao apontar o polimento, as peças aprovadas entram no estoque do bruto.</p></div>
+      <span class="badge ${done ? 'ok' : 'warn'}">${done ? 'Concluído' : 'Aguardando confirmação'}</span></div>
+      <div class="sync-metrics">
+        <div class="card sync-metric"><small>${done ? 'OPs criadas' : 'Prontos para gerar OP'}</small><strong>${result.totals.convert}</strong><span>${boardPieces(result.totals.pieces)} pç</span></div>
+        <div class="card sync-metric"><small>Bloqueados</small><strong>${result.totals.blocked}</strong></div>
+        <div class="card sync-metric"><small>Sem cadastro de bruto</small><strong>${result.totals.unmatched}</strong></div>
+      </div>
+      ${done && result.orders?.length ? `<details class="card sync-group" open><summary><span>OPs criadas</span><span class="badge">${result.orders.length}</span></summary><ul>${result.orders.map(order => `<li>${escapeHtml(order.number)} · ${escapeHtml(order.sku)} · ${boardPieces(order.quantity)} pç</li>`).join('')}</ul></details>` : ''}
+      ${!done && result.convert.length ? `<details class="card sync-group" open><summary><span>Prontos para gerar OP</span><span class="badge">${result.convert.length}</span></summary>${table(result.convert, ['Bruto cadastrado', row => row.sku])}</details>` : ''}
+      ${result.blocked.length ? `<details class="card sync-group" open><summary><span>Bloqueados</span><span class="badge">${result.blocked.length}</span></summary>${table(result.blocked, ['Motivo', row => row.reason])}</details>` : ''}
+      ${result.unmatched.length ? `<details class="card sync-group" open><summary><span>Sem cadastro: crie o produto do tipo Hélice bruta com SKU (ou alias) igual ao código</span><span class="badge">${result.unmatched.length}</span></summary>${table(result.unmatched)}</details>` : ''}
+      <div class="sync-actions">${done ? '<button id="pb-open-board">Abrir quadro</button>' : `<button class="secondary" id="pb-cancel">Cancelar</button>${result.convert.length ? `<button id="pb-confirm">Gerar ${result.convert.length} OPs de bruto</button>` : ''}`}</div>`;
+    if (done) { $('pb-open-board').onclick = () => render(); return; }
+    $('pb-cancel').onclick = () => render();
+    if (!$('pb-confirm')) return;
+    $('pb-confirm').onclick = async () => {
+      const button = $('pb-confirm');
+      if (button.disabled) return;
+      button.disabled = true; status.textContent = 'Gerando OPs…';
+      try {
+        const saved = await request('/api/catalog/board/brutos/convert', { method: 'POST', body: JSON.stringify({ expectedPlan: result.planToken }) });
+        show(saved, true); status.textContent = '';
+      } catch (error) {
+        status.textContent = error.message;
+        if (error.status === 409) { button.textContent = 'Conferir novamente'; button.disabled = false; button.onclick = () => renderBrutoConversion(); }
+        else button.disabled = false;
+      }
+    };
+  };
+  request('/api/catalog/board/brutos/convert/preview', { method: 'POST', body: '{}' })
+    .then(result => { if (host.contains(panel)) { status.textContent = 'Conferência pronta. Nada foi gravado.'; show(result); } })
+    .catch(error => { status.textContent = error.message; });
 }

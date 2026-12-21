@@ -27,9 +27,20 @@ Menu: **Ordens de Produção → Quadro de prioridades** (admin). Quadro com as 
 - Demais linhas (coquilhas) viram lotes de bruto `LB-xxxx` em `hrn_bruto_lot_v1:*`, apenas leitura nesta fase. **Não alteram** o estoque físico de brutos.
 - Uma única transação com o mesmo bloqueio da abertura de OP; auditoria `IMPORT_OP`, `IMPORT_BRUTO_LOT` e `IMPORT_PCP_LOTS`. Repetir o mesmo arquivo é idempotente; outro arquivo após a carga é recusado (409). Prévia desatualizada é recusada (409).
 
+## OPs de bruto e ligação com a OP de hélice (21/12/2026)
+
+Decisão do responsável: criar OP para os lotes de bruto; toda OP de hélice usinada puxa do estoque do seu bruto de referência (ex.: HR HY 008 → INJETADA).
+
+- **OP de bruto** (`OPB-xxxxxx`): produto do tipo Hélice bruta com estoque controlado pelo ERP. Roteiro: 1 Produzindo fundido → 2 Polimento. Abertura em **Ordens de Produção → Quadro de prioridades → Nova OP de bruto**; nenhum insumo é baixado (consumo da fundição ainda não definido).
+- Apontamento igual ao da OP de hélice (aprovadas, refugo, espera). Ao apontar o **Polimento**, as aprovadas são **creditadas no estoque físico do bruto** na mesma transação (invariante 6), com evento `stock_credit` e auditoria `CREDIT_BRUTO`. Lotes em espera, ao concluir, creditam as suas aprovadas. Bruto controlado pelo Tiny bloqueia abertura e crédito.
+- **Lotes da carga inicial** (`LB-xxxx`): **Gerar OPs dos lotes de bruto** casa o código da planilha com o SKU ou alias do Hélice bruta e cria a OP na mesma etapa (prévia e confirmação; auditoria `CONVERT_BRUTO`). Sem cadastro → listado; o lote continua no quadro até o bruto ser cadastrado.
+- **OP de hélice**: continua baixando o bruto da BOM na abertura (agora confirmado pelo responsável; resolve a decisão pendente da invariante 9). Se o produto não tiver roteiro cadastrado, usa o roteiro padrão e começa em **4 CODAN usinagem** (`start_stage_count = 3`). Produto com roteiro cadastrado mantém o seu.
+- Quadro: OPs de bruto em 1–2, saldo de bruto (`bruto_stock`) em 3, lotes ainda sem OP onde estão. Cobertura do bruto = (estoque físico + peças em OP/lote de bruto) ÷ média mensal das hélices que usam o bruto (BOM ou vínculo da planilha).
+- Ordens de Produção → **Brutos** lista e aponta as OPs de bruto.
+
 ## Limites e pendências
 
-- Lotes de bruto ainda não têm apontamento nem conversão em OP de hélice ao entrar em usinagem; a transição bruto → hélice e o crédito em estoque de brutos precisam de decisão.
+- A OP de hélice só consome bruto se a BOM tiver o vínculo com o Hélice bruta (quantidade por peça). Sem vínculo, a abertura é bloqueada com aviso.
 - OPs abertas pela Análise usam o roteiro do cadastro; aparecem no quadro quando o código da etapa é `PCP-0N` ou o nome coincide com uma das 9 etapas. As demais são listadas como fora do quadro.
 - Sem migration; dados em `app_state` com chaves bloqueadas para a API genérica.
 

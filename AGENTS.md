@@ -63,7 +63,7 @@ A Central de Estoque é a visão e a API agregadora; **não é autorização par
 6. Finalizar OP de fundição pode creditar **brutos físicos** pela quantidade produzida, via transação protegida e idempotente.
 7. OPs nunca são apagadas por importações; histórico e movimentações devem sobreviver a refresh, substituição de snapshot e refatoração visual.
 8. Não inventar fórmula de cobertura, arredondamento, unidade, prioridade, consumo de insumos ou regra comercial. Preservar o cálculo vigente até decisão explícita.
-9. A regra vigente no código para OP manual de hélices consome bruto na **criação**; o usuário manifestou intenção de usar OP só como acompanhamento. **É uma decisão pendente**: não mudar momento do consumo sem aprovação e testes transacionais.
+9. OP de hélice usinada consome o bruto de referência (BOM) na **criação** — confirmado pelo responsável em 21/12/2026. OP de bruto (coquilha) credita o estoque do bruto ao concluir o polimento. Não mudar o momento do consumo/crédito sem aprovação e testes transacionais.
 10. Multiusuário: sempre considerar concorrência, idempotência, permissões, falha de rede e reconciliação de estado.
 11. Alterações de UX/UI não podem mudar saldo, OP, importação, API ou permissões implicitamente.
 12. Entrega contínua autorizada (ver seção abaixo). Continuam exigindo instrução explícita: workflow `reset-new-base`, migrations no banco de produção, SSH/alterações manuais no servidor, mudanças em segredos/`.env` e qualquer operação destrutiva de dados.

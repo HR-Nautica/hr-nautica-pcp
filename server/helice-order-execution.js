@@ -69,6 +69,7 @@ export async function executeHeliceOrder(orderId, input, actor) {
         const suffix = history.filter(entry => entry.child_id).length + 1;
         child = {
           id: childId, number: `${order.number}.${suffix}`, parent_id: order.id, parent_number: order.number,
+          ...(order.kind ? { kind: order.kind } : {}), ...(order.start_stage_count ? { start_stage_count: order.start_stage_count } : {}),
           product_id: order.product_id, sku: order.sku, description: order.description, unit: order.unit,
           quantity: waiting, remaining_quantity: waiting, status: 'waiting', waiting_location: location,
           completed_stage_count: stageIndex, current_stage: step, routing: order.routing, consumption: [],
@@ -79,12 +80,25 @@ export async function executeHeliceOrder(orderId, input, actor) {
       order.completed_stage_count++;
       order.current_stage = order.routing[stageIndex + 1] ?? null;
       order.remaining_quantity = order.current_stage ? approved : 0;
-      if (!approved || !order.current_stage) {
+      const routingDone = !order.current_stage;
+      if (!approved || routingDone) {
         order.status = 'completed';
         order.finished_at = at;
         order.finished_quantity = approved;
         order.remaining_quantity = 0;
         order.current_stage = null;
+      }
+      // OP de bruto: concluir o polimento credita o estoque físico do bruto (invariante 6), uma única vez
+      // por apontamento, dentro desta transação. Hélice usinada continua sem crédito (invariante 5).
+      if (order.kind === 'bruto' && routingDone && approved > 0) {
+        const credited = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=physical_quantity+$2::numeric,
+          version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
+          WHERE product_id=$1 AND stock_authority='erp' RETURNING physical_quantity,version`, [order.product_id, approved, actor]);
+        if (!credited.rowCount) {
+          throw new CatalogError('O estoque deste bruto não é controlado pelo ERP. Configure o controle interno antes de concluir.', 'BRUTO_STOCK_UNAVAILABLE', 409);
+        }
+        const current = Number(credited.rows[0].physical_quantity);
+        event.stock_credit = { product_id: order.product_id, sku: order.sku, quantity: approved, previous: current - approved, current, version: credited.rows[0].version };
       }
     }
 
@@ -97,6 +111,7 @@ export async function executeHeliceOrder(orderId, input, actor) {
     await client.query('UPDATE public.app_state SET value=$2,version=$3,updated_at=clock_timestamp() WHERE key=$1',
       [row.key, JSON.stringify(order), order.version]);
     await audit(row.key, command.action === 'report' ? 'REPORT_OP_STAGE' : 'RELEASE_OP_LOT', order.version, event);
+    if (event.stock_credit) await audit(row.key, 'CREDIT_BRUTO', order.version, event.stock_credit);
     if (child) {
       const childKey = HELICE_ORDER_PREFIX + 'child:' + child.id;
       await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())',
