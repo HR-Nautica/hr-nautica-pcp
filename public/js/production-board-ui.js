@@ -47,7 +47,8 @@ async function renderProductionBoard() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'board-helices') return;
   const host = $('content');
   const actions = $('page-actions');
-  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="board-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="board-new-bruto">Nova OP de bruto</button><button class="secondary" id="board-refresh">Atualizar</button>`;
+  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="board-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="board-new-bruto">Nova OP de bruto</button><button class="secondary" id="board-reset">Cancelar OPs do sistema</button><button class="secondary" id="board-refresh">Atualizar</button>`;
+  $('board-reset').onclick = () => renderProductionReset();
   $('board-refresh').onclick = () => render();
   $('board-new-bruto').onclick = () => openBrutoOrderModal().catch(error => notify(error.message, true));
   if ($('board-import')) $('board-import').onclick = () => renderProductionImport();
@@ -179,6 +180,11 @@ async function openBrutoOrderModal(preset = {}) {
   const { items } = await request('/api/catalog/board/brutos/products');
   const requestId = boardRequestId();
   const ready = items.filter(item => !item.issue);
+  if (preset.productId && !ready.some(item => item.id === preset.productId)) {
+    // O bruto sugerido não pode receber OP: nunca selecionar outro bruto em seu lugar.
+    const item = items.find(entry => entry.id === preset.productId);
+    throw new Error(item?.issue || 'O bruto sugerido não está disponível para OP. Confira o cadastro antes de abrir.');
+  }
   const options = items.map(item => `<option value="${escapeHtml(item.id)}" ${item.issue ? 'disabled' : ''}>${escapeHtml(item.primary_sku)} — ${escapeHtml(item.description)} · estoque ${item.physical_quantity == null ? 'não informado' : boardPieces(item.physical_quantity)}${item.issue ? ' (estoque pelo Tiny)' : ''}</option>`).join('');
   openModal('Nova OP de bruto', 'BRUTOS', items.length ? `<div class="grid">
       <label class="wide">Bruto<select name="productId" required>${options}</select></label>
@@ -193,8 +199,9 @@ async function openBrutoOrderModal(preset = {}) {
     await request('/api/catalog/board/brutos/orders', { method: 'POST', body: JSON.stringify({ productId: form.get('productId'), quantity, requestId }) });
   });
   const select = document.querySelector('#modal-body select[name="productId"]');
+  const presetReady = ready.some(item => item.id === preset.productId);
   if (select && !ready.length) select.value = '';
-  else if (select) select.value = ready.some(item => item.id === preset.productId) ? preset.productId : ready[0].id;
+  else if (select) select.value = presetReady ? preset.productId : ready[0].id;
   const quantity = document.querySelector('#modal-body input[name="quantity"]');
   if (quantity && preset.quantity > 0) quantity.value = preset.quantity;
 }
@@ -239,6 +246,55 @@ function renderBrutoConversion() {
     };
   };
   request('/api/catalog/board/brutos/convert/preview', { method: 'POST', body: '{}' })
+    .then(result => { if (host.contains(panel)) { status.textContent = 'Conferência pronta. Nada foi gravado.'; show(result); } })
+    .catch(error => { status.textContent = error.message; });
+}
+
+// Cancela as OPs abertas na tela (mantém as da planilha) e zera o saldo físico dos brutos controlados pelo ERP.
+function renderProductionReset() {
+  const host = $('content');
+  $('page-actions').innerHTML = '<button class="secondary" id="pb-back">Voltar</button>';
+  $('pb-back').onclick = () => render();
+  host.innerHTML = '<section class="sync-shell"><p id="pb-status" role="status" aria-live="polite">Conferindo OPs e saldos…</p><div id="pb-preview"></div></section>';
+  const status = $('pb-status'), panel = $('pb-preview');
+  const statuses = { open: 'Em aberto', waiting: 'Em espera', completed: 'Encerrada' };
+  const show = (result, done = false) => {
+    const nothing = !result.orders.length && !result.zero.length;
+    panel.innerHTML = `<div class="sync-review-head"><div><h3>${done ? 'Concluído' : 'Cancelar OPs abertas no sistema e zerar saldo dos brutos'}</h3>
+      <p>As OPs vindas da carga da planilha e as geradas dos lotes de bruto não são alteradas. As canceladas saem das telas e das contas, e ficam registradas na auditoria.</p></div>
+      <span class="badge ${done ? 'ok' : 'warn'}">${done ? 'Gravado' : 'Nada gravado ainda'}</span></div>
+      <div class="sync-metrics">
+        <div class="card sync-metric"><small>${done ? 'OPs canceladas' : 'OPs a cancelar'}</small><strong>${result.orders.length}</strong></div>
+        <div class="card sync-metric"><small>${done ? 'Brutos zerados' : 'Saldos de bruto a zerar'}</small><strong>${result.zero.length}</strong><span>${boardPieces(result.zero.reduce((sum, row) => sum + row.physical_quantity, 0))} pç</span></div>
+        <div class="card sync-metric"><small>Saldos mantidos (Tiny)</small><strong>${result.kept.length}</strong></div>
+      </div>
+      ${result.orders.length ? `<details class="card sync-group" open><summary><span>OPs abertas no sistema</span><span class="badge">${result.orders.length}</span></summary><div class="table-wrap"><table><thead><tr><th>OP</th><th>Tipo</th><th>SKU</th><th>Situação</th><th class="stock-number">Peças</th><th>Aberta por</th></tr></thead><tbody>
+        ${result.orders.map(row => `<tr><td>${escapeHtml(row.number)}</td><td>${row.kind === 'bruto' ? 'Bruto' : 'Hélice'}</td><td>${escapeHtml(row.sku)}</td><td>${statuses[row.status] ?? escapeHtml(row.status)}</td><td class="stock-number">${boardPieces(row.pieces)}</td><td>${escapeHtml(row.created_by ?? '')} · ${escapeHtml(new Date(row.created_at).toLocaleDateString('pt-BR'))}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+      ${result.zero.length ? `<details class="card sync-group" open><summary><span>Saldo físico de bruto que vai a zero</span><span class="badge">${result.zero.length}</span></summary><div class="table-wrap"><table><thead><tr><th>Bruto</th><th class="stock-number">Saldo atual</th><th class="stock-number">Depois</th></tr></thead><tbody>
+        ${result.zero.map(row => `<tr><td>${escapeHtml(row.sku)}</td><td class="stock-number">${boardPieces(row.physical_quantity)}</td><td class="stock-number">0</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+      ${result.kept.length ? `<details class="card sync-group"><summary><span>Saldos mantidos</span><span class="badge">${result.kept.length}</span></summary><ul>${result.kept.map(row => `<li>${escapeHtml(row.sku)} · ${boardPieces(row.physical_quantity)} pç · ${escapeHtml(row.reason)}</li>`).join('')}</ul></details>` : ''}
+      ${done || nothing ? `<p>${nothing && !done ? 'Não há OPs abertas no sistema nem saldo de bruto para zerar.' : ''}</p><div class="sync-actions"><button id="pb-open-board">Voltar</button></div>` : `
+      <div class="card op-panel"><label>Motivo (opcional)<input id="pb-reason" maxlength="300" value="Manter a produção conforme a planilha."></label>
+      <label>Para confirmar, digite CANCELAR<input id="pb-typed" autocomplete="off"></label></div>
+      <div class="sync-actions"><button class="secondary" id="pb-cancel">Voltar sem alterar</button><button id="pb-confirm">Cancelar ${result.orders.length} OPs e zerar ${result.zero.length} saldos</button></div>`}`;
+    if (done || nothing) { $('pb-open-board').onclick = () => render(); return; }
+    $('pb-cancel').onclick = () => render();
+    $('pb-confirm').onclick = async () => {
+      if ($('pb-typed').value.trim().toUpperCase() !== 'CANCELAR') { status.textContent = 'Digite CANCELAR para confirmar.'; $('pb-typed').focus(); return; }
+      const button = $('pb-confirm');
+      if (button.disabled) return;
+      button.disabled = true; status.textContent = 'Gravando…';
+      try {
+        const saved = await request('/api/catalog/board/reset', { method: 'POST', body: JSON.stringify({ expectedPlan: result.planToken, reason: $('pb-reason').value }) });
+        show(saved, true); status.textContent = '';
+      } catch (error) {
+        status.textContent = error.message;
+        if (error.status === 409) { button.textContent = 'Conferir novamente'; button.disabled = false; button.onclick = () => renderProductionReset(); }
+        else button.disabled = false;
+      }
+    };
+  };
+  request('/api/catalog/board/reset/preview', { method: 'POST', body: '{}' })
     .then(result => { if (host.contains(panel)) { status.textContent = 'Conferência pronta. Nada foi gravado.'; show(result); } })
     .catch(error => { status.textContent = error.message; });
 }

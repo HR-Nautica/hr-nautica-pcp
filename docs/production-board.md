@@ -54,6 +54,17 @@ Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BR
 - **Importar OPs de fundição** (carga única da tabela Controle de OPs, status "Aberta"): cada OP vira lote de bruto em Produzindo fundido (`IMPORT_BRUTO_OPS`), depois convertido em OP de bruto pelo mesmo fluxo dos lotes.
 - Conferência com a planilha PCP_18.12.26: 1,2 meses → 1.000 peças (INJETADA); 2 meses → 2.500 (INJETADA 1.700, COQUILHA 06 300, 03 200, 04 200, 02 100).
 
+## Cancelar OPs do sistema (21/12/2026)
+
+Pedido do responsável: remover as OPs geradas no sistema e manter as da planilha; zerar o saldo físico dos brutos; cancelar mantendo histórico.
+
+- Botão **Cancelar OPs do sistema** (Quadro de prioridades e Análise de Brutos), prévia e confirmação digitando CANCELAR.
+- Cancela toda OP cuja OP raiz não tem origem de planilha (abertas pela Análise de Hélices, Nova OP de bruto ou Abrir OP), em qualquer situação, incluindo lotes separados delas. Mantém as OPs da carga inicial e as geradas dos lotes de bruto (e os lotes separados delas).
+- Status `cancelled` com motivo, autor e data; auditoria `CANCEL_OP`. Não credita nem estorna estoque.
+- Zera o saldo físico de todo Hélice bruta controlado pelo ERP (auditoria `ZERO_BRUTO_STOCK` com saldo anterior). Brutos com físico pelo Tiny são listados e mantidos.
+- OP cancelada sai do quadro, das análises e da lista de OPs (visível pelo filtro Cancelada) e não aceita apontamento.
+- O formulário de OP de bruto não troca mais o bruto sugerido por outro quando o sugerido está indisponível.
+
 ## Limites e pendências
 
 - A OP de hélice só consome bruto se a BOM tiver o vínculo com o Hélice bruta (quantidade por peça). Sem vínculo, a abertura é bloqueada com aviso.

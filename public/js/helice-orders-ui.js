@@ -61,7 +61,7 @@ function openHeliceOrderModal(item){
   dialog.addEventListener('close',()=>{clearTimeout(timer);generation++;save.textContent='Salvar';save.disabled=false;dialog.oncancel=null;},{once:true});
   if(suggested>0)check();else preview.textContent='Informe a quantidade para conferir o bruto.';
 }
-const heliceOrderStatuses = { open: 'Em aberto', waiting: 'Em espera', completed: 'Encerrada' };
+const heliceOrderStatuses = { open: 'Em aberto', waiting: 'Em espera', completed: 'Encerrada', cancelled: 'Cancelada' };
 const helicePieces = value => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 8 });
 const heliceOrderDate = value => new Date(value).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const heliceOrderBadge = order => `<span class="badge ${order.status === 'waiting' ? 'warn' : order.status === 'completed' ? 'ok' : ''}">${heliceOrderStatuses[order.status]}</span>`;
@@ -76,7 +76,7 @@ function groupHeliceOrders(items) {
   return items.filter(item => !ids.has(item.parent_id)).map(root => {
     const lots = [root];
     for (const lot of lots) lots.push(...(children.get(lot.id) ?? []));
-    const totals = { open: 0, waiting: 0, completed: 0, scrap: 0 };
+    const totals = { open: 0, waiting: 0, completed: 0, cancelled: 0, scrap: 0 };
     for (const lot of lots) {
       totals[lot.status] += lot.status === 'completed' ? (lot.finished_quantity ?? 0) : lot.remaining_quantity;
       for (const event of lot.events ?? []) {
@@ -123,8 +123,9 @@ async function renderHeliceOrders(selectedId) {
       search = $('op-search').value;
       status = $('op-status').value;
       const term = search.trim().toLocaleLowerCase('pt-BR');
+      // Canceladas só aparecem quando o filtro "Cancelada" é escolhido.
       const filtered = groups.filter(({ lots }) => lots.some(lot =>
-        (!status || lot.status === status) &&
+        (status ? lot.status === status : lot.status !== 'cancelled') &&
         [lot.number, lot.sku, lot.description].some(value => value.toLocaleLowerCase('pt-BR').includes(term))));
       $('op-count').textContent = `${filtered.length} de ${groups.length} ordens`;
       $('op-rows').innerHTML = filtered.map(group => {
@@ -137,7 +138,7 @@ async function renderHeliceOrders(selectedId) {
           <ul>${lots.map(lot => `<li>
             <div><strong>${escapeHtml(lot.number)}</strong><small>${lot.parent_number ? 'Separado de ' + escapeHtml(lot.parent_number) : 'Lote principal'}</small></div>
             <div><strong>${helicePieces(lot.status === 'completed' ? lot.finished_quantity ?? 0 : lot.remaining_quantity)} peças</strong><small>${heliceOrderStatuses[lot.status]}</small></div>
-            <div><small>${lot.status === 'completed' ? 'Situação' : 'Etapa atual'}</small><strong>${escapeHtml(lot.status === 'completed' ? 'Lote encerrado' : heliceOrderStage(lot))}</strong></div>
+            <div><small>${['completed', 'cancelled'].includes(lot.status) ? 'Situação' : 'Etapa atual'}</small><strong>${escapeHtml(lot.status === 'completed' ? 'Lote encerrado' : lot.status === 'cancelled' ? 'Lote cancelado' : heliceOrderStage(lot))}</strong></div>
             <button class="secondary" data-op-view="${lot.id}" aria-label="Acompanhar ${escapeHtml(lot.number)}">Acompanhar</button>
           </li>`).join('')}</ul></details>
         </section>`;
@@ -171,10 +172,11 @@ function showHeliceOrder(order, group, showList, openOrder) {
     <section class="card op-panel"><small class="bom-eyebrow">${escapeHtml(order.number)} · ${escapeHtml(order.sku)}</small>
       <h2>${escapeHtml(order.description)}</h2>
       <p class="analysis-hint">Abertura por ${escapeHtml(order.created_by)} · ${escapeHtml(heliceOrderDate(order.created_at))}</p>
+      ${order.status === 'cancelled' ? `<p class="card pb-warning">Cancelada por ${escapeHtml(order.cancelled_by ?? '')} em ${escapeHtml(heliceOrderDate(order.cancelled_at))}${order.cancel_reason ? ' · ' + escapeHtml(order.cancel_reason) : ''}.</p>` : ''}
       <h3>Resumo da OP ${escapeHtml(group.root.number)}</h3>
       ${heliceOrderTotals(group)}
     </section>
-    ${stage && order.status !== 'completed' ? `<section class="card op-panel op-current">
+    ${stage && !['completed', 'cancelled'].includes(order.status) ? `<section class="card op-panel op-current">
       <div><small>Etapa ${order.completed_stage_count + 1} de ${order.routing.length} · ${waiting ? 'Lote em espera' : 'Etapa atual'}</small>
         <h3>${escapeHtml(stage.name)}</h3><strong>${helicePieces(order.remaining_quantity)} peças neste lote</strong></div>
       <div><small>Depois desta etapa</small><strong>${escapeHtml(order.routing[order.completed_stage_count + 1]?.name ?? (order.kind === 'bruto' ? 'Entrada no estoque do bruto' : 'Conclusão do lote'))}</strong></div>
@@ -190,8 +192,8 @@ function showHeliceOrder(order, group, showList, openOrder) {
         const event = reports.get(index);
         const done = index < order.completed_stage_count;
         const label = done ? (event ? 'Apontada' : index < (order.start_stage_count ?? 0) ? 'Antes desta OP' : order.origin?.type === 'planilha' || order.origin?.type === 'lote_bruto' ? 'Antes da carga inicial' : 'Cumprida no lote de origem') :
-          order.status === 'completed' ? 'Não executada' : index === order.completed_stage_count ? (waiting ? 'Em espera' : 'Etapa atual') : 'Pendente';
-        const current = index === order.completed_stage_count && order.status !== 'completed';
+          ['completed', 'cancelled'].includes(order.status) ? 'Não executada' : index === order.completed_stage_count ? (waiting ? 'Em espera' : 'Etapa atual') : 'Pendente';
+        const current = index === order.completed_stage_count && !['completed', 'cancelled'].includes(order.status);
         return `<li class="${current ? 'op-stage-current' : ''}" ${current ? 'aria-current="step"' : ''}><div class="op-stage-name"><span class="op-stage-number">${index + 1}</span>
           <div><strong>${escapeHtml(step.name)}</strong><small>${escapeHtml(step.code)}</small></div></div>
           <span class="badge ${done ? 'ok' : ''}">${label}</span>

@@ -518,3 +518,56 @@ export async function getProductionBoard() {
     };
   });
 }
+
+// Cancelamento das OPs abertas na tela (sem origem de planilha) e zeragem do saldo físico dos brutos —
+// pedido do responsável em 21/12/2026. Nada é apagado: a OP fica com status "cancelled" e auditoria
+// CANCEL_OP; o saldo zerado registra ZERO_BRUTO_STOCK. OPs da carga da planilha e as geradas de lotes de bruto ficam.
+async function planManualReset(client, lock = false) {
+  const rows = (await client.query(`SELECT key,value,version FROM public.app_state WHERE key LIKE 'hrn_helice_order_v1:%' ORDER BY key${lock ? ' FOR UPDATE' : ''}`)).rows
+    .map(row => ({ key: row.key, rowVersion: Number(row.version), order: JSON.parse(row.value) }));
+  const byId = new Map(rows.map(row => [row.order.id, row.order]));
+  const rootOf = order => { let current = order; const seen = new Set(); while (current?.parent_id && byId.has(current.parent_id) && !seen.has(current.id)) { seen.add(current.id); current = byId.get(current.parent_id); } return current; };
+  const orders = rows.filter(row => row.order.status !== 'cancelled' && !rootOf(row.order).origin);
+  const balances = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.source_metadata,i.tiny_import_enabled,s.physical_quantity,s.version,s.stock_authority
+      FROM public.master_items i JOIN public.product_stock_balances s ON s.product_id=i.id
+      WHERE i.item_type='Hélice bruta' AND s.physical_quantity IS NOT NULL AND s.physical_quantity<>0 ORDER BY i.primary_sku_normalized${lock ? ' FOR UPDATE OF s' : ''}`)).rows;
+  const zero = balances.filter(row => row.stock_authority === 'erp' && !tinyControlsPhysical(row));
+  const kept = balances.filter(row => !zero.includes(row));
+  const planToken = createHash('sha256').update(JSON.stringify({ orders: orders.map(row => [row.key, row.order.version]), zero: zero.map(row => [row.id, String(row.version)]) })).digest('hex');
+  return { orders, zero, kept, planToken };
+}
+const resetSummary = plan => ({
+  planToken: plan.planToken,
+  orders: plan.orders.map(({ order }) => ({ id: order.id, number: order.number, kind: order.kind === 'bruto' ? 'bruto' : 'helice', sku: order.sku, description: order.description,
+    status: order.status, pieces: order.status === 'completed' ? order.finished_quantity ?? 0 : order.remaining_quantity, created_by: order.created_by, created_at: order.created_at })),
+  zero: plan.zero.map(row => ({ id: row.id, sku: row.primary_sku, description: row.description, physical_quantity: Number(row.physical_quantity) })),
+  kept: plan.kept.map(row => ({ id: row.id, sku: row.primary_sku, physical_quantity: Number(row.physical_quantity), reason: 'Estoque controlado pelo Tiny' }))
+});
+
+export async function resetManualProduction({ preview = true, expectedPlan, reason } = {}, actor) {
+  validActor(actor);
+  if (preview) return withConnection(async client => resetSummary(await planManualReset(client)));
+  if (!/^[0-9a-f]{64}$/.test(String(expectedPlan ?? ''))) throw new CatalogError('Confira a lista antes de confirmar.');
+  const note = String(reason ?? '').trim().slice(0, 300) || 'Cancelada para manter a produção conforme a planilha.';
+  return transaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('helice-orders-v1'))");
+    const plan = await planManualReset(client, true);
+    if (plan.planToken !== expectedPlan) throw new CatalogError('As OPs ou os saldos mudaram desde a conferência. Confira novamente.', 'RESET_STALE', 409);
+    const at = new Date().toISOString();
+    for (const { key, order } of plan.orders) {
+      const cancelled = { ...order, previous_status: order.status, status: 'cancelled', cancelled_at: at, cancelled_by: actor, cancel_reason: note, version: order.version + 1,
+        events: [...(order.events ?? []), { action: 'cancel', actor, at, notes: note, previous_status: order.status }] };
+      await client.query('UPDATE public.app_state SET value=$2,version=version+1,updated_at=clock_timestamp() WHERE key=$1', [key, JSON.stringify(cancelled)]);
+      await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
+        [key, 'CANCEL_OP', cancelled.version, JSON.stringify({ number: order.number, previous_status: order.status, reason: note }), actor]);
+    }
+    for (const row of plan.zero) {
+      const changed = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=0,version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
+        WHERE product_id=$1 AND version=$2 AND stock_authority='erp' RETURNING version`, [row.id, row.version, actor]);
+      if (!changed.rowCount) throw new CatalogError('O saldo de um bruto mudou. Confira novamente.', 'RESET_STALE', 409);
+      await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
+        ['product_stock:' + row.id, 'ZERO_BRUTO_STOCK', Number(changed.rows[0].version), JSON.stringify({ sku: row.primary_sku, previous: Number(row.physical_quantity), current: 0, reason: note }), actor]);
+    }
+    return { ...resetSummary(plan), cancelledAt: at };
+  });
+}
