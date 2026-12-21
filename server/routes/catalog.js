@@ -3,6 +3,7 @@ import { executeHeliceOrder } from '../helice-order-execution.js';
 import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
 import { getBrutoAnalysis, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
+import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
 import { cancelPurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
@@ -45,6 +46,32 @@ router.get('/purchase-orders/:id/export', async (req, res, next) => {
     res.set('Cache-Control', 'no-store').attachment(fileName).send(buffer);
   } catch (error) { reply(error, res, next); }
 });
+// Buchas: análise, parâmetros/latão, planilha de referência, cadastro, carga inicial e OP.
+const fileBody = req => {
+  const { fileBase64, fileName, expectedPlan } = req.body ?? {};
+  if (typeof fileBase64 !== 'string' || !fileBase64 || fileBase64.length > 20000000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(fileBase64)) throw new CatalogError('Arquivo inválido ou maior que 15 MB.');
+  return { buffer: Buffer.from(fileBase64, 'base64'), fileName, expectedPlan };
+};
+router.get('/analysis/buchas', async (_req, res, next) => {
+  try { res.json({ ok: true, ...await getBuchaAnalysis() }); } catch (error) { reply(error, res, next); }
+});
+router.put('/analysis/buchas/parameters', async (req, res, next) => {
+  try { res.json({ ok: true, ...await saveBuchaSettings(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/analysis/buchas/orders', async (req, res, next) => {
+  try { res.status(201).json({ ok: true, ...await openBuchaOrder(req.body?.productId, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+for (const preview of [true, false]) {
+  router.post(preview ? '/analysis/buchas/planilha/preview' : '/analysis/buchas/planilha', async (req, res, next) => {
+    try { const { buffer, fileName } = fileBody(req); res.json({ ok: true, ...await loadBuchaPlanilha(buffer, { actor: actor(req), fileName, preview }) }); } catch (error) { reply(error, res, next); }
+  });
+  router.post(preview ? '/analysis/buchas/import/preview' : '/analysis/buchas/import', async (req, res, next) => {
+    try { const { buffer, fileName, expectedPlan } = fileBody(req); res.json({ ok: true, ...await importBuchaStart(buffer, { actor: actor(req), fileName, preview, expectedPlan }) }); } catch (error) { reply(error, res, next); }
+  });
+  router.post(preview ? '/analysis/buchas/register/preview' : '/analysis/buchas/register', async (req, res, next) => {
+    try { res.json({ ok: true, ...await registerBuchaModels({ preview }, actor(req)) }); } catch (error) { reply(error, res, next); }
+  });
+}
 router.get('/analysis/brutos', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
 });

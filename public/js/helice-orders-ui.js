@@ -102,14 +102,15 @@ function heliceOrderTotals({ root, totals }) {
 async function renderHeliceOrders(selectedId) {
   const { items } = await request('/api/catalog/orders/helices');
   const page = document.querySelector('nav button.active')?.dataset.page;
-  if (!['orders-helices', 'orders-brutos'].includes(page)) return;
+  if (!['orders-helices', 'orders-brutos', 'orders-buchas'].includes(page)) return;
   // Mesma estrutura de OP para hélices e brutos (coquilhas); cada página mostra só o seu tipo.
-  const brute = page === 'orders-brutos';
+  const brute = page === 'orders-brutos', bushing = page === 'orders-buchas';
+  const kindOf = item => item.kind === 'bruto' || item.kind === 'bucha' ? item.kind : 'helice';
   const host = $('content');
-  const groups = groupHeliceOrders(items.filter(item => (item.kind === 'bruto') === brute));
-  $('page-actions').innerHTML = brute ? '<button class="secondary" id="orders-to-analysis">Quadro de prioridades</button>'
+  const groups = groupHeliceOrders(items.filter(item => kindOf(item) === (brute ? 'bruto' : bushing ? 'bucha' : 'helice')));
+  $('page-actions').innerHTML = bushing ? '<button class="secondary" id="orders-to-analysis">Analisar buchas</button>' : brute ? '<button class="secondary" id="orders-to-analysis">Quadro de prioridades</button>'
     : '<button class="secondary" id="orders-to-analysis">Analisar hélices</button>';
-  $('orders-to-analysis').onclick = () => navigateErpPage(brute ? 'board-helices' : 'analysis-helice');
+  $('orders-to-analysis').onclick = () => navigateErpPage(bushing ? 'analysis-buchas' : brute ? 'board-helices' : 'analysis-helice');
   let search = '', status = '';
   const showList = () => {
     host.innerHTML = `<section class="query-toolbar op-filters"><div class="query-top">
@@ -179,7 +180,7 @@ function showHeliceOrder(order, group, showList, openOrder) {
     ${stage && !['completed', 'cancelled'].includes(order.status) ? `<section class="card op-panel op-current">
       <div><small>Etapa ${order.completed_stage_count + 1} de ${order.routing.length} · ${waiting ? 'Lote em espera' : 'Etapa atual'}</small>
         <h3>${escapeHtml(stage.name)}</h3><strong>${helicePieces(order.remaining_quantity)} peças neste lote</strong></div>
-      <div><small>Depois desta etapa</small><strong>${escapeHtml(order.routing[order.completed_stage_count + 1]?.name ?? (order.kind === 'bruto' ? 'Entrada no estoque do bruto' : 'Conclusão do lote'))}</strong></div>
+      <div><small>Depois desta etapa</small><strong>${escapeHtml(order.routing[order.completed_stage_count + 1]?.name ?? (order.kind === 'bruto' ? 'Entrada no estoque do bruto' : order.kind === 'bucha' ? 'Finalizada (entrada no estoque)' : 'Conclusão do lote'))}</strong></div>
       <div class="op-current-actions">
         <a href="#op-route" class="op-route-link">Ver todas as etapas</a>
         ${canReport || waiting ? `<button type="button" id="op-open-execution" aria-haspopup="dialog">${waiting ? 'Liberar lote' : 'Registrar etapa'}</button>` : ''}
@@ -211,10 +212,10 @@ function showHeliceOrder(order, group, showList, openOrder) {
         ${item.id === order.parent_id ? 'Lote de origem · ' : ''}${helicePieces(item.status === 'completed' ? item.finished_quantity ?? 0 : item.remaining_quantity)} peças · ${heliceOrderBadge(item)}
         ${item.waiting_location ? ` · ${escapeHtml(item.waiting_location)}` : ''}</li>`).join('')}</ul></section>` : ''}
     <section class="card op-panel"><h3>Materiais e histórico</h3>
-      ${order.kind === 'bruto' ? `<details open><summary>Entrada no estoque do bruto</summary>${events.some(event => event.stock_credit) ?
+      ${['bruto', 'bucha'].includes(order.kind) ? `<details open><summary>Entrada no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'do bruto'}</summary>${events.some(event => event.stock_credit) ?
         `<ul>${events.filter(event => event.stock_credit).map(event => `<li>${escapeHtml(event.stock_credit.sku)} · +${helicePieces(event.stock_credit.quantity)}
           · saldo ${helicePieces(event.stock_credit.previous)} → ${helicePieces(event.stock_credit.current)}</li>`).join('')}</ul>` :
-        '<p>As peças aprovadas no polimento entram no estoque físico do bruto.</p>'}</details>` : `<details id="op-materials"><summary>Consultar BOM e estoque atual</summary><div id="op-bom" role="status"></div></details>
+        (order.kind === 'bucha' ? '<p>As peças aprovadas em Em retrabalho entram no estoque (Finalizada).</p>' : '<p>As peças aprovadas no polimento entram no estoque físico do bruto.</p>')}</details>` : `<details id="op-materials"><summary>Consultar BOM e estoque atual</summary><div id="op-bom" role="status"></div></details>
       <details><summary>Baixa de bruto na abertura</summary>${order.consumption.length ?
         `<ul>${order.consumption.map(line => `<li>${escapeHtml(line.sku)} · ${helicePieces(line.quantity)} ${escapeHtml(line.unit)}
           · saldo ${helicePieces(line.previous)} → ${helicePieces(line.current)}</li>`).join('')}</ul>` :
@@ -278,7 +279,7 @@ function heliceExecutionForm(order, stage) {
     </p>
     <p>${waiting ? `Local de espera: ${escapeHtml(order.waiting_location)}` :
       'Informe quantas peças tiveram refugo ou ficaram em espera. As aprovadas são calculadas na hora.'}</p>
-    ${!waiting && order.kind === 'bruto' && !order.routing[order.completed_stage_count + 1] ? '<p class="analysis-hint">Esta é a última etapa: as peças aprovadas entram no estoque físico do bruto.</p>' : ''}
+    ${!waiting && ['bruto', 'bucha'].includes(order.kind) && !order.routing[order.completed_stage_count + 1] ? `<p class="analysis-hint">Esta é a última etapa: as peças aprovadas entram no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'físico do bruto'}.</p>` : ''}
     ${waiting ? '<p class="analysis-hint">O lote volta para esta mesma etapa ao ser liberado.</p>' : `<div class="op-fields">
       <label class="op-approved">Aprovadas · cálculo automático<input type="number" name="approved" value="${order.remaining_quantity}" readonly></label>
       <label class="op-scrap">Refugo<input type="number" name="scrap" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
