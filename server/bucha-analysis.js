@@ -337,7 +337,8 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
     const byStage = [1, 2, 3].map(stage => own.filter(order => stageOf(order) === stage).reduce((sum, order) => sum + order.remaining_quantity, 0));
     const users = links.filter(link => link.bucha_code === model.code).map(link => ({ link, item: bySku.get(normalizeIdentifier(link.sku)) })).filter(entry => entry.item);
     const known = users.filter(({ item }) => item.monthly_average !== null && item.monthly_average !== undefined);
-    const consumption = known.length ? known.reduce((sum, { link, item }) => sum + link.per_helice * Number(item.monthly_average), 0) : null;
+    // Como a planilha (SOMASES): sem hélice vinculada o consumo é 0 e a sugestão também; só fica sem valor se há hélices sem média.
+    const consumption = known.length ? known.reduce((sum, { link, item }) => sum + link.per_helice * Number(item.monthly_average), 0) : users.length ? null : 0;
     // Necessidade crítica (planilha, coluna L): hélices com cobertura (Prio2) < 1 → buchas × max(0, média − Estoque 1).
     const critical = users.reduce((sum, { link, item }) => {
       const prio2 = item.prio2 === null || item.prio2 === undefined ? null : Number(item.prio2);
