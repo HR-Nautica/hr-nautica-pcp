@@ -51,7 +51,7 @@ test('necessidade reproduz a coluna Produzir: média × meses − estoque − pr
   const coquilha = target['COQUILHA 06'];
   assert.deepEqual([coquilha.casting, coquilha.polishing, coquilha.stock, coquilha.in_production, coquilha.coverage, coquilha.issue], [200, 311, 311, 511, 0.7, null]);
   assert.equal(target.INJETADA.registered, false);
-  assert.deepEqual([target['NR 10'].supplier, target['NR 10'].need, target['NR 10'].monthly, target['NR 10'].coverage], [true, null, 50, 0]);
+  assert.deepEqual([target['NR 10'].supplier, target['NR 10'].need, target['NR 10'].monthly, target['NR 10'].coverage], [true, 100, 50, 0]);
   assert.equal(Object.keys(target).length, 24);
   assert.equal(target['COQUILHA 23'].registered, false);
   assert.deepEqual(buildBrutoRows({ ...context, targetMonths: 2 }).map(row => row.sku).slice(0, 2), ['INJETADA', 'COQUILHA 06']);
@@ -77,4 +77,14 @@ test('aba Cobertura: hélice, código bruto e média; sistema sem média usa a d
   assert.deepEqual([injetada.monthly, injetada.average_source, injetada.need], [832, 'planilha', 1700]);
   assert.equal(rows.find(row => row.sku === 'NR 10').average_source, 'tiny');
   assert.equal(rows.length, 24);
+});
+
+test('bruto de fornecedor: Comprar = média × meses − estoque − em pedido, em centenas', () => {
+  const items = [{ id: 'H', primary_sku: 'HR H', monthly_average: 120, raw_products: [] }];
+  const base = { items, bruteLinks: { 'NR 10': ['HR H'] }, codes: ['NR 10'], targetMonths: 2,
+    brutoProducts: [{ id: 'N', primary_sku: 'NR 10', description: 'NR 10', physical_quantity: '30', status: 'active', item_type: 'Hélice bruta', stock_authority: 'erp' }] };
+  const row = context => buildBrutoRows(context).find(item => item.sku === 'NR 10');
+  assert.deepEqual([row(base).need, row(base).on_order, row(base).coverage, row(base).issue], [300, 0, 0.2, null]);
+  assert.deepEqual([row({ ...base, onOrder: new Map([['p:N', 200]]) }).need, row({ ...base, onOrder: new Map([['p:N', 200]]) }).on_order], [100, 200]);
+  assert.equal(row({ ...base, onOrder: new Map([['p:N', 500]]) }).need, 0);
 });

@@ -10,10 +10,12 @@ async function renderBrutoAnalysis() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-brutos') return;
   const host = $('content');
   const months = data.parameters.targetMonths;
-  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  const toBuy = data.rows.filter(row => row.supplier && row.need > 0);
+  $('page-actions').innerHTML = `${toBuy.length ? `<button id="bruto-purchase">Gerar ordem de compra (${toBuy.length})</button>` : ''}${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
   $('bruto-reset').onclick = () => renderProductionReset();
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
   $('bruto-planilha').onclick = () => renderBrutoPlanilha();
+  if ($('bruto-purchase')) $('bruto-purchase').onclick = () => renderPurchaseOrderCreate();
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();
   if ($('bruto-convert')) $('bruto-convert').onclick = () => renderBrutoConversion();
   if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
@@ -32,7 +34,7 @@ async function renderBrutoAnalysis() {
       <div class="stock-stat"><small>Estoque de bruto</small><strong>${brutoPieces(total('stock'))} pç</strong></div>
       <div class="stock-stat"><small>Em fundição (OP)</small><strong>${brutoPieces(total('casting'))} pç</strong></div>
       <div class="stock-stat"><small>Média mensal (hélices)</small><strong>${brutoPieces(total('monthly'))} pç</strong></div>
-      <div class="stock-stat"><small>A produzir para ${brutoMonths(months)} meses</small><strong>${brutoPieces(total('need'))} pç</strong></div>
+      <div class="stock-stat"><small>A produzir para ${brutoMonths(months)} meses</small><strong>${brutoPieces(data.rows.filter(row => row.own_production).reduce((sum, row) => sum + (row.need ?? 0), 0))} pç</strong><small>comprar (NR): ${brutoPieces(toBuy.reduce((sum, row) => sum + row.need, 0))} pç</small></div>
     </section>
     <section class="query-toolbar ba-toolbar"><form class="query-top" id="ba-params">
       <label>Meses de cobertura desejados<input id="ba-months" type="number" min="0.1" max="120" step="0.1" value="${months}" required></label>
@@ -48,8 +50,8 @@ async function renderBrutoAnalysis() {
     <p class="pb-origin">Estoque = saldo físico + OPs de bruto do Polimento em diante (já fundido; aba BRUTO, coluna D). Em fundição = OPs de bruto em Produzindo fundido. Cobertura = estoque ÷ média mensal das hélices que usam o bruto (meta: meses desejados). Produzir = média × meses − estoque − em fundição, arredondado para cima em centenas (coluna F); só para produção própria. ${sources}</p>
     </section>
     <div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">
-      <table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em fundição (OP)</th>
-      <th class="stock-number">Média mensal</th><th class="stock-number">Cobertura (meses)</th><th class="stock-number">Produzir</th><th><span class="sr-only">Ações</span></th></tr></thead>
+      <table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em fundição / em pedido</th>
+      <th class="stock-number">Média mensal</th><th class="stock-number">Cobertura (meses)</th><th class="stock-number">Produzir / comprar</th><th><span class="sr-only">Ações</span></th></tr></thead>
       <tbody id="ba-rows"></tbody></table></div>`;
 
   const paint = () => {
@@ -59,7 +61,8 @@ async function renderBrutoAnalysis() {
     $('ba-count').textContent = `${rows.length} de ${data.rows.length} brutos`;
     $('ba-rows').innerHTML = rows.map(row => {
       const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
-      const action = row.need > 0 && row.registered && !row.issue
+      const action = row.supplier ? (row.need > 0 ? (row.registered && !row.issue ? '<small>Comprar · use Gerar ordem de compra</small>' : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`) : '')
+        : row.need > 0 && row.registered && !row.issue
         ? `<button class="secondary" data-bruto-op="${escapeHtml(row.product_id)}" data-quantity="${row.need}">Abrir OP de ${brutoPieces(row.need)}</button>`
         : row.need > 0 ? `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>` : '';
       const detail = row.physical && row.polishing ? `<small>físico ${brutoPieces(row.physical)} · polimento ${brutoPieces(row.polishing)}</small>` : '';
@@ -68,7 +71,7 @@ async function renderBrutoAnalysis() {
         <td class="stock-number"><span class="pb-rank">${row.priority}</span></td>
         <td class="product-name"><strong>${escapeHtml(row.sku)}</strong><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : 'Sem hélice vinculada'}${row.supplier ? ' · fornecedor' : row.registered ? '' : ' · sem cadastro'}</small></td>
         <td class="stock-number">${brutoPieces(row.stock)}${detail}</td>
-        <td class="stock-number">${brutoPieces(row.casting)}</td>
+        <td class="stock-number">${row.supplier ? `${brutoPieces(row.on_order)}<small>em pedido (OC)</small>` : brutoPieces(row.casting)}</td>
         <td class="stock-number">${brutoPieces(row.monthly)}${average}</td>
         <td class="stock-number"><strong>${brutoMonths(row.coverage)}</strong></td>
         <td class="stock-number"><strong>${row.need === null ? '—' : brutoPieces(row.need)}</strong></td>

@@ -1,0 +1,201 @@
+import { randomUUID } from 'node:crypto';
+import XLSX from 'xlsx';
+import { transaction, withConnection } from './database.js';
+import { CatalogError } from './product-catalog.js';
+import { PURCHASE_ORDER_PREFIX, getBrutoAnalysis } from './bruto-analysis.js';
+import { brutoStockIssue, readBrutoProducts } from './production-board.js';
+
+// Ordens de compra de brutos de fornecedor (NR) — decisão do responsável em 21/12/2026:
+// quantidade pela regra de meses de cobertura, OC registrada e exportada em Excel, recebimento dá entrada no estoque.
+// Fornecedor dos brutos NR na planilha PCP (aba Cobertura, coluna P): Brandex.
+export const DEFAULT_SUPPLIER = 'Brandex';
+const COUNTER_KEY = 'hrn_purchase_order_counter_v1';
+const LOCK = "SELECT pg_advisory_xact_lock(hashtext('purchase-orders-v1'))";
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const validActor = actor => { if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.'); };
+const validRequest = value => { if (!/^[a-f0-9]{32}$/.test(String(value ?? ''))) throw new CatalogError('Identificador da solicitação inválido.'); return String(value); };
+const quantityOf = value => {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 1e9) throw new CatalogError('Informe quantidades inteiras entre 0 e 1 bilhão.');
+  return value;
+};
+const audit = (client, key, action, version, payload, actor) => client.query(
+  'INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
+  [key, action, version, JSON.stringify(payload), actor]);
+
+async function findSupplier(client) {
+  return (await client.query(`SELECT id,legal_name,trade_name FROM public.product_suppliers
+    WHERE status='active' AND (lower(legal_name)=lower($1) OR lower(trade_name)=lower($1)) ORDER BY created_at LIMIT 1`, [DEFAULT_SUPPLIER])).rows[0] ?? null;
+}
+
+// Sugestão: brutos de fornecedor com Comprar > 0, na ordem de prioridade da Análise de Brutos.
+export async function getPurchaseSuggestion() {
+  const analysis = await getBrutoAnalysis();
+  const supplier = await withConnection(findSupplier);
+  // Prioridade numerada só entre os brutos de fornecedor, na ordem da Análise de Brutos.
+  const rows = analysis.rows.filter(row => row.supplier).map((row, index) => ({ ...row, priority: index + 1 }));
+  const toLine = row => ({ product_id: row.product_id, sku: row.sku, description: row.description, priority: row.priority, quantity: row.need ?? 0,
+    suggested_quantity: row.need ?? 0, stock: row.physical, on_order: row.on_order, monthly: row.monthly, coverage: row.coverage, used_by: row.used_by, issue: row.issue });
+  return {
+    supplier: supplier ? { id: supplier.id, name: supplier.trade_name || supplier.legal_name, registered: true } : { id: null, name: DEFAULT_SUPPLIER, registered: false },
+    targetMonths: analysis.parameters.targetMonths,
+    lines: rows.filter(row => row.registered && !row.issue && row.need > 0).map(toLine),
+    blocked: rows.filter(row => row.need > 0 && (!row.registered || row.issue)).map(toLine),
+    covered: rows.filter(row => !(row.need > 0)).length
+  };
+}
+
+export async function createPurchaseOrder(input, actor) {
+  validActor(actor);
+  const requestId = validRequest(input?.requestId);
+  const requested = Array.isArray(input?.lines) ? input.lines : [];
+  const lines = requested.map(line => ({ product_id: String(line?.productId ?? '').toLowerCase(), quantity: quantityOf(line?.quantity) })).filter(line => line.quantity > 0);
+  if (!lines.length) throw new CatalogError('Informe ao menos um item com quantidade maior que zero.');
+  if (lines.some(line => !uuid.test(line.product_id)) || new Set(lines.map(line => line.product_id)).size !== lines.length) throw new CatalogError('Itens inválidos ou repetidos.');
+  const notes = String(input?.notes ?? '').trim().slice(0, 500);
+  const suggestion = await getPurchaseSuggestion();
+  const info = new Map([...suggestion.lines, ...suggestion.blocked].map(line => [line.product_id, line]));
+  return transaction(async client => {
+    await client.query(LOCK);
+    const key = PURCHASE_ORDER_PREFIX + requestId;
+    const previous = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [key])).rows[0];
+    if (previous) {
+      const order = JSON.parse(previous.value);
+      const same = order.created_by === actor && JSON.stringify(order.lines.map(line => [line.product_id, line.quantity])) === JSON.stringify(lines.map(line => [line.product_id, line.quantity]));
+      if (!same) throw new CatalogError('Identificador da ordem já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
+      return { order, idempotent: true };
+    }
+    await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    const products = new Map((await readBrutoProducts(client, lines.map(line => line.product_id))).map(product => [product.id, product]));
+    for (const line of lines) {
+      const issue = brutoStockIssue(products.get(line.product_id));
+      if (issue) throw new CatalogError(issue, 'PO_ITEM_INVALID', 409);
+    }
+    let supplier = await findSupplier(client), supplierCreated = false;
+    if (!supplier) {
+      supplier = (await client.query(`INSERT INTO public.product_suppliers(legal_name,trade_name,notes,created_by,updated_by)
+        VALUES($1,$1,'Fornecedor dos brutos NR (planilha PCP).',$2,$2) RETURNING id,legal_name,trade_name`, [DEFAULT_SUPPLIER, actor])).rows[0];
+      supplierCreated = true;
+    }
+    const counter = (await client.query('SELECT value FROM public.app_state WHERE key=$1 FOR UPDATE', [COUNTER_KEY])).rows[0];
+    const number = Number(counter ? JSON.parse(counter.value) : 0) + 1;
+    await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp()', [COUNTER_KEY, JSON.stringify(number)]);
+    const at = new Date().toISOString();
+    const order = {
+      id: randomUUID(), number: 'OC-' + String(number).padStart(6, '0'), status: 'open', request_id: requestId,
+      supplier: { id: supplier.id, name: supplier.trade_name || supplier.legal_name }, target_months: suggestion.targetMonths, notes,
+      lines: lines.map(line => {
+        const product = products.get(line.product_id), detail = info.get(line.product_id);
+        return { product_id: line.product_id, sku: product.primary_sku, description: product.description, unit: product.unit ?? 'UN', quantity: line.quantity,
+          received_quantity: 0, suggested_quantity: detail?.suggested_quantity ?? null, priority: detail?.priority ?? null, monthly: detail?.monthly ?? null,
+          coverage: detail?.coverage ?? null, stock: detail?.stock ?? null, used_by: detail?.used_by ?? [] };
+      }).sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.sku.localeCompare(b.sku, 'pt-BR')),
+      created_by: actor, created_at: at, version: 1, events: []
+    };
+    await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
+    await audit(client, key, 'OPEN_PO', 1, order, actor);
+    return { order, idempotent: false, supplierCreated };
+  });
+}
+
+export async function listPurchaseOrders() {
+  return withConnection(async client => (await client.query(`SELECT value FROM public.app_state WHERE key LIKE '${PURCHASE_ORDER_PREFIX}%'`)).rows
+    .map(row => JSON.parse(row.value)).sort((a, b) => b.number.localeCompare(a.number)));
+}
+
+async function lockOrder(client, orderId) {
+  if (!uuid.test(String(orderId))) throw new CatalogError('Ordem de compra inválida.');
+  const row = (await client.query(`SELECT key,value FROM public.app_state WHERE key LIKE '${PURCHASE_ORDER_PREFIX}%' AND value::jsonb->>'id'=$1 FOR UPDATE`, [String(orderId).toLowerCase()])).rows[0];
+  if (!row) throw new CatalogError('Ordem de compra não encontrada.', 'PO_NOT_FOUND', 404);
+  return { key: row.key, order: JSON.parse(row.value) };
+}
+async function saveOrder(client, key, order) {
+  await client.query('UPDATE public.app_state SET value=$2,version=version+1,updated_at=clock_timestamp() WHERE key=$1', [key, JSON.stringify(order)]);
+}
+
+// Recebimento: as peças recebidas entram no estoque físico do bruto (controle ERP), uma vez por solicitação.
+export async function receivePurchaseOrder(orderId, input, actor) {
+  validActor(actor);
+  const requestId = validRequest(input?.requestId);
+  const version = input?.version;
+  if (!Number.isSafeInteger(version) || version < 1) throw new CatalogError('Versão da ordem inválida.');
+  const lines = (Array.isArray(input?.lines) ? input.lines : []).map(line => ({ product_id: String(line?.productId ?? '').toLowerCase(), quantity: quantityOf(line?.quantity) }));
+  const notes = String(input?.notes ?? '').trim().slice(0, 500);
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { key, order } = await lockOrder(client, orderId);
+    const previous = order.events.find(event => event.request_id === requestId);
+    if (previous) {
+      if (previous.actor !== actor || JSON.stringify(previous.lines.map(line => [line.product_id, line.quantity])) !== JSON.stringify(lines.filter(line => line.quantity > 0).map(line => [line.product_id, line.quantity]))) {
+        throw new CatalogError('Identificador de recebimento já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
+      }
+      return { order, idempotent: true };
+    }
+    if (order.version !== version) throw new CatalogError('A ordem de compra mudou. Reabra antes de receber.', 'PO_STALE', 409);
+    if (!['open', 'partial'].includes(order.status)) throw new CatalogError('Somente ordens abertas podem ser recebidas.');
+    const byProduct = new Map(order.lines.map(line => [line.product_id, line]));
+    const received = lines.filter(line => line.quantity > 0);
+    if (!received.length) throw new CatalogError('Informe a quantidade recebida de ao menos um item.');
+    const at = new Date().toISOString(), credits = [];
+    for (const line of received) {
+      const target = byProduct.get(line.product_id);
+      if (!target) throw new CatalogError('Item não pertence a esta ordem de compra.');
+      const remaining = target.quantity - target.received_quantity;
+      if (line.quantity > remaining) throw new CatalogError(`${target.sku}: recebimento maior que o pendente (${remaining}).`);
+      const credited = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=COALESCE(physical_quantity,0)+$2::numeric,
+        version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
+        WHERE product_id=$1 AND stock_authority='erp' RETURNING physical_quantity,version`, [line.product_id, line.quantity, actor]);
+      if (!credited.rowCount) throw new CatalogError(`${target.sku}: estoque não controlado pelo ERP. Configure o controle interno antes de receber.`, 'PO_STOCK_UNAVAILABLE', 409);
+      target.received_quantity += line.quantity;
+      const current = Number(credited.rows[0].physical_quantity);
+      credits.push({ product_id: line.product_id, sku: target.sku, quantity: line.quantity, previous: current - line.quantity, current });
+    }
+    order.status = order.lines.every(line => line.received_quantity >= line.quantity) ? 'received' : 'partial';
+    order.version++;
+    order.events.push({ action: 'receive', request_id: requestId, actor, at, notes, lines: received, credits });
+    if (order.status === 'received') order.received_at = at;
+    await saveOrder(client, key, order);
+    await audit(client, key, 'RECEIVE_PO', order.version, { number: order.number, credits, notes }, actor);
+    return { order, idempotent: false };
+  });
+}
+
+// Cancelamento só sem recebimento: depois de receber, o saldo já entrou no estoque.
+export async function cancelPurchaseOrder(orderId, input, actor) {
+  validActor(actor);
+  const version = input?.version, reason = String(input?.reason ?? '').trim().slice(0, 300);
+  if (!Number.isSafeInteger(version) || version < 1) throw new CatalogError('Versão da ordem inválida.');
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { key, order } = await lockOrder(client, orderId);
+    if (order.status === 'cancelled') return { order, idempotent: true };
+    if (order.version !== version) throw new CatalogError('A ordem de compra mudou. Reabra antes de cancelar.', 'PO_STALE', 409);
+    if (order.status !== 'open' || order.lines.some(line => line.received_quantity > 0)) throw new CatalogError('Ordem com recebimento não pode ser cancelada.');
+    const at = new Date().toISOString();
+    Object.assign(order, { status: 'cancelled', cancelled_at: at, cancelled_by: actor, cancel_reason: reason, version: order.version + 1 });
+    order.events.push({ action: 'cancel', actor, at, notes: reason });
+    await saveOrder(client, key, order);
+    await audit(client, key, 'CANCEL_PO', order.version, { number: order.number, reason }, actor);
+    return { order, idempotent: false };
+  });
+}
+
+const STATUS = { open: 'Aberta', partial: 'Recebida em parte', received: 'Recebida', cancelled: 'Cancelada' };
+export async function exportPurchaseOrder(orderId) {
+  const order = (await listPurchaseOrders()).find(item => item.id === String(orderId).toLowerCase());
+  if (!order) throw new CatalogError('Ordem de compra não encontrada.', 'PO_NOT_FOUND', 404);
+  const date = value => new Date(value).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const rows = [
+    ['HR Náutica — Ordem de compra', order.number], ['Fornecedor', order.supplier.name], ['Data', date(order.created_at)],
+    ['Emitida por', order.created_by], ['Situação', STATUS[order.status] ?? order.status], ['Cobertura desejada (meses)', order.target_months],
+    ...(order.notes ? [['Observações', order.notes]] : []), [],
+    ['Prioridade', 'Código do bruto', 'Descrição', 'Quantidade', 'Unidade', 'Recebido', 'Hélices que usam', 'Média mensal', 'Cobertura atual (meses)'],
+    ...order.lines.map(line => [line.priority, line.sku, line.description, line.quantity, line.unit, line.received_quantity, (line.used_by ?? []).join(', '),
+      line.monthly === null ? null : Math.round(line.monthly * 10) / 10, line.coverage]),
+    [], ['Total', null, null, order.lines.reduce((sum, line) => sum + line.quantity, 0)]
+  ];
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  sheet['!cols'] = [{ wch: 12 }, { wch: 16 }, { wch: 30 }, { wch: 12 }, { wch: 8 }, { wch: 10 }, { wch: 40 }, { wch: 14 }, { wch: 20 }];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, order.number);
+  return { fileName: `${order.number}-${order.supplier.name}.xlsx`.replace(/[^\w.-]+/g, '_'), buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) };
+}
