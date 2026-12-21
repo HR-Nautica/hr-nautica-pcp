@@ -1,0 +1,45 @@
+/* Quadro de prioridades por etapa (Ordens de Produção). Usa os tokens do design system. */
+.pb-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.pb-toolbar .pb-legend, .pb-toolbar .pb-origin { margin: 8px 0 0; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pb-toolbar .pb-origin { color: var(--muted); }
+.pb-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-left: 6px; border: 1px solid currentColor; }
+.pb-dot.pb-danger { color: var(--danger); background: rgba(255, 94, 108, .25); }
+.pb-dot.pb-warn { color: #fbbf24; background: rgba(251, 191, 36, .25); }
+.pb-dot.pb-calm { color: var(--muted); background: transparent; }
+.pb-warning { padding: 12px 16px; border-color: rgba(251, 191, 36, .3); color: #fbbf24; font-size: 13px; }
+
+.pb-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(232px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 12px; align-items: start; }
+.pb-board:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
+.pb-column { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.pb-col-head { display: flex; gap: 10px; align-items: center; padding: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); border-radius: 10px 10px 0 0; }
+.pb-col-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+.pb-col-head small { display: block; font-family: inherit; letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pb-stage { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: rgba(255, 255, 255, .06); color: var(--muted); }
+.pb-cards { display: flex; flex-direction: column; gap: 8px; padding: 10px; max-height: 70vh; overflow-y: auto; }
+.pb-empty { margin: 4px 2px; font-size: 12px; color: var(--muted); }
+
+.pb-card { position: relative; flex: none; display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); font: inherit; min-height: 0; height: auto; }
+button.pb-card { cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+button.pb-card:hover { border-color: var(--accent); background: rgba(255, 255, 255, .06); }
+button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pb-rank { flex: none; min-width: 28px; height: 24px; padding: 0 6px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; background: rgba(255, 255, 255, .06); color: var(--muted); border: 1px solid var(--line); }
+.pb-danger .pb-rank { background: rgba(255, 94, 108, .14); color: var(--danger); border-color: rgba(255, 94, 108, .35); }
+.pb-warn .pb-rank { background: rgba(251, 191, 36, .12); color: #fbbf24; border-color: rgba(251, 191, 36, .32); }
+.pb-done .pb-rank { background: rgba(74, 222, 128, .12); color: #4ade80; border-color: rgba(74, 222, 128, .3); }
+.pb-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.pb-line { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.pb-sku { font-family: Consolas, "Liberation Mono", monospace; font-size: 12px; white-space: nowrap; }
+.pb-qty { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pb-desc { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pb-flag { align-self: flex-start; margin-top: 2px; font-size: 11px; padding: 1px 6px; border-radius: 6px; color: #fbbf24; border: 1px solid rgba(251, 191, 36, .3); }
+.sync-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.sync-metric span { display: block; font-size: 12px; color: var(--muted); }
+
+@media (max-width: 900px) {
+  .pb-summary { grid-template-columns: 1fr; }
+  .pb-board { grid-auto-columns: minmax(220px, 80vw); }
+}
+@media (prefers-reduced-motion: reduce) { button.pb-card { transition: none; } }
+.pb-toolbar .pb-legend > span { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; }
+.app > main:has(.pb-board) { min-width: 0; }

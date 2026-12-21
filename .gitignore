@@ -38,3 +38,5 @@ deploy/tls/
 deploy/state/
 *.key
 *.pem
+*.xlsm
+~$*

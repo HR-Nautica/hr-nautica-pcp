@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import XLSX from 'xlsx';
+import { boardStageOf, buildProductionBoard, parseProductionWorkbook, standardRouting, PRODUCTION_STAGES } from '../../server/production-board.js';
+import { prio2FromStock } from '../../server/helice-coverage.js';
+
+const STAGE_HEADERS = ['1 - Produzindo Fundido', '2 - Polimento', '3 -Estoque Bruto (CODAN)', '4 - CODAN \nUsinagem', '5 - Estoque Usinado', '6 - Pintura', '7 - Embuchamento', '8 - Gravação', '9 - Finalizado'];
+function workbook(rows, coverage = null) {
+  const book = XLSX.utils.book_new();
+  const header = ['Data de entrada', 'Descrição', 'Prioridade', 'Código (SKU)', 'Bruto', ...STAGE_HEADERS, 'Data de Finalização', 'Localização'];
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[], header, ...rows]), 'prod-comp helices');
+  if (coverage) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[], [], [], [], [], ['Prioridade GERAL', 'Produto', 'prio', 'Código (SKU)', 'Código Bruto'], ...coverage]), 'Cobertura');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+const stages = values => Array.from({ length: 9 }, (_, index) => values[index + 1] ?? null);
+
+test('parser usa a etapa mais avançada preenchida e separa hélices, coquilhas e finalizados', () => {
+  const parsed = parseProductionWorkbook(workbook([
+    [46000, 'HÉLICE A', null, 'HR HY 001', 'COQUILHA 01', ...stages({ 1: 34, 2: 34, 4: 34, 5: 34, 6: 32, 7: 9 })],
+    [null, 'HÉLICE B', null, 'HR HY 002', 'nr 1', ...stages({ 2: 10, 3: 12 })],
+    [null, 'COQUILHA 01', null, 'COQUILHA 01', 'COQUILHA 01', ...stages({ 2: 300 })],
+    [null, 'HÉLICE C', null, 'HR HY 003', null, ...stages({ 8: 5, 9: 5 })],
+    [null, 'HÉLICE D', null, 'HR HY 004', null, ...stages({})],
+    [null, 'HÉLICE E', null, 'HR HY 005', null, ...stages({ 4: 2.5 })]
+  ], [[1, 'HÉLICE A', 1, 'HR HY 001', 'coquilha 01'], [2, 'HÉLICE Z', 2, 'HR HY 009', 'COQUILHA 01']]));
+  assert.deepEqual(parsed.lots.map(lot => [lot.kind, lot.sku, lot.stage, lot.quantity]), [
+    ['helice', 'HR HY 001', 7, 9], ['helice', 'HR HY 002', 3, 12], ['bruto', 'COQUILHA 01', 2, 300]
+  ]);
+  assert.equal(parsed.lots[0].entry_date, '2025-12-09');
+  assert.equal(parsed.finished, 1);
+  assert.deepEqual(parsed.skipped.map(row => row.reason), ['Nenhuma etapa preenchida', 'Quantidade inválida na etapa 4']);
+  assert.deepEqual(parsed.bruteLinks, { 'COQUILHA 01': ['HR HY 001', 'HR HY 009'] });
+});
+
+test('parser recusa planilha sem a aba ou sem as 9 etapas', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['x']]), 'Outra');
+  assert.throws(() => parseProductionWorkbook(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })), /prod-comp helices/);
+  const partial = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(partial, XLSX.utils.aoa_to_sheet([['Descrição', 'Código (SKU)', '1 - Fundido']]), 'prod-comp helices');
+  assert.throws(() => parseProductionWorkbook(XLSX.write(partial, { type: 'buffer', bookType: 'xlsx' })), /9 colunas/);
+});
+
+test('roteiro padrão tem 8 operações; finalizado é a conclusão do lote', () => {
+  const routing = standardRouting();
+  assert.equal(routing.length, 8);
+  assert.equal(PRODUCTION_STAGES.length, 9);
+  assert.equal(boardStageOf({ status: 'open', completed_stage_count: 3, routing }), 4);
+  assert.equal(boardStageOf({ status: 'completed', completed_stage_count: 8, routing }), 9);
+  assert.equal(boardStageOf({ status: 'open', completed_stage_count: 0, routing: [{ code: 'X', name: 'pintura' }] }), 6);
+  assert.equal(boardStageOf({ status: 'open', completed_stage_count: 0, routing: [{ code: 'X', name: 'Inspeção' }] }), null);
+});
+
+test('prioridade na etapa considera as peças do mesmo item nas etapas mais avançadas', () => {
+  const routing = standardRouting();
+  const order = (id, product, stage, pieces, extra = {}) => ({ id, number: id, product_id: product, sku: product, description: product,
+    status: 'open', completed_stage_count: stage - 1, routing, remaining_quantity: pieces, ...extra });
+  const items = [
+    { id: 'A', primary_sku: 'HR A', description: 'A', stock_one_quantity: 73, monthly_average: 829.2, general_priority: 2, prio2: 0 },
+    { id: 'B', primary_sku: 'HR B', description: 'B', stock_one_quantity: -18, monthly_average: 20.8, general_priority: 1, prio2: -1.18 }
+  ];
+  const now = new Date('2026-12-21T12:00:00Z');
+  const board = buildProductionBoard({
+    items, now,
+    orders: [order('A8', 'A', 8, 220), order('A5', 'A', 5, 348), order('A2', 'A', 2, 2009), order('B2', 'B', 2, 50),
+      order('AW', 'A', 5, 10, { status: 'waiting', waiting_location: 'Bancada' }),
+      order('OLD', 'A', 9, 0, { status: 'completed', finished_at: '2026-12-01T00:00:00Z', finished_quantity: 5 }),
+      order('NEW', 'A', 9, 0, { status: 'completed', finished_at: '2026-12-20T00:00:00Z', finished_quantity: 7 })],
+    brutoLots: [{ id: 'L1', number: 'LB-0001', code: 'COQUILHA 01', description: 'COQUILHA 01', stage: 2, quantity: 300, status: 'open' }],
+    bruteLinks: { 'COQUILHA 01': ['hr a'] }
+  });
+  const polishing = board.stages[1].cards;
+  assert.deepEqual(polishing.map(card => [card.number, card.stage_rank]), [['B2', 1], ['LB-0001', 2], ['A2', 3]]);
+  const late = polishing.find(card => card.number === 'A2');
+  assert.equal(late.ahead, 220 + 348 + 10);
+  assert.equal(late.stage_priority, prio2FromStock(73 + 578, 829.2, 'A'));
+  const brute = polishing.find(card => card.kind === 'bruto');
+  assert.equal(brute.coverage_months, 0.3);
+  assert.equal(brute.missing_for_target, Math.ceil(829.2 * 2 - 300));
+  assert.equal(board.stages[7].cards[0].stage_priority, 0);
+  assert.deepEqual(board.stages[8].cards.map(card => [card.number, card.pieces]), [['NEW', 7]]);
+  assert.equal(board.stages[4].cards.find(card => card.number === 'AW').waiting_location, 'Bancada');
+});
+
+test('item sem dados do Tiny fica sem prioridade e vai para o fim da fila', () => {
+  const routing = standardRouting();
+  const board = buildProductionBoard({
+    items: [{ id: 'A', primary_sku: 'A', stock_one_quantity: 5, monthly_average: 10 }, { id: 'N', primary_sku: 'N', stock_one_quantity: null, monthly_average: null }],
+    orders: ['N', 'A'].map(id => ({ id, number: id, product_id: id, sku: id, description: id, status: 'open', completed_stage_count: 0, routing, remaining_quantity: 1 })),
+    brutoLots: []
+  });
+  assert.deepEqual(board.stages[0].cards.map(card => [card.number, card.stage_priority]), [['A', 0.5], ['N', null]]);
+});

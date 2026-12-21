@@ -1,0 +1,164 @@
+"use strict";
+// Quadro de prioridades das hélices por etapa de produção (Ordens de Produção → Quadro de prioridades).
+// Somente leitura sobre as OPs; apontamentos continuam na tela da OP. A carga inicial vem da planilha PCP.
+
+const boardPieces = value => Number(value ?? 0).toLocaleString('pt-BR');
+const boardMonths = value => value === null || value === undefined ? 'sem dados' :
+  Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+
+function boardUrgency(card) {
+  if (card.stage === 9) return { tone: 'done', label: 'Finalizado' };
+  if (card.stage_priority === null || card.stage_priority === undefined) return { tone: 'none', label: 'Sem dados de estoque' };
+  if (card.kind === 'bruto') {
+    return card.stage_priority < 1 ? { tone: 'danger', label: 'Bruto abaixo de 1 mês' }
+      : card.stage_priority < card.target_months ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
+  }
+  return card.stage_priority < 0 ? { tone: 'danger', label: 'Em falta (vendido maior que o estoque)' }
+    : card.stage_priority < 1 ? { tone: 'warn', label: 'Menos de 1 mês de cobertura' } : { tone: 'calm', label: 'Cobertura de 1 mês ou mais' };
+}
+
+function boardCard(card) {
+  const urgency = boardUrgency(card);
+  const meta = card.kind === 'bruto'
+    ? `<span>Bruto · cobertura ${boardMonths(card.coverage_months)} m de ${card.target_months}</span>`
+    : `<span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
+  const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
+  const tag = card.kind === 'helice' ? 'button' : 'div';
+  return `<${tag} class="pb-card pb-${urgency.tone}" ${card.kind === 'helice' ? `type="button" data-board-order="${escapeHtml(card.id)}" aria-label="Abrir ${escapeHtml(card.number)} · ${escapeHtml(card.sku)}"` : ''} title="${escapeHtml(urgency.label)}">
+    <span class="pb-rank" aria-label="${card.stage === 9 ? 'Finalizado' : 'Prioridade na etapa ' + card.stage_rank}">${card.stage === 9 ? '✓' : card.stage_rank}</span>
+    <span class="pb-body">
+      <span class="pb-line"><strong class="pb-sku">${escapeHtml(card.sku)}</strong><span class="pb-qty">${boardPieces(card.pieces)} pç</span></span>
+      <span class="pb-desc">${card.kind === 'bruto' ? (card.used_by?.length ? 'Usado por ' + escapeHtml(card.used_by.join(', ')) : 'Bruto sem hélice vinculada na planilha') : escapeHtml(card.description)}</span>
+      <span class="pb-meta"><span>${escapeHtml(card.number)}</span>${meta}</span>
+      <span class="sr-only">${escapeHtml(urgency.label)}</span>${waiting}
+    </span>
+  </${tag}>`;
+}
+
+async function renderProductionBoard() {
+  const data = await request('/api/catalog/board/helices');
+  if (document.querySelector('nav button.active')?.dataset.page !== 'board-helices') return;
+  const host = $('content');
+  const actions = $('page-actions');
+  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}<button class="secondary" id="board-refresh">Atualizar</button>`;
+  $('board-refresh').onclick = () => render();
+  if ($('board-import')) $('board-import').onclick = () => renderProductionImport();
+
+  let kind = '', term = '';
+  const working = data.stages.filter(stage => stage.stage < 9);
+  const helicePieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice').reduce((sum, card) => sum + card.pieces, 0);
+  const brutoPieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'bruto').reduce((sum, card) => sum + card.pieces, 0);
+  const shortage = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice' && card.stage_priority !== null && card.stage_priority < 0);
+  const generated = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(data.generatedAt));
+  const origin = data.initialImport
+    ? `Carga inicial: ${escapeHtml(data.initialImport.fileName)} por ${escapeHtml(data.initialImport.importedBy)} em ${escapeHtml(new Date(data.initialImport.importedAt).toLocaleDateString('pt-BR'))}.`
+    : 'Nenhuma carga inicial feita. Use Importar planilha inicial para trazer os lotes em produção.';
+
+  host.innerHTML = `<section class="pb-summary" aria-label="Resumo da produção">
+      <div class="stock-stat"><small>Hélices em produção</small><strong>${boardPieces(helicePieces)} pç</strong></div>
+      <div class="stock-stat"><small>Brutos (coquilhas) em produção</small><strong>${boardPieces(brutoPieces)} pç</strong></div>
+      <div class="stock-stat"><small>Lotes de itens em falta</small><strong>${shortage.length}</strong></div>
+    </section>
+    <section class="query-toolbar pb-toolbar"><div class="query-top">
+      <label>Buscar<input id="pb-search" type="search" placeholder="SKU, descrição ou OP" autocomplete="off"></label>
+      <label>Mostrar<select id="pb-kind"><option value="">Hélices e brutos</option><option value="helice">Somente hélices</option><option value="bruto">Somente brutos</option></select></label>
+      <span id="pb-count" role="status" aria-live="polite"></span>
+    </div>
+    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Em falta</span><span><span class="pb-dot pb-warn"></span>Menos de 1 mês (brutos: abaixo de ${data.bruteTargetMonths} meses)</span><span><span class="pb-dot pb-calm"></span>Demais</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
+    <p class="pb-origin">${origin}${data.initialImport?.unmatched?.length ? ` ${data.initialImport.unmatched.length} lotes da planilha ficaram fora por SKU não cadastrado.` : ''}</p>
+    </section>
+    ${data.unmapped.length ? `<p class="card pb-warning">${data.unmapped.length} OP(s) com etapa fora das 9 etapas padrão não aparecem no quadro: ${data.unmapped.map(order => escapeHtml(order.number)).join(', ')}.</p>` : ''}
+    <div class="pb-board" id="pb-board" role="region" aria-label="Quadro de etapas; role horizontalmente para ver todas" tabindex="0"></div>`;
+
+  const paint = () => {
+    const needle = term.trim().toLocaleLowerCase('pt-BR');
+    let shown = 0;
+    $('pb-board').innerHTML = data.stages.map(stage => {
+      const cards = stage.cards.filter(card => (!kind || card.kind === kind) &&
+        (!needle || [card.sku, card.description, card.number].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
+      shown += cards.length;
+      const pieces = cards.reduce((sum, card) => sum + card.pieces, 0);
+      return `<section class="pb-column" aria-label="Etapa ${stage.stage}: ${escapeHtml(stage.name)}">
+        <div class="pb-col-head"><span class="pb-stage">${stage.stage}</span><div><h3>${escapeHtml(stage.name)}</h3>
+        <small>${cards.length} lote${cards.length === 1 ? '' : 's'} · ${boardPieces(pieces)} pç${stage.stage === 9 ? ` · últimos ${data.completedVisibleDays} dias` : ''}</small></div></div>
+        <div class="pb-cards">${cards.map(boardCard).join('') || '<p class="pb-empty">Sem lotes</p>'}</div>
+      </section>`;
+    }).join('');
+    $('pb-count').textContent = `${shown} lote${shown === 1 ? '' : 's'}`;
+    host.querySelectorAll('[data-board-order]').forEach(button => {
+      button.onclick = () => navigateErpPage('orders-helices', button.dataset.boardOrder);
+    });
+  };
+  $('pb-search').oninput = event => { term = event.target.value; paint(); };
+  $('pb-kind').onchange = event => { kind = event.target.value; paint(); };
+  paint();
+}
+
+function renderProductionImport() {
+  const host = $('content');
+  $('page-actions').innerHTML = '<button class="secondary" id="pb-back">Voltar ao quadro</button>';
+  $('pb-back').onclick = () => render();
+  host.innerHTML = `<section class="sync-shell"><div class="sync-intro"><span class="badge">Planilha PCP</span><span class="sync-step">1. Arquivo · 2. Conferência · 3. Confirmação</span></div>
+    <div class="card sync-upload"><label class="sync-drop"><span class="sync-upload-icon" aria-hidden="true">↑</span><strong>Selecione a planilha de PCP</strong>
+    <span>Arquivo .xlsm ou .xlsx com a aba "prod-comp helices" · até 15 MB</span><input id="pb-file" type="file" accept=".xlsm,.xlsx"><span class="secondary sync-choose">Selecionar planilha</span></label>
+    <p class="sync-rule">Carga única: cada lote em produção vira uma OP na etapa em que está. Não dá baixa de bruto nem altera estoque físico. Depois da carga, as etapas são apontadas no sistema.</p></div>
+    <p id="pb-status" role="status" aria-live="polite"></p><div id="pb-preview"></div></section>`;
+  const input = $('pb-file'), status = $('pb-status'), panel = $('pb-preview');
+  let busy = false;
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file || busy) return;
+    busy = true; panel.innerHTML = ''; status.textContent = 'Lendo planilha e conferindo os cadastros…';
+    try {
+      if (file.size > 15000000) throw new Error('O arquivo excede 15 MB.');
+      const fileBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+        reader.readAsDataURL(file);
+      });
+      const payload = { fileBase64, fileName: file.name };
+      const result = await request('/api/catalog/board/helices/import/preview', { method: 'POST', body: JSON.stringify(payload) });
+      if (!host.contains(panel)) return;
+      showProductionImport(result, payload);
+      status.textContent = 'Conferência pronta. Nada foi gravado.';
+    } catch (error) { status.textContent = error.message; }
+    finally { busy = false; input.value = ''; }
+  };
+}
+
+function showProductionImport(result, payload, done = false) {
+  const panel = $('pb-preview'), status = $('pb-status'), totals = result.totals;
+  const blocked = result.previousImport && !result.previousImport.sameFile;
+  panel.innerHTML = `<div class="sync-review-head"><div><h3>${done ? 'Carga concluída' : 'Confira antes de confirmar'}</h3><p>${escapeHtml(result.fileName)} · aba ${escapeHtml(result.sheetName)}</p></div>
+      <span class="badge ${done ? 'ok' : 'warn'}">${done ? 'OPs criadas' : 'Aguardando confirmação'}</span></div>
+    ${blocked ? `<p class="card pb-warning">A carga inicial já foi feita com ${escapeHtml(result.previousImport.fileName)}. Uma nova carga não é permitida.</p>` : ''}
+    <div class="sync-metrics">
+      <div class="card sync-metric"><small>Lotes de hélice → OPs</small><strong>${totals.helices}</strong><span>${boardPieces(totals.helicePieces)} pç</span></div>
+      <div class="card sync-metric"><small>Lotes de bruto (coquilhas)</small><strong>${totals.brutos}</strong><span>${boardPieces(totals.brutoPieces)} pç</span></div>
+      <div class="card sync-metric"><small>SKU não cadastrado</small><strong>${totals.unmatched}</strong></div>
+      <div class="card sync-metric"><small>Finalizados ou ignorados</small><strong>${totals.finished + totals.skipped}</strong></div>
+    </div>
+    <div class="card table-wrap"><table><thead><tr><th>Etapa</th><th class="stock-number">Lotes</th><th class="stock-number">Peças</th></tr></thead><tbody>
+      ${result.byStage.map(row => `<tr><td>${row.stage} · ${escapeHtml(row.name)}</td><td class="stock-number">${row.lots}</td><td class="stock-number">${boardPieces(row.pieces)}</td></tr>`).join('')}
+    </tbody></table></div>
+    ${result.unmatched.length ? `<details class="card sync-group" open><summary><span>Não serão importados: SKU sem cadastro de hélice usinada ativa</span><span class="badge">${result.unmatched.length}</span></summary>
+      <div class="table-wrap"><table><thead><tr><th>Linha</th><th>SKU</th><th>Descrição</th><th>Etapa</th><th class="stock-number">Peças</th></tr></thead><tbody>
+      ${result.unmatched.map(row => `<tr><td>${row.row}</td><td>${escapeHtml(row.sku)}</td><td>${escapeHtml(row.description)}</td><td>${row.stage}</td><td class="stock-number">${boardPieces(row.quantity)}</td></tr>`).join('')}
+      </tbody></table></div></details>` : ''}
+    ${result.skipped.length ? `<details class="card sync-group"><summary><span>Linhas ignoradas</span><span class="badge">${result.skipped.length}</span></summary><ul>${result.skipped.map(row => `<li>Linha ${row.row}: ${escapeHtml(row.description)} — ${escapeHtml(row.reason)}</li>`).join('')}</ul></details>` : ''}
+    <div class="sync-actions">${done ? '<button id="pb-open-board">Abrir quadro</button>' : blocked ? '' : '<button class="secondary" id="pb-cancel">Cancelar</button><button id="pb-confirm">Confirmar carga</button>'}</div>`;
+  if (done) { $('pb-open-board').onclick = () => render(); return; }
+  if (blocked) return;
+  $('pb-cancel').onclick = () => { panel.innerHTML = ''; status.textContent = 'Carga cancelada. Nada foi gravado.'; };
+  $('pb-confirm').onclick = async () => {
+    const button = $('pb-confirm');
+    if (button.disabled) return;
+    button.disabled = true; status.textContent = 'Criando OPs…';
+    try {
+      const saved = await request('/api/catalog/board/helices/import', { method: 'POST', body: JSON.stringify({ ...payload, expectedPlan: result.planToken }) });
+      showProductionImport(saved, payload, true);
+      status.textContent = saved.idempotent ? 'Esta planilha já tinha sido carregada; nada foi duplicado.' : 'Carga concluída.';
+    } catch (error) { status.textContent = error.message; button.disabled = false; }
+  };
+}

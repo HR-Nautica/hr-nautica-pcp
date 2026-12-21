@@ -2,6 +2,18 @@
 export const COVERAGE_DEFAULTS = Object.freeze({ targetMonths: 2, averageFactor: 1, productionMonths: 3 });
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
+// Cobertura!L (Prio2) da planilha PCP_18.12.26: em falta, -1 + Estoque 1/100 (maior falta, mais urgente);
+// senão a cobertura em meses truncada em uma casa, com as exceções da planilha.
+export function prio2FromStock(stockOne, monthly, description = '', virtual = stockOne) {
+  const stock = numeric(stockOne), average = numeric(monthly), projected = numeric(virtual);
+  if (stock === null) return null;
+  if (stock < 0) return Math.round((-1 + stock / 100) * 1e6) / 1e6;
+  if (average === null || projected === null) return null;
+  const raw = projected < 0 ? (average === 0 ? null : projected / average)
+    : /max\./i.test(description || '') ? 0 : average < 2 ? 5 : stock / average;
+  return raw === null ? null : Math.trunc(raw * 10) / 10;
+}
+
 export function calculateHeliceCoverage(item, parameters = COVERAGE_DEFAULTS) {
   const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity);
   const average = numeric(item.monthly_average);
@@ -9,13 +21,7 @@ export function calculateHeliceCoverage(item, parameters = COVERAGE_DEFAULTS) {
   const stockOne = physical === null || sold === null ? null : physical - sold;
   const production = numeric(item.incoming_quantity) ?? 0;
   const virtual = stockOne === null ? null : stockOne + production;
-  let prio2 = null;
-  if (stockOne !== null && stockOne < 0) prio2 = -1;
-  else if (stockOne !== null && virtual !== null && monthly !== null) {
-    const raw = virtual < 0 ? (monthly === 0 ? null : virtual / monthly)
-      : /max\./i.test(item.description || '') ? 0 : monthly < 2 ? 5 : stockOne / monthly;
-    if (raw !== null) prio2 = Math.trunc(raw * 10) / 10;
-  }
+  const prio2 = prio2FromStock(stockOne, monthly, item.description, virtual);
   // A planilha retorna 6 quando a média é zero (1 + 5), não infinito.
   const coverage = monthly === null ? null : monthly === 0 ? 6 : virtual === null ? null : virtual / monthly;
   const deficit = virtual === null || monthly === null ? null : monthly * parameters.productionMonths - virtual;

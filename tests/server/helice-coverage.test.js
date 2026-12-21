@@ -20,7 +20,8 @@ test('cobertura reproduz a planilha e separa os dois horizontes', () => {
 });
 
 test('sem produção considera zero, sem fonte não fabrica saldos; preserva exceções Excel', () => {
-  assert.equal(calculateHeliceCoverage({physical_quantity: 0, expected_outgoing_quantity: 5, monthly_average: 2}).prio2, -1);
+  assert.equal(calculateHeliceCoverage({physical_quantity: 0, expected_outgoing_quantity: 5, monthly_average: 2}).prio2, -1.05);
+  assert.equal(calculateHeliceCoverage({physical_quantity: 0, expected_outgoing_quantity: 18, monthly_average: 21}).prio2, -1.18);
   const zero = calculateHeliceCoverage({physical_quantity: 3, expected_outgoing_quantity: 0, monthly_average: 0});
   assert.equal(zero.coverage_months, 6); assert.equal(zero.prio2, 5);
   const missing = calculateHeliceCoverage({physical_quantity: null, expected_outgoing_quantity: 3, monthly_average: 10});
