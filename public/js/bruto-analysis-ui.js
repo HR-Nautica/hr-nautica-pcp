@@ -10,13 +10,14 @@ async function renderBrutoAnalysis() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-brutos') return;
   const host = $('content');
   const months = data.parameters.targetMonths;
-  $('page-actions').innerHTML = `${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();
+  if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
   if ($('bruto-convert')) $('bruto-convert').onclick = () => renderBrutoConversion();
 
-  let term = '', suppliers = false, onlyNeed = false;
-  const own = data.rows.filter(row => !row.supplier);
+  let term = '', onlyNeed = false;
+  const own = data.rows;
   const total = key => own.reduce((sum, row) => sum + (row[key] ?? 0), 0);
   const below = own.filter(row => row.coverage !== null && row.coverage < months).length;
   const saved = data.updatedAt ? `Salvo por ${escapeHtml(data.updatedBy ?? '')} em ${escapeHtml(new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}.` : 'Valor padrão (ainda não salvo).';
@@ -34,7 +35,6 @@ async function renderBrutoAnalysis() {
     <div class="query-top ba-filters">
       <label>Buscar<input id="ba-search" type="search" placeholder="Código do bruto ou hélice" autocomplete="off"></label>
       <label class="check"><input type="checkbox" id="ba-need"> Somente com OP a gerar</label>
-      <label class="check"><input type="checkbox" id="ba-suppliers"> Mostrar brutos de fornecedor (NR)</label>
       <span id="ba-count" role="status" aria-live="polite"></span>
     </div>
     <p class="pb-origin">Cobertura = (estoque + produzindo) ÷ média mensal das hélices que usam o bruto. Produzir = média × meses − estoque − produzindo, arredondado para cima em centenas (aba BRUTO).
@@ -47,7 +47,7 @@ async function renderBrutoAnalysis() {
 
   const paint = () => {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
-    const rows = data.rows.filter(row => (suppliers || !row.supplier) && (!onlyNeed || row.need > 0) &&
+    const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) &&
       (!needle || [row.sku, row.description, ...row.used_by].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
     $('ba-count').textContent = `${rows.length} bruto${rows.length === 1 ? '' : 's'}`;
     $('ba-rows').innerHTML = rows.map(row => {
@@ -57,7 +57,7 @@ async function renderBrutoAnalysis() {
         : row.need > 0 ? `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>` : '';
       return `<tr class="${tone}">
         <td class="stock-number"><span class="pb-rank">${row.priority}</span></td>
-        <td class="product-name"><strong>${escapeHtml(row.sku)}</strong><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : 'Sem hélice vinculada'}${row.supplier ? ' · fornecedor' : ''}${row.registered ? '' : ' · sem cadastro'}</small></td>
+        <td class="product-name"><strong>${escapeHtml(row.sku)}</strong><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : 'Sem hélice vinculada'}${row.registered ? '' : ' · sem cadastro'}</small></td>
         <td class="stock-number">${brutoPieces(row.physical)}</td>
         <td class="stock-number">${brutoPieces(row.in_production)}${row.in_production ? `<small>fundição ${brutoPieces(row.casting)} · polimento ${brutoPieces(row.polishing)}</small>` : ''}</td>
         <td class="stock-number">${brutoPieces(row.monthly)}</td>
@@ -71,7 +71,6 @@ async function renderBrutoAnalysis() {
   };
   $('ba-search').oninput = event => { term = event.target.value; paint(); };
   $('ba-need').onchange = event => { onlyNeed = event.target.checked; paint(); };
-  $('ba-suppliers').onchange = event => { suppliers = event.target.checked; paint(); };
   $('ba-params').onsubmit = async event => {
     event.preventDefault();
     const value = Number($('ba-months').value);
@@ -134,4 +133,14 @@ function renderBrutoOpsImport() {
     } catch (error) { status.textContent = error.message; }
     finally { input.value = ''; }
   };
+}
+
+async function registerMissingBrutos() {
+  const plan = await request('/api/catalog/analysis/brutos/register/preview', { method: 'POST', body: '{}' });
+  if (!plan.create.length) { notify(plan.conflicts.length ? plan.conflicts.map(item => item.code + ': ' + item.reason).join(' ') : 'Todos os brutos já estão cadastrados.', Boolean(plan.conflicts.length)); return render(); }
+  const conflicts = plan.conflicts.length ? `\n\nNão serão cadastrados:\n${plan.conflicts.map(item => item.code + ' — ' + item.reason).join('\n')}` : '';
+  if (!confirm(`Cadastrar ${plan.create.length} brutos como Hélice bruta (família brutos, unidade UN, estoque 0 controlado pelo ERP)?\n\n${plan.create.join(', ')}${conflicts}`)) return;
+  const result = await request('/api/catalog/analysis/brutos/register', { method: 'POST', body: '{}' });
+  await render();
+  notify(`${result.created.length} brutos cadastrados.`);
 }

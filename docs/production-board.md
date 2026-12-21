@@ -47,7 +47,9 @@ Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BR
 - **Cobertura** = (estoque + produzindo) ÷ média, truncada em uma casa.
 - **Produzir** = arredondar para cima em centenas(média × meses − estoque − produzindo) — coluna F (`CEILING(...;100)`).
 - **Meses de cobertura desejados**: campo salvo com versão e auditoria (`hrn_bruto_coverage_v1`), padrão 2 (a planilha usa 1,2 em C1). O quadro usa o mesmo valor como meta.
-- Ordem: brutos com OP a gerar primeiro, depois menor cobertura e maior média (como o Score da tabela Controle de OPs). Códigos `NR` (fornecedor) ficam no fim e ocultos por padrão.
+- **Linhas**: somente os 23 modelos de bruto de produção própria — COQUILHA 02 a COQUILHA 23 e INJETADA (`BRUTO_MODEL_CODES`, lista confirmada pelo responsável). Códigos `nr` (fornecedor) não entram.
+- **Cadastrar brutos faltantes**: cria numa transação os modelos sem cadastro como Hélice bruta (família brutos, UN, estoque 0 controlado pelo ERP; auditoria `REGISTER_BRUTOS`). SKU já usado por outro tipo ou inativo é listado e não é alterado.
+- Ordem: brutos com OP a gerar primeiro, depois menor cobertura e maior média (como o Score da tabela Controle de OPs).
 - **Abrir OP** usa a sugestão; só para bruto cadastrado com estoque controlado pelo ERP.
 - **Importar OPs de fundição** (carga única da tabela Controle de OPs, status "Aberta"): cada OP vira lote de bruto em Produzindo fundido (`IMPORT_BRUTO_OPS`), depois convertido em OP de bruto pelo mesmo fluxo dos lotes.
 - Conferência com a planilha PCP_18.12.26: 1,2 meses → 1.000 peças (INJETADA); 2 meses → 2.500 (INJETADA 1.700, COQUILHA 06 300, 03 200, 04 200, 02 100).

@@ -20,3 +20,10 @@ export function standardRouting() {
 export function brutoRouting() {
   return Array.from({ length: BRUTO_LAST_STAGE }, (_, index) => step(index + 1));
 }
+
+// Modelos de bruto de produção própria (aba BRUTO da planilha PCP; lista confirmada pelo responsável em 21/12/2026).
+// Códigos "nr" são brutos de fornecedor e não entram na análise de produção de bruto.
+export const BRUTO_MODEL_CODES = Object.freeze([
+  ...Array.from({ length: 22 }, (_, index) => `COQUILHA ${String(index + 2).padStart(2, '0')}`),
+  'INJETADA'
+]);
