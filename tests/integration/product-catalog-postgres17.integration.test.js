@@ -555,3 +555,26 @@ test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex,
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.product_suppliers WHERE legal_name='Brandex'")).rows[0].total,1);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('OPEN_PO','RECEIVE_PO','CANCEL_PO')")).rows[0].total,5);
 });
+
+import { exportOpenPurchaseOrders } from '../../server/purchase-orders.js';
+test('lista única das OCs em aberto da Brandex traz data, OC, código, descrição e pendente',async()=>{
+  await orderFixture('COQUILHA 02');
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120],[2,'Hélice NR 2',2,'HR M','nr 32',60]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await registerBrutoModels({preview:false},'pcp');
+  await assert.rejects(exportOpenPurchaseOrders('Brandex'),{code:'PO_NONE_OPEN'});
+  const {lines}=await getPurchaseSuggestion();
+  const [nr10,nr32]=['NR 10','NR 32'].map(sku=>lines.find(line=>line.sku===sku).product_id);
+  const a=(await createPurchaseOrder({requestId:'a7'.repeat(16),lines:[{productId:nr10,quantity:300}]},'compras')).order;
+  const b=(await createPurchaseOrder({requestId:'b7'.repeat(16),lines:[{productId:nr32,quantity:200}]},'compras')).order;
+  const c=(await createPurchaseOrder({requestId:'c7'.repeat(16),lines:[{productId:nr32,quantity:50}]},'compras')).order;
+  await receivePurchaseOrder(a.id,{requestId:'d7'.repeat(16),version:1,lines:[{productId:nr10,quantity:100}]},'estoque');
+  await cancelPurchaseOrder(c.id,{version:1},'compras');
+  const {buffer,orders,lines:count,fileName}=await exportOpenPurchaseOrders('brandex');
+  assert.deepEqual([orders,count],[2,2]);assert.match(fileName,/OCs-em-aberto-Brandex/);
+  const table=XLSX.utils.sheet_to_json(XLSX.read(buffer).Sheets['OCs em aberto'],{header:1});
+  const header=table.findIndex(line=>line[0]==='Data');
+  assert.deepEqual(table[header],['Data','OC','Código','Descrição','Quantidade']);
+  assert.deepEqual(table.slice(header+1,header+3).map(line=>[line[1],line[2],line[4]]),[[a.number,'NR 10',200],[b.number,'NR 32',200]]);
+  assert.ok(table[header+1][3].includes('NR 10'));
+  assert.equal(table.at(-1)[4],400);
+});

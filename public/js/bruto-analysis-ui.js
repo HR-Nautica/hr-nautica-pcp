@@ -11,8 +11,9 @@ async function renderBrutoAnalysis() {
   const host = $('content');
   const months = data.parameters.targetMonths;
   const toBuy = data.rows.filter(row => row.supplier && row.need > 0);
-  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-open-po">Lista de OCs em aberto · Brandex</button><button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
   $('bruto-reset').onclick = () => renderProductionReset();
+  $('bruto-open-po').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify('Lista de OCs em aberto baixada.')).catch(error => notify(error.message, true));
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
   $('bruto-planilha').onclick = () => renderBrutoPlanilha();
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();

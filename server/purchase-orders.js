@@ -199,3 +199,28 @@ export async function exportPurchaseOrder(orderId) {
   XLSX.utils.book_append_sheet(book, sheet, order.number);
   return { fileName: `${order.number}-${order.supplier.name}.xlsx`.replace(/[^\w.-]+/g, '_'), buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) };
 }
+
+// Lista única para o fornecedor: todos os itens pendentes das OCs abertas (ou recebidas em parte).
+// Colunas pedidas pelo responsável: data, código, descrição e quantidade (+ número da OC para conferência).
+export async function exportOpenPurchaseOrders(supplierName = DEFAULT_SUPPLIER) {
+  const name = String(supplierName || DEFAULT_SUPPLIER).trim().toLowerCase();
+  const orders = (await listPurchaseOrders())
+    .filter(order => ['open', 'partial'].includes(order.status) && order.supplier.name.toLowerCase() === name)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.number.localeCompare(b.number));
+  const lines = orders.flatMap(order => order.lines.filter(line => line.quantity > line.received_quantity).map(line => ({ order, line })));
+  if (!lines.length) throw new CatalogError(`Nenhuma OC em aberto para ${supplierName || DEFAULT_SUPPLIER}.`, 'PO_NONE_OPEN', 404);
+  const date = value => new Date(value).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const supplier = orders[0].supplier.name;
+  const rows = [
+    ['HR Náutica — Ordens de compra em aberto', supplier], ['Emitida em', date(new Date().toISOString())], [],
+    ['Data', 'OC', 'Código', 'Descrição', 'Quantidade'],
+    ...lines.map(({ order, line }) => [date(order.created_at), order.number, line.sku, line.description, line.quantity - line.received_quantity]),
+    [], ['Total', null, null, null, lines.reduce((sum, { line }) => sum + line.quantity - line.received_quantity, 0)]
+  ];
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  sheet['!cols'] = [{ wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 34 }, { wch: 12 }];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, 'OCs em aberto');
+  const stamp = new Date().toISOString().slice(0, 10);
+  return { fileName: `OCs-em-aberto-${supplier}-${stamp}.xlsx`.replace(/[^\w.-]+/g, '_'), buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }), orders: orders.length, lines: lines.length };
+}
