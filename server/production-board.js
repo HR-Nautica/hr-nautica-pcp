@@ -307,7 +307,11 @@ export function groupBrutos({ items, orders = [], brutoLots = [], brutoProducts 
     group.physical = group.product ? Math.max(0, Number(group.product.physical_quantity ?? 0)) : 0;
     group.inProduction = group.casting + group.polishing;
     group.stock = group.physical + group.inProduction;
-    group.coverage = group.monthly ? Math.trunc(group.stock / group.monthly * 10) / 10 : null;
+    // Estoque de bruto = saldo físico + o que já foi fundido (polimento em diante); fundição é bruto em produção.
+    // Cobertura (meta de 2 meses) considera só o estoque, como "Cobertura Bruto (meses)" da aba BRUTO;
+    // Produzir desconta estoque e fundição, como a coluna F.
+    group.brute_stock = group.physical + group.polishing;
+    group.coverage = group.monthly ? Math.trunc(group.brute_stock / group.monthly * 10) / 10 : null;
     group.need = group.monthly === null ? null : Math.ceil(Math.max(0, group.monthly * targetMonths - group.stock) / 100) * 100;
   }
   return { entries, groups };

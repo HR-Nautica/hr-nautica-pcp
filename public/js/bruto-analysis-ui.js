@@ -44,7 +44,7 @@ async function renderBrutoAnalysis() {
       <label class="check"><input type="checkbox" id="ba-need"> Somente com OP a gerar</label>
       <span id="ba-count" role="status" aria-live="polite"></span>
     </div>
-    <p class="pb-origin">Estoque = saldo físico + coquilhas em polimento (aba BRUTO, coluna D). Cobertura = (estoque + em fundição) ÷ média mensal das hélices que usam o bruto. Produzir = média × meses − estoque − em fundição, arredondado para cima em centenas (coluna F); só para produção própria. ${sources}</p>
+    <p class="pb-origin">Estoque = saldo físico + OPs de bruto do Polimento em diante (já fundido; aba BRUTO, coluna D). Em fundição = OPs de bruto em Produzindo fundido. Cobertura = estoque ÷ média mensal das hélices que usam o bruto (meta: meses desejados). Produzir = média × meses − estoque − em fundição, arredondado para cima em centenas (coluna F); só para produção própria. ${sources}</p>
     </section>
     <div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">
       <table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em fundição (OP)</th>

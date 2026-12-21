@@ -44,7 +44,7 @@ Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BR
 
 - **Estoque** = saldo físico do Hélice bruta + coquilhas em polimento (= coluna D "Estoque Bruto Físico (prod-comp)"; 4.904 na PCP_18.12.26). **Em fundição (OP)** = OPs/lotes de bruto na etapa 1 (= coluna G; 2.528).
 - **Média mensal**: soma das médias das hélices usinadas que usam o bruto (vínculo da BOM ou coluna Código Bruto da aba Cobertura). Média da hélice: a do Tiny; sem ela, a da aba Cobertura carregada em **Atualizar médias pela planilha** (`hrn_bruto_planilha_v1`, atualizável, auditoria `BRUTO_PLANILHA`). Soma total na PCP_18.12.26: 3.385,3 (= B1 da Cobertura).
-- **Cobertura** = (estoque + produzindo) ÷ média, truncada em uma casa.
+- **Cobertura** = estoque ÷ média, truncada em uma casa (= "Cobertura Bruto (meses)" da tabela Controle de OPs). O que está em Produzindo fundido ainda não é estoque (decisão de 21/12/2026); a meta de meses vale para o estoque.
 - **Produzir** = arredondar para cima em centenas(média × meses − estoque − produzindo) — coluna F (`CEILING(...;100)`).
 - **Meses de cobertura desejados**: campo salvo com versão e auditoria (`hrn_bruto_coverage_v1`), padrão 2 (a planilha usa 1,2 em C1). O quadro usa o mesmo valor como meta.
 - **Linhas**: todos os códigos de bruto da aba Cobertura (40 na PCP_18.12.26) mais os 23 modelos de produção própria — COQUILHA 02 a 23 e INJETADA (`BRUTO_MODEL_CODES`). Demais códigos (`nr`, fornecedor) mostram estoque, média e cobertura, sem Produzir nem OP.
