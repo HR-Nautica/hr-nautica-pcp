@@ -401,7 +401,7 @@ test('análise de brutos: meses salvos, OPs de fundição da planilha e necessid
   let analysis=await getBrutoAnalysis();
   assert.deepEqual([analysis.parameters.targetMonths,analysis.version],[2,0]);
   let row=analysis.rows.find(item=>item.product_id===raw.id);
-  assert.deepEqual([row.physical,row.in_production,row.monthly,row.coverage,row.need,row.used_by],[10,0,5,2,0,['HE']]);
+  assert.deepEqual([row.physical,row.in_production,row.monthly,row.coverage,row.helice_op,row.need,row.used_by],[10,0,5,2,30,100,['HE']]);
   const saved=await saveBrutoSettings({parameters:{targetMonths:6},version:0},'pcp');
   assert.equal(saved.version,1);
   await assert.rejects(saveBrutoSettings({parameters:{targetMonths:3},version:0},'outro'),{code:'BRUTO_SETTINGS_CONFLICT'});
@@ -455,7 +455,7 @@ test('cadastro dos 23 modelos de bruto cria só os faltantes, com estoque ERP, e
 import { loadBrutoPlanilha } from '../../server/bruto-analysis.js';
 function coverageWorkbook(rows){
   const book=XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[],[],[],[],[],['Prioridade GERAL','Produto','prio','Código (SKU)','Código Bruto','Média mensal'],...rows]),'Cobertura');
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[],[],[],[],[],['Prioridade GERAL','Produto','prio','Código (SKU)','Código Bruto','Média mensal','Cobertura Est. Virtual','Colocar OP'],...rows]),'Cobertura');
   return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
 }
 test('médias da planilha completam a análise de brutos sem sobrepor o Tiny e podem ser atualizadas',async()=>{
@@ -470,7 +470,7 @@ test('médias da planilha completam a análise de brutos sem sobrepor o Tiny e p
   assert.equal(analysis.rows.length,24);
   assert.deepEqual([by('COQUILHA 02').monthly,by('COQUILHA 02').average_source,by('COQUILHA 02').stock],[5,'tiny',10]);
   assert.deepEqual([by('COQUILHA 03').monthly,by('COQUILHA 03').average_source,by('COQUILHA 03').need],[40,'planilha',100]);
-  assert.deepEqual([by('NR 10').supplier,by('NR 10').need,by('NR 10').monthly],[true,100,20.8]);
+  assert.deepEqual([by('NR 10').supplier,by('NR 10').need,by('NR 10').monthly],[true,0,20.8]);
   const update=coverageWorkbook([[1,'Hélice sem cadastro',1,'HR X','COQUILHA 03',300]]);
   assert.equal((await loadBrutoPlanilha(update,{actor:'pcp',fileName:'PCP2.xlsm',preview:false})).version,2);
   analysis=await getBrutoAnalysis();
@@ -517,14 +517,15 @@ test('cancelar OPs do sistema mantém as da planilha, cancela lotes filhos e zer
 import { cancelPurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, receivePurchaseOrder } from '../../server/purchase-orders.js';
 test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex, Excel e recebimento no estoque',async()=>{
   await orderFixture('COQUILHA 02');
-  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120],[2,'Hélice NR 2',2,'HR M','nr 32',5]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120,0.5],[2,'Hélice NR 2',2,'HR M','nr 32',5,0.2],[3,'Hélice NR 3',3,'HR K','nr 44',30,4.5]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
   let suggestion=await getPurchaseSuggestion();
-  assert.deepEqual(suggestion.blocked.map(line=>[line.sku,line.suggested_quantity]).sort(),[['NR 10',300],['NR 32',100]]);
+  assert.deepEqual(suggestion.blocked.map(line=>[line.sku,line.suggested_quantity]).sort(),[['NR 10',240],['NR 32',10]]);
   const registration=await registerBrutoModels({preview:false},'pcp');
   assert.ok(registration.created.some(item=>item.primary_sku==='NR 10'));
   suggestion=await getPurchaseSuggestion();
   assert.deepEqual([suggestion.supplier.name,suggestion.supplier.registered],['Brandex',false]);
-  assert.deepEqual(suggestion.lines.map(line=>[line.sku,line.quantity,line.priority]),[['NR 10',300,suggestion.lines[0].priority],['NR 32',100,suggestion.lines[1].priority]]);
+  assert.deepEqual(suggestion.lines.map(line=>[line.sku,line.quantity,line.priority]),[['NR 10',240,1],['NR 32',10,2]]);
+  assert.equal((await getBrutoAnalysis()).rows.find(row=>row.sku==='NR 44').need,0);
   const nr10=suggestion.lines[0].product_id,nr32=suggestion.lines[1].product_id;
   const input={requestId:'f1'.repeat(16),lines:[{productId:nr10,quantity:250},{productId:nr32,quantity:0}],notes:'Urgente'};
   const {order,supplierCreated}=await createPurchaseOrder(input,'compras');
@@ -559,7 +560,7 @@ test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex,
 import { exportOpenPurchaseOrders } from '../../server/purchase-orders.js';
 test('lista única das OCs em aberto da Brandex traz data, OC, código, descrição e pendente',async()=>{
   await orderFixture('COQUILHA 02');
-  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120],[2,'Hélice NR 2',2,'HR M','nr 32',60]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120,0.5],[2,'Hélice NR 2',2,'HR M','nr 32',60,0.5]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
   await registerBrutoModels({preview:false},'pcp');
   await assert.rejects(exportOpenPurchaseOrders('Brandex'),{code:'PO_NONE_OPEN'});
   const {lines}=await getPurchaseSuggestion();

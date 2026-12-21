@@ -77,6 +77,15 @@ Decisões do responsável: quantidade pela regra de meses de cobertura; OC regis
 - **Lista de OCs em aberto · Brandex** (Ordens de Compra e Análise de Brutos): um Excel com todos os itens pendentes das OCs abertas ou recebidas em parte — Data, OC, Código, Descrição e Quantidade pendente, em ordem de data — e o total.
 - Atenção: com o arredondamento em centenas, todo NR com média baixa recebe sugestão mínima de 100 peças.
 
+## Cobertura virtual e novas regras de sugestão (21/12/2026)
+
+- **Cobertura virtual** = (estoque + em fundição) ÷ média, para produção própria; (estoque + em pedido) ÷ média, para NR.
+- **Produzir** (coquilhas e INJETADA) = arredondar para cima em centenas(média × meses + Σ Colocar OP das hélices que usam o bruto − estoque − em fundição). O Colocar OP vem da Análise de Hélices (`suggested_op`); sem dados do Tiny, da coluna N da aba Cobertura.
+- **Comprar** (NR) só quando alguma hélice do bruto tem cobertura < 1 mês na Análise de Hélices (`coverage_months`; sem Tiny, coluna M da aba Cobertura). Quantidade = arredondar para cima, peça inteira(Σ média dessas hélices × meses − estoque − em pedido). Ex.: NR 44 (HR HM 013 com 5,1 meses) não sugere compra.
+- Célula vazia na aba Cobertura (média, cobertura, Colocar OP) é lida como sem valor, nunca zero.
+- Tabela da Análise de Brutos com cabeçalho congelado (rolagem própria).
+- Conferência PCP_18.12.26 (2 meses): produzir 2.800 (inclui Colocar OP das hélices); comprar NR 10 = 42, NR 45 = 36, NR 47 = 1.
+
 ## Limites e pendências
 
 - A OP de hélice só consome bruto se a BOM tiver o vínculo com o Hélice bruta (quantidade por peça). Sem vínculo, a abertura é bloqueada com aviso.

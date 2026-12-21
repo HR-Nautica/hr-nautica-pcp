@@ -246,7 +246,7 @@ function rankStage(cards) {
 }
 
 const pieceCount = order => order.status === 'completed' ? order.finished_quantity ?? 0 : order.remaining_quantity;
-const sumAverages = list => {
+export const sumAverages = list => {
   const known = list.filter(item => item?.monthly_average !== null && item?.monthly_average !== undefined);
   return known.length ? known.reduce((sum, item) => sum + Number(item.monthly_average), 0) : null;
 };

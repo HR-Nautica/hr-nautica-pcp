@@ -25,7 +25,8 @@ async function renderBrutoAnalysis() {
   const columns = [
     ['priority', 'Prio.', row => row.priority, true], ['sku', 'Bruto', row => row.sku, false], ['stock', 'Estoque', row => row.stock, true],
     ['in_progress', 'Em fundição / em pedido', row => row.supplier ? row.on_order : row.casting, true], ['monthly', 'Média mensal', row => row.monthly, true],
-    ['coverage', 'Cobertura (meses)', row => row.coverage, true], ['need', 'Produzir / comprar', row => row.need, true]
+    ['coverage', 'Cobertura (meses)', row => row.coverage, true], ['virtual', 'Cobertura virtual', row => row.virtual_coverage, true],
+    ['need', 'Produzir / comprar', row => row.need, true]
   ];
   let sort = { key: 'priority', desc: false };
   const sorted = rows => {
@@ -68,7 +69,7 @@ async function renderBrutoAnalysis() {
       <label class="check"><input type="checkbox" id="ba-need"> Somente com OP a gerar</label>
       <span id="ba-count" role="status" aria-live="polite"></span>
     </div>
-    <p class="pb-origin">Estoque = saldo físico + OPs de bruto do Polimento em diante (já fundido; aba BRUTO, coluna D). Em fundição = OPs de bruto em Produzindo fundido. Cobertura = estoque ÷ média mensal das hélices que usam o bruto (meta: meses desejados). Produzir = média × meses − estoque − em fundição, arredondado para cima em centenas (coluna F); só para produção própria. ${sources}</p>
+    <p class="pb-origin">Estoque = saldo físico + OPs de bruto do Polimento em diante (já fundido; aba BRUTO, coluna D). Em fundição = OPs de bruto em Produzindo fundido. Cobertura = estoque ÷ média mensal das hélices que usam o bruto (meta: meses desejados). Cobertura virtual = (estoque + em fundição ou em pedido) ÷ média. Produzir = média × meses + Colocar OP das hélices − estoque − em fundição, arredondado para cima em centenas. Comprar (NR) só quando alguma hélice do bruto está abaixo de 1 mês de cobertura: média dessas hélices × meses − estoque − em pedido. ${sources}</p>
     </section>
     <div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">
       <table class="ba-table"><thead id="ba-head"></thead>
@@ -103,9 +104,10 @@ async function renderBrutoAnalysis() {
         <td class="stock-number">${row.supplier ? `${brutoPieces(row.on_order)}<small>em pedido (OC)</small>` : brutoPieces(row.casting)}</td>
         <td class="stock-number">${brutoPieces(row.monthly)}${average}</td>
         <td class="stock-number"><strong>${brutoMonths(row.coverage)}</strong></td>
-        <td class="stock-number"><strong>${row.need === null ? '—' : brutoPieces(row.need)}</strong></td>
+        <td class="stock-number">${brutoMonths(row.virtual_coverage)}</td>
+        <td class="stock-number"><strong>${row.need === null ? '—' : brutoPieces(row.need)}</strong>${row.own_production ? (row.helice_op ? `<small>inclui ${brutoPieces(row.helice_op)} de OP das hélices</small>` : '') : (row.purchase_triggers?.length ? `<small>hélices abaixo de 1 mês: ${escapeHtml(row.purchase_triggers.map(item => `${item.sku} (${brutoMonths(item.coverage)})`).join(', '))}</small>` : '<small>hélices com 1 mês ou mais</small>')}</td>
         <td class="row-actions">${action}</td></tr>`;
-    }).join('') || '<tr><td colspan="8"><div class="compact-empty"><strong>Nenhum bruto para os filtros escolhidos.</strong></div></td></tr>';
+    }).join('') || '<tr><td colspan="9"><div class="compact-empty"><strong>Nenhum bruto para os filtros escolhidos.</strong></div></td></tr>';
     host.querySelectorAll('[data-bruto-po]').forEach(button => {
       button.onclick = () => openPurchaseOrderModal(data.rows.find(row => row.key === button.dataset.brutoPo), months);
     });
