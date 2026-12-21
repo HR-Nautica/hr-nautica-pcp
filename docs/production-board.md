@@ -42,12 +42,12 @@ Decisão do responsável: criar OP para os lotes de bruto; toda OP de hélice us
 
 Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BRUTO com os dados do ERP.
 
-- **Estoque**: saldo físico do Hélice bruta (controle ERP). **Produzindo**: peças em OP de bruto ou lote de bruto, separadas em fundição (etapa 1) e polimento (etapa 2). Na planilha, "Estoque Bruto Físico (prod-comp)" corresponde ao polimento e "OP" às OPs de fundição abertas.
-- **Média mensal**: soma da média (Tiny) das hélices que usam o bruto — vínculo da BOM ou coluna Código Bruto da aba Cobertura (= coluna E da aba BRUTO).
+- **Estoque** = saldo físico do Hélice bruta + coquilhas em polimento (= coluna D "Estoque Bruto Físico (prod-comp)"; 4.904 na PCP_18.12.26). **Em fundição (OP)** = OPs/lotes de bruto na etapa 1 (= coluna G; 2.528).
+- **Média mensal**: soma das médias das hélices usinadas que usam o bruto (vínculo da BOM ou coluna Código Bruto da aba Cobertura). Média da hélice: a do Tiny; sem ela, a da aba Cobertura carregada em **Atualizar médias pela planilha** (`hrn_bruto_planilha_v1`, atualizável, auditoria `BRUTO_PLANILHA`). Soma total na PCP_18.12.26: 3.385,3 (= B1 da Cobertura).
 - **Cobertura** = (estoque + produzindo) ÷ média, truncada em uma casa.
 - **Produzir** = arredondar para cima em centenas(média × meses − estoque − produzindo) — coluna F (`CEILING(...;100)`).
 - **Meses de cobertura desejados**: campo salvo com versão e auditoria (`hrn_bruto_coverage_v1`), padrão 2 (a planilha usa 1,2 em C1). O quadro usa o mesmo valor como meta.
-- **Linhas**: somente os 23 modelos de bruto de produção própria — COQUILHA 02 a COQUILHA 23 e INJETADA (`BRUTO_MODEL_CODES`, lista confirmada pelo responsável). Códigos `nr` (fornecedor) não entram.
+- **Linhas**: todos os códigos de bruto da aba Cobertura (40 na PCP_18.12.26) mais os 23 modelos de produção própria — COQUILHA 02 a 23 e INJETADA (`BRUTO_MODEL_CODES`). Demais códigos (`nr`, fornecedor) mostram estoque, média e cobertura, sem Produzir nem OP.
 - **Cadastrar brutos faltantes**: cria numa transação os modelos sem cadastro como Hélice bruta (família brutos, UN, estoque 0 controlado pelo ERP; auditoria `REGISTER_BRUTOS`). SKU já usado por outro tipo ou inativo é listado e não é alterado.
 - Ordem: brutos com OP a gerar primeiro, depois menor cobertura e maior média (como o Score da tabela Controle de OPs).
 - **Abrir OP** usa a sugestão; só para bruto cadastrado com estoque controlado pelo ERP.

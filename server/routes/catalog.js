@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { executeHeliceOrder } from '../helice-order-execution.js';
 import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder } from '../production-board.js';
-import { getBrutoAnalysis, importBrutoOps, registerBrutoModels } from '../bruto-analysis.js';
+import { getBrutoAnalysis, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
@@ -28,6 +28,17 @@ for (const preview of [true, false]) {
 router.put('/analysis/brutos/parameters', async (req, res, next) => {
   try { res.json({ ok: true, ...await saveBrutoSettings(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
 });
+for (const preview of [true, false]) {
+  router.post(preview ? '/analysis/brutos/planilha/preview' : '/analysis/brutos/planilha', async (req, res, next) => {
+    try {
+      const { fileBase64, fileName } = req.body ?? {};
+      if (typeof fileBase64 !== 'string' || !fileBase64 || fileBase64.length > 20000000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(fileBase64)) {
+        throw new CatalogError('Arquivo inválido ou maior que 15 MB.');
+      }
+      res.json({ ok: true, ...await loadBrutoPlanilha(Buffer.from(fileBase64, 'base64'), { actor: actor(req), fileName, preview }) });
+    } catch (error) { reply(error, res, next); }
+  });
+}
 for (const preview of [true, false]) {
   router.post(preview ? '/analysis/brutos/import-ops/preview' : '/analysis/brutos/import-ops', async (req, res, next) => {
     try {

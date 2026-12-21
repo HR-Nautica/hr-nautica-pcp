@@ -15,7 +15,6 @@ import {
 // com os dados do ERP. A necessidade não cria OP sozinha: o usuário abre a OP de bruto a partir da sugestão.
 export const BRUTO_OPS_IMPORT_KEY = 'hrn_bruto_ops_import_v1';
 const plain = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-const isSupplierCode = code => /^NR\b/i.test(String(code ?? '').trim());
 
 function headerAt(rows, labels, from = 0) {
   for (let index = from; index < rows.length; index++) {
@@ -131,17 +130,90 @@ export function rankBrutoRows(rows) {
   }).map((row, index) => ({ ...row, priority: index + 1 }));
 }
 
-// Linhas = os 23 modelos de bruto (BRUTO_MODEL_CODES), com ou sem cadastro.
+// Linhas = todos os códigos de bruto da planilha (aba Cobertura, coluna Código Bruto: 40 na PCP_18.12.26)
+// mais os 23 modelos de produção própria. Colunas como a aba BRUTO:
+// Estoque = saldo físico + coquilhas em polimento (coluna D); Em fundição = OPs de bruto/lotes na etapa 1 (coluna G).
 export function buildBrutoRows(context) {
   const models = new Set(BRUTO_MODEL_CODES);
-  const { groups } = groupBrutos({ ...context, codes: [...BRUTO_MODEL_CODES, ...(context.codes ?? [])] });
-  return rankBrutoRows([...groups.values()].filter(group => models.has(normalizeIdentifier(group.code))).map(group => ({
-    key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
-    registered: Boolean(group.product), issue: group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
-    supplier: isSupplierCode(group.code), physical: group.physical, casting: group.casting, polishing: group.polishing,
-    in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, need: group.need,
-    used_by: group.users.map(item => item.primary_sku)
-  })));
+  const listed = new Set([...BRUTO_MODEL_CODES, ...(context.codes ?? []).map(normalizeIdentifier)]);
+  const { groups } = groupBrutos({ ...context, codes: [...listed] });
+  return rankBrutoRows([...groups.values()].filter(group => listed.has(normalizeIdentifier(group.code))).map(group => {
+    const own = models.has(normalizeIdentifier(group.code));
+    const sources = new Set(group.users.filter(item => item.monthly_average !== null && item.monthly_average !== undefined).map(item => item.average_source ?? 'tiny'));
+    return {
+      key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
+      registered: Boolean(group.product), own_production: own, supplier: !own,
+      issue: !own ? 'Bruto de fornecedor: sem OP de fundição.' : group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
+      physical: group.physical, polishing: group.polishing, stock: group.physical + group.polishing, casting: group.casting,
+      in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, need: own ? group.need : null,
+      average_source: sources.size > 1 ? 'misto' : [...sources][0] ?? null,
+      used_by: group.users.map(item => item.primary_sku)
+    };
+  }));
+}
+
+// Aba Cobertura da planilha PCP: hélice → código bruto e média mensal. Dado de referência, atualizável a qualquer momento.
+export const BRUTO_PLANILHA_KEY = 'hrn_bruto_planilha_v1';
+export function parseCoverageSheet(buffer) {
+  let workbook;
+  try { workbook = XLSX.read(buffer, { type: 'buffer', cellFormula: false, cellHTML: false, bookVBA: false }); }
+  catch { throw new CatalogError('Não foi possível ler a planilha. Envie o arquivo .xlsx ou .xlsm original.'); }
+  const sheetName = workbook.SheetNames.find(name => plain(name) === 'cobertura');
+  if (!sheetName) throw new CatalogError('A planilha precisa da aba "Cobertura".');
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null, raw: true });
+  const head = headerAt(rows, ['codigo (sku)', 'codigo bruto', 'media mensal']);
+  if (!head) throw new CatalogError('Cabeçalho da aba Cobertura não encontrado (Código (SKU), Código Bruto, Média mensal).');
+  const col = label => head.cells.indexOf(label);
+  const helices = [], seen = new Set();
+  for (const row of rows.slice(head.index + 1)) {
+    const sku = String(row?.[col('codigo (sku)')] ?? '').trim(), code = normalizeIdentifier(row?.[col('codigo bruto')]);
+    if (!sku || !code || code.startsWith('#') || seen.has(normalizeIdentifier(sku))) continue;
+    seen.add(normalizeIdentifier(sku));
+    const monthly = Number(row[col('media mensal')]);
+    helices.push({ sku, description: String(row[col('produto')] ?? '').trim() || null, bruto_code: code, monthly: Number.isFinite(monthly) ? Math.round(monthly * 1000) / 1000 : null });
+  }
+  if (!helices.length) throw new CatalogError('Nenhuma hélice com Código Bruto encontrada na aba Cobertura.');
+  return { sheetName, helices, codes: [...new Set(helices.map(item => item.bruto_code))] };
+}
+
+// Média por hélice: a do Tiny no ERP; sem ela, a da planilha. Hélice da planilha ainda sem cadastro entra só pela planilha.
+export function mergePlanilhaAverages(items, planilha) {
+  if (!planilha) return { items: items.map(item => ({ ...item, average_source: 'tiny' })), links: {} };
+  const bySku = new Map(planilha.helices.map(entry => [normalizeIdentifier(entry.sku), entry]));
+  const merged = items.map(item => {
+    const entry = bySku.get(normalizeIdentifier(item.primary_sku));
+    const known = item.monthly_average !== null && item.monthly_average !== undefined;
+    return known || !entry || entry.monthly === null ? { ...item, average_source: 'tiny' } : { ...item, monthly_average: entry.monthly, average_source: 'planilha' };
+  });
+  const present = new Set(items.map(item => normalizeIdentifier(item.primary_sku)));
+  for (const entry of planilha.helices) {
+    if (present.has(normalizeIdentifier(entry.sku))) continue;
+    merged.push({ id: 'planilha:' + normalizeIdentifier(entry.sku), primary_sku: entry.sku, description: entry.description, monthly_average: entry.monthly, raw_products: [], average_source: 'planilha' });
+  }
+  const links = {};
+  for (const entry of planilha.helices) (links[entry.bruto_code] ??= []).push(entry.sku);
+  return { items: merged, links };
+}
+
+async function readPlanilha(client) {
+  const row = (await client.query('SELECT value,version FROM public.app_state WHERE key=$1', [BRUTO_PLANILHA_KEY])).rows[0];
+  return row ? { ...JSON.parse(row.value), version: Number(row.version) } : null;
+}
+export async function loadBrutoPlanilha(buffer, { actor, fileName, preview = true } = {}) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new CatalogError('Arquivo vazio.');
+  if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.');
+  const parsed = parseCoverageSheet(buffer);
+  const summary = { fileName: String(fileName || 'planilha').slice(0, 200), sheetName: parsed.sheetName, helices: parsed.helices.length,
+    codes: parsed.codes.length, monthlyTotal: Math.round(parsed.helices.reduce((sum, item) => sum + (item.monthly ?? 0), 0) * 10) / 10 };
+  if (preview) return summary;
+  return transaction(async client => {
+    const value = JSON.stringify({ file_name: summary.fileName, file_hash: createHash('sha256').update(buffer).digest('hex'), sheet: parsed.sheetName,
+      imported_by: actor, imported_at: new Date().toISOString(), helices: parsed.helices, codes: parsed.codes });
+    const saved = await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [BRUTO_PLANILHA_KEY, value]);
+    await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
+      [BRUTO_PLANILHA_KEY, 'BRUTO_PLANILHA', saved.rows[0].version, value, actor]);
+    return { ...summary, version: saved.rows[0].version };
+  });
 }
 
 export async function getBrutoAnalysis() {
@@ -152,11 +224,16 @@ export async function getBrutoAnalysis() {
       .map(order => ({ order, stage: boardStageOf(order), pieces: order.remaining_quantity })).filter(entry => entry.stage !== null);
     const brutoLots = await readOpenBrutoLots(client);
     const brutoProducts = await readBrutoProducts(client);
-    const initial = await readImport(client), opsImport = await readOpsImport(client);
-    const rows = buildBrutoRows({ items: analysis.items, orders, brutoLots, brutoProducts, bruteLinks: initial?.brute_links ?? {},
-      codes: opsImport?.codes ?? [], targetMonths: settings.parameters.targetMonths });
+    const initial = await readImport(client), opsImport = await readOpsImport(client), planilha = await readPlanilha(client);
+    const { items, links } = mergePlanilhaAverages(analysis.items, planilha);
+    const bruteLinks = { ...(initial?.brute_links ?? {}) };
+    for (const [code, skus] of Object.entries(links)) bruteLinks[code] = [...new Set([...(bruteLinks[code] ?? []), ...skus])];
+    const codes = [...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {}), ...(opsImport?.codes ?? [])];
+    const rows = buildBrutoRows({ items, orders, brutoLots, brutoProducts, bruteLinks, codes, targetMonths: settings.parameters.targetMonths });
     return {
-      ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
+      ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => row.own_production && !row.registered).length,
+      initialImport: Boolean(initial),
+      planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, helices: planilha.helices.length, codes: planilha.codes.length } : null,
       opsImport: opsImport ? { fileName: opsImport.file_name, importedAt: opsImport.imported_at, importedBy: opsImport.imported_by, totals: opsImport.totals } : null
     };
   });
