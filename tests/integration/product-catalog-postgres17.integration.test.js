@@ -468,7 +468,7 @@ test('médias da planilha completam a análise de brutos sem sobrepor o Tiny e p
   let analysis=await getBrutoAnalysis();
   const by=sku=>analysis.rows.find(row=>row.sku===sku);
   assert.equal(analysis.rows.length,24);
-  assert.deepEqual([by('COQUILHA 02').monthly,by('COQUILHA 02').average_source,by('COQUILHA 02').stock],[5,'tiny',10]);
+  assert.deepEqual([by('COQUILHA 02').monthly,by('COQUILHA 02').average_source,by('COQUILHA 02').stock],[99,'planilha',10]);
   assert.deepEqual([by('COQUILHA 03').monthly,by('COQUILHA 03').average_source,by('COQUILHA 03').need],[40,'planilha',100]);
   assert.deepEqual([by('NR 10').supplier,by('NR 10').need,by('NR 10').monthly],[true,0,20.8]);
   const update=coverageWorkbook([[1,'Hélice sem cadastro',1,'HR X','COQUILHA 03',300]]);
@@ -654,4 +654,26 @@ test('buchas: cadastro, carga inicial, análise como a planilha, OP com crédito
   assert.ok(!board.stages.flatMap(stage=>stage.cards).some(card=>card.sku==='HR BH 001'));
   const other=buchaSheet();
   assert.equal((await importBuchaStart(other,{actor:'pcp',fileName:'Outra.xlsm',preview:false,expectedPlan:preview.planToken})).idempotent,true);
+});
+
+import { saveAverageSource } from '../../server/helice-analysis.js';
+test('média de venda pela planilha substitui a do Tiny em todas as análises e volta ao Tiny',async()=>{
+  await orderFixture('COQUILHA 02');
+  let analysis=await getHeliceAnalysis();
+  assert.deepEqual([analysis.averageSource.source,analysis.items[0].monthly_average,analysis.items[0].average_source],['tiny',5,'tiny']);
+  await assert.rejects(saveAverageSource({source:'planilha',version:0},'pcp'),{code:'AVERAGE_PLANILHA_MISSING'});
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice teste',1,'HE','COQUILHA 02',99]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  const defaulted=await getHeliceAnalysis();
+  assert.deepEqual([defaulted.averageSource.source,defaulted.averageSource.version,defaulted.items[0].monthly_average],['planilha',0,99]);
+  const saved=await saveAverageSource({source:'planilha',version:0},'pcp');
+  assert.deepEqual([saved.source,saved.version,typeof saved.reviewAt],['planilha',1,'string']);
+  await assert.rejects(saveAverageSource({source:'tiny',version:0},'outro'),{code:'AVERAGE_SOURCE_CONFLICT'});
+  analysis=await getHeliceAnalysis();
+  const item=analysis.items[0];
+  assert.deepEqual([item.monthly_average,item.tiny_monthly_average,item.average_source,item.suggested_op],[99,5,'planilha',310]);
+  assert.equal((await getBrutoAnalysis()).rows.find(row=>row.sku==='COQUILHA 02').monthly,99);
+  assert.equal((await previewHeliceOrder(item.id,1)).suggestedQuantity,310);
+  await saveAverageSource({source:'tiny',version:1},'pcp');
+  assert.equal((await getHeliceAnalysis()).items[0].monthly_average,5);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='AVERAGE_SOURCE'")).rows[0].total,2);
 });
