@@ -51,7 +51,7 @@ test('necessidade reproduz a coluna Produzir: média × meses − estoque − pr
   const coquilha = target['COQUILHA 06'];
   assert.deepEqual([coquilha.casting, coquilha.polishing, coquilha.stock, coquilha.in_production, coquilha.coverage, coquilha.issue], [200, 311, 311, 511, 0.7, null]);
   assert.equal(target.INJETADA.registered, false);
-  assert.deepEqual([target['NR 10'].supplier, target['NR 10'].need, target['NR 10'].monthly, target['NR 10'].coverage], [true, 100, 50, 0]);
+  assert.deepEqual([target['NR 10'].supplier, target['NR 10'].need, target['NR 10'].monthly, target['NR 10'].coverage], [true, 0, 50, 0]);
   assert.equal(Object.keys(target).length, 24);
   assert.equal(target['COQUILHA 23'].registered, false);
   assert.deepEqual(buildBrutoRows({ ...context, targetMonths: 2 }).map(row => row.sku).slice(0, 2), ['INJETADA', 'COQUILHA 06']);
@@ -79,12 +79,35 @@ test('aba Cobertura: hélice, código bruto e média; sistema sem média usa a d
   assert.equal(rows.length, 24);
 });
 
-test('bruto de fornecedor: Comprar = média × meses − estoque − em pedido, em centenas', () => {
-  const items = [{ id: 'H', primary_sku: 'HR H', monthly_average: 120, raw_products: [] }];
-  const base = { items, bruteLinks: { 'NR 10': ['HR H'] }, codes: ['NR 10'], targetMonths: 2,
+test('NR: compra só para hélices abaixo de 1 mês; quantidade = média delas × meses − estoque − em pedido', () => {
+  const items = [
+    { id: 'H', primary_sku: 'HR H', monthly_average: 120, coverage_months: 0.5, raw_products: [] },
+    { id: 'K', primary_sku: 'HR K', monthly_average: 80, coverage_months: 2.4, raw_products: [] }
+  ];
+  const base = { items, bruteLinks: { 'NR 10': ['HR H', 'HR K'], 'NR 44': ['HR K'] }, codes: ['NR 10', 'NR 44'], targetMonths: 2,
     brutoProducts: [{ id: 'N', primary_sku: 'NR 10', description: 'NR 10', physical_quantity: '30', status: 'active', item_type: 'Hélice bruta', stock_authority: 'erp' }] };
-  const row = context => buildBrutoRows(context).find(item => item.sku === 'NR 10');
-  assert.deepEqual([row(base).need, row(base).on_order, row(base).coverage, row(base).issue], [300, 0, 0.2, null]);
-  assert.deepEqual([row({ ...base, onOrder: new Map([['p:N', 200]]) }).need, row({ ...base, onOrder: new Map([['p:N', 200]]) }).on_order], [100, 200]);
+  const row = (context, sku = 'NR 10') => buildBrutoRows(context).find(item => item.sku === sku);
+  assert.deepEqual([row(base).need, row(base).on_order, row(base).coverage, row(base).virtual_coverage, row(base).purchase_triggers.map(item => item.sku)], [210, 0, 0.1, 0.1, ['HR H']]);
+  const ordered = { ...base, onOrder: new Map([['p:N', 200]]) };
+  assert.deepEqual([row(ordered).need, row(ordered).on_order, row(ordered).virtual_coverage], [10, 200, 1.1]);
   assert.equal(row({ ...base, onOrder: new Map([['p:N', 500]]) }).need, 0);
+  assert.deepEqual([row(base, 'NR 44').need, row(base, 'NR 44').purchase_triggers.length], [0, 0]);
+});
+
+test('produção própria: Produzir = média × meses + Colocar OP das hélices − estoque − em fundição; cobertura virtual', () => {
+  const items = [{ id: 'A', primary_sku: 'HR A', monthly_average: 100, suggested_op: 90, raw_products: [{ id: 'C' }] }, { id: 'B', primary_sku: 'HR B', monthly_average: 50, suggested_op: null, raw_products: [{ id: 'C' }] }];
+  const rows = buildBrutoRows({ items, targetMonths: 2,
+    brutoProducts: [{ id: 'C', primary_sku: 'COQUILHA 02', description: 'C2', physical_quantity: '40', status: 'active', item_type: 'Hélice bruta', stock_authority: 'erp' }],
+    orders: [{ order: { id: 'o', kind: 'bruto', number: 'OPB-1', product_id: 'C', sku: 'COQUILHA 02', status: 'open', remaining_quantity: 60 }, stage: 1, pieces: 60 }] });
+  const row = rows.find(item => item.sku === 'COQUILHA 02');
+  assert.deepEqual([row.helice_op, row.stock, row.casting, row.coverage, row.virtual_coverage, row.need], [90, 40, 60, 0.2, 0.6, 300]);
+});
+
+test('aba Cobertura: célula vazia de cobertura ou Colocar OP fica sem valor, não zero', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[], [], [], [], [],
+    ['Prioridade GERAL', 'Produto', 'prio', 'Código (SKU)', 'Código Bruto', 'Média mensal', 'Cobertura Est. Virtual', 'Colocar OP'],
+    [1, 'A', 1, 'HR A', 'nr 10', 20.8], [2, 'B', 2, 'HR B', 'nr 10', 5, 0, 30]]), 'Cobertura');
+  const { helices } = parseCoverageSheet(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+  assert.deepEqual(helices.map(item => [item.sku, item.monthly, item.coverage, item.colocar_op]), [['HR A', 20.8, null, null], ['HR B', 5, 0, 30]]);
 });

@@ -151,7 +151,7 @@ function openPurchaseOrderModal(row, targetMonths) {
   const requestId = poRequestId();
   const monthly = row.monthly, base = (row.physical ?? 0) + (row.on_order ?? 0);
   openModal(`Gerar ordem de compra · ${row.sku}`, 'COMPRAS · BRANDEX', `<p><strong>${escapeHtml(row.sku)}</strong><br><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : ''}</small></p>
-    <p class="order-suggestion">Estoque ${poPieces(row.physical)} · em pedido ${poPieces(row.on_order)} · média ${poPieces(monthly)} pç/mês · cobertura atual ${poMonths(row.coverage)} meses · sugestão para ${poMonths(targetMonths)} meses: <strong>${poPieces(row.need)} pç</strong></p>
+    <p class="order-suggestion">Estoque ${poPieces(row.physical)} · em pedido ${poPieces(row.on_order)} · média ${poPieces(monthly)} pç/mês · cobertura atual ${poMonths(row.coverage)} meses · sugestão para ${poMonths(targetMonths)} meses das hélices abaixo de 1 mês${row.purchase_triggers?.length ? ' (' + escapeHtml(row.purchase_triggers.map(item => item.sku).join(', ')) + ')' : ''}: <strong>${poPieces(row.need)} pç</strong></p>
     <div class="po-qty-line"><label>Quantidade a comprar<input name="quantity" type="number" min="1" max="1000000000" step="1" required value="${row.need > 0 ? row.need : ''}"></label>
       <p class="po-months" id="po-months" role="status" aria-live="polite"></p></div>
     <label>Observação para o fornecedor (opcional)<input name="notes" maxlength="500"></label>

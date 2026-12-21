@@ -8,7 +8,7 @@ import { readBrutoSettings } from './bruto-settings.js';
 import { BRUTO_MODEL_CODES } from './production-stages.js';
 import {
   BRUTO_LOT_PREFIX, boardStageOf, brutoStockIssue, groupBrutos, normalizeIdentifier,
-  readBrutoProducts, readImport, readOpenBrutoLots
+  readBrutoProducts, readImport, readOpenBrutoLots, sumAverages
 } from './production-board.js';
 
 // Análise de Produção → Brutos: reproduz a tabela da aba BRUTO (estoque, produzindo, média, cobertura, produzir)
@@ -139,18 +139,29 @@ export function buildBrutoRows(context) {
   const { groups } = groupBrutos({ ...context, codes: [...listed] });
   return rankBrutoRows([...groups.values()].filter(group => listed.has(normalizeIdentifier(group.code))).map(group => {
     const own = models.has(normalizeIdentifier(group.code));
-    // Bruto de fornecedor (NR): Comprar = média × meses − estoque − em pedido (OC aberta), em centenas
-    // (regra de meses de cobertura escolhida pelo responsável em 21/12/2026).
+    const months = context.targetMonths ?? 2;
+    // Regras do responsável (21/12/2026):
+    // - Próprio: Produzir = média × meses + Colocar OP das hélices que usam o bruto − estoque − em fundição, em centenas.
+    // - NR: comprar só para hélices com cobertura < 1 mês na Análise de Hélices; quantidade = média dessas hélices × meses
+    //   − estoque − em pedido, arredondada para a peça inteira.
     const onOrder = own ? 0 : Number(context.onOrder?.get(group.key) ?? 0);
-    const purchase = own || group.monthly === null ? null
-      : Math.ceil(Math.max(0, group.monthly * (context.targetMonths ?? 2) - group.physical - onOrder) / 100) * 100;
+    const heliceOp = group.users.reduce((sum, item) => sum + Math.max(0, Number(item.suggested_op ?? 0) || 0), 0);
+    const triggers = own ? [] : group.users.filter(item => item.coverage_months !== null && item.coverage_months !== undefined && Number(item.coverage_months) < 1);
+    const triggerAverage = sumAverages(triggers);
+    const produce = !own || group.monthly === null ? null
+      : Math.ceil(Math.max(0, group.monthly * months + heliceOp - group.stock) / 100) * 100;
+    const purchase = own ? null : !triggers.length ? 0
+      : Math.ceil(Math.max(0, (triggerAverage ?? 0) * months - group.physical - onOrder));
+    const virtualBase = own ? group.stock : group.physical + onOrder;
+    const virtualCoverage = group.monthly ? Math.trunc(virtualBase / group.monthly * 10) / 10 : null;
     const sources = new Set(group.users.filter(item => item.monthly_average !== null && item.monthly_average !== undefined).map(item => item.average_source ?? 'tiny'));
     return {
       key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
       registered: Boolean(group.product), own_production: own, supplier: !own,
       issue: group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
       physical: group.physical, polishing: group.polishing, stock: group.physical + group.polishing, casting: group.casting,
-      in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, need: own ? group.need : purchase, on_order: onOrder,
+      in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, virtual_coverage: virtualCoverage, need: own ? produce : purchase, on_order: onOrder, helice_op: own ? heliceOp : null,
+      purchase_triggers: triggers.map(item => ({ sku: item.primary_sku, coverage: Math.round(Number(item.coverage_months) * 10) / 10, monthly: item.monthly_average })),
       average_source: sources.size > 1 ? 'misto' : [...sources][0] ?? null,
       used_by: group.users.map(item => item.primary_sku)
     };
@@ -174,8 +185,10 @@ export function parseCoverageSheet(buffer) {
     const sku = String(row?.[col('codigo (sku)')] ?? '').trim(), code = normalizeIdentifier(row?.[col('codigo bruto')]);
     if (!sku || !code || code.startsWith('#') || seen.has(normalizeIdentifier(sku))) continue;
     seen.add(normalizeIdentifier(sku));
-    const monthly = Number(row[col('media mensal')]);
-    helices.push({ sku, description: String(row[col('produto')] ?? '').trim() || null, bruto_code: code, monthly: Number.isFinite(monthly) ? Math.round(monthly * 1000) / 1000 : null });
+    // Célula vazia é "sem valor", nunca zero (cobertura vazia não pode disparar compra).
+    const number = label => { const at = col(label); const raw = at < 0 ? null : row[at]; if (raw === null || raw === undefined || String(raw).trim() === '') return null; const value = Number(raw); return Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null; };
+    helices.push({ sku, description: String(row[col('produto')] ?? '').trim() || null, bruto_code: code, monthly: number('media mensal'),
+      coverage: number('cobertura est. virtual'), colocar_op: number('colocar op') });
   }
   if (!helices.length) throw new CatalogError('Nenhuma hélice com Código Bruto encontrada na aba Cobertura.');
   return { sheetName, helices, codes: [...new Set(helices.map(item => item.bruto_code))] };
@@ -188,12 +201,15 @@ export function mergePlanilhaAverages(items, planilha) {
   const merged = items.map(item => {
     const entry = bySku.get(normalizeIdentifier(item.primary_sku));
     const known = item.monthly_average !== null && item.monthly_average !== undefined;
-    return known || !entry || entry.monthly === null ? { ...item, average_source: 'tiny' } : { ...item, monthly_average: entry.monthly, average_source: 'planilha' };
+    // Sem média do Tiny, a hélice usa média, cobertura virtual e Colocar OP da aba Cobertura.
+    return known || !entry || entry.monthly === null ? { ...item, average_source: 'tiny' }
+      : { ...item, monthly_average: entry.monthly, coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null, average_source: 'planilha' };
   });
   const present = new Set(items.map(item => normalizeIdentifier(item.primary_sku)));
   for (const entry of planilha.helices) {
     if (present.has(normalizeIdentifier(entry.sku))) continue;
-    merged.push({ id: 'planilha:' + normalizeIdentifier(entry.sku), primary_sku: entry.sku, description: entry.description, monthly_average: entry.monthly, raw_products: [], average_source: 'planilha' });
+    merged.push({ id: 'planilha:' + normalizeIdentifier(entry.sku), primary_sku: entry.sku, description: entry.description, monthly_average: entry.monthly,
+      coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null, raw_products: [], average_source: 'planilha' });
   }
   const links = {};
   for (const entry of planilha.helices) (links[entry.bruto_code] ??= []).push(entry.sku);
