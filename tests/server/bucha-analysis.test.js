@@ -69,3 +69,9 @@ test('roteiro e parâmetros da bucha', () => {
   assert.throws(() => validateBuchaSettings({ targetMonths: 2, latao: { '3/4"': -1 } }));
   assert.deepEqual(validateBuchaSettings({ targetMonths: 2, latao: { '3/4"': 12.5, '7/8"': null } }).latao, { '3/4"': 12.5 });
 });
+
+test('bucha sem hélice vinculada: consumo 0 e sugestão 0, como a planilha', () => {
+  const { rows } = buildBuchaRows({ buchas: [{ code: 'HR BH 015', description: 'B15' }], products: [], orders: [], items: [], links: [], pieces: [], latao: [],
+    settings: { targetMonths: 2, barMeters: 3, allowanceMm: 4, latao: {} } });
+  assert.deepEqual([rows[0].consumption, rows[0].need, rows[0].coverage], [0, 0, null]);
+});
