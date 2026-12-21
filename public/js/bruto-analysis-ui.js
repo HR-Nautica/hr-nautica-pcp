@@ -5,13 +5,56 @@ const brutoPieces = value => value === null || value === undefined ? '—' : Num
 const brutoMonths = value => value === null || value === undefined ? 'sem média' :
   Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
+// Ícone de informação: o texto aparece ao passar o mouse ou focar (teclado), num balão fixo que não é cortado pela tabela.
+const infoIcon = (text, label = 'Mais informações', tone = '') => text ? '<span class="ba-info' + (tone ? ' ba-info--' + tone : '') + '" tabindex="0" role="img" aria-label="' + escapeHtml(label + ': ' + text) + '" data-tip="' + escapeHtml(text) + '"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v3.8M8 4.9v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>' : '';
+function installInfoTips() {
+  if (window.baTipsInstalled) return;
+  window.baTipsInstalled = true;
+  const tip = document.createElement('div');
+  tip.className = 'ba-tip';
+  tip.setAttribute('role', 'tooltip');
+  tip.hidden = true;
+  document.body.appendChild(tip);
+  const show = target => {
+    tip.textContent = target.dataset.tip;
+    tip.hidden = false;
+    const box = target.getBoundingClientRect(), width = Math.min(320, window.innerWidth - 24);
+    tip.style.maxWidth = width + 'px';
+    const left = Math.min(Math.max(12, box.left + box.width / 2 - tip.offsetWidth / 2), window.innerWidth - tip.offsetWidth - 12);
+    const below = box.bottom + 8 + tip.offsetHeight < window.innerHeight;
+    tip.style.left = left + 'px';
+    tip.style.top = (below ? box.bottom + 8 : box.top - tip.offsetHeight - 8) + 'px';
+  };
+  const hide = () => { tip.hidden = true; };
+  document.addEventListener('mouseover', event => { const target = event.target.closest?.('[data-tip]'); if (target) show(target); });
+  document.addEventListener('mouseout', event => { if (event.target.closest?.('[data-tip]')) hide(); });
+  document.addEventListener('focusin', event => { const target = event.target.closest?.('[data-tip]'); if (target) show(target); else hide(); });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('scroll', hide, true);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });
+}
+
 async function renderBrutoAnalysis() {
   const data = await request('/api/catalog/analysis/brutos');
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-brutos') return;
+  installInfoTips();
   const host = $('content');
   const months = data.parameters.targetMonths;
   const toBuy = data.rows.filter(row => row.supplier && row.need > 0);
-  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="bruto-open-po">Lista de OCs em aberto · Brandex</button><button class="secondary" id="bruto-reset">Cancelar OPs do sistema</button><button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  // Visíveis só as ações que pedem atenção; as demais ficam em "Mais ações".
+  const more = [
+    ['bruto-planilha', 'Atualizar médias pela planilha'],
+    ...(data.opsImport ? [] : [['bruto-import-ops', 'Importar OPs de fundição']]),
+    ['bruto-open-po', 'Lista de OCs em aberto · Brandex'],
+    ['analysis-sync', 'Sincronizar Tiny'],
+    ['bruto-reset', 'Cancelar OPs do sistema']
+  ];
+  $('page-actions').innerHTML = (data.missingModels ? '<button id="bruto-register">Cadastrar brutos faltantes (' + data.missingModels + ')</button>' : '')
+    + (data.pendingBrutoLots ? '<button class="secondary" id="bruto-convert">Gerar OPs dos lotes (' + data.pendingBrutoLots + ')</button>' : '')
+    + '<details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
+    + more.map(([id, label]) => '<button type="button" role="menuitem" id="' + id + '"' + (id === 'bruto-reset' ? ' class="danger-text"' : '') + '>' + label + '</button>').join('') + '</div></details>';
+  const menu = $('page-actions').querySelector('.ba-menu');
+  menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
   $('bruto-reset').onclick = () => renderProductionReset();
   $('bruto-open-po').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify('Lista de OCs em aberto baixada.')).catch(error => notify(error.message, true));
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
@@ -21,11 +64,19 @@ async function renderBrutoAnalysis() {
   if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
 
   let term = '', onlyNeed = false, origin = '';
+  const tips = {
+    stock: 'Saldo físico do bruto + OPs de bruto do Polimento em diante (já fundido).',
+    in_progress: 'Coquilhas: OPs de bruto em Produzindo fundido. NR: peças pedidas em OC ainda não recebidas.',
+    monthly: 'Soma da média mensal das hélices usinadas que usam o bruto (Tiny; sem Tiny, aba Cobertura da planilha).',
+    coverage: 'Estoque ÷ média mensal. A meta é a cobertura desejada.',
+    virtual: '(Estoque + em fundição ou em pedido) ÷ média mensal.',
+    need: 'Produzir (coquilhas e injetada) = média × meses + Colocar OP das hélices − estoque − em fundição, arredondado para cima em centenas. Comprar (NR) só quando alguma hélice do bruto está abaixo de 1 mês: média dessas hélices × meses − estoque − em pedido.'
+  };
   // Ordenação por coluna: clicar alterna crescente/decrescente; Bruto em A–Z; vazios sempre no fim.
   const columns = [
     ['priority', 'Prio.', row => row.priority, true], ['sku', 'Bruto', row => row.sku, false], ['stock', 'Estoque', row => row.stock, true],
-    ['in_progress', 'Em fundição / em pedido', row => row.supplier ? row.on_order : row.casting, true], ['monthly', 'Média mensal', row => row.monthly, true],
-    ['coverage', 'Cobertura (meses)', row => row.coverage, true], ['virtual', 'Cobertura virtual', row => row.virtual_coverage, true],
+    ['in_progress', 'Em produção / pedido', row => row.supplier ? row.on_order : row.casting, true], ['monthly', 'Média mensal', row => row.monthly, true],
+    ['coverage', 'Cobertura', row => row.coverage, true], ['virtual', 'Cob. virtual', row => row.virtual_coverage, true],
     ['need', 'Produzir / comprar', row => row.need, true]
   ];
   let sort = { key: 'priority', desc: false };
@@ -38,76 +89,79 @@ async function renderBrutoAnalysis() {
       return (sort.desc ? -order : order) || a.priority - b.priority;
     });
   };
-  const head = () => `<tr>${columns.map(([key, label, , numeric]) => {
+  const head = () => '<tr>' + columns.map(([key, label, , numeric]) => {
     const active = sort.key === key;
     const next = active && !sort.desc ? 'decrescente' : 'crescente';
-    return `<th class="${numeric ? 'stock-number' : ''}" aria-sort="${active ? (sort.desc ? 'descending' : 'ascending') : 'none'}"><button type="button" class="stock-sort" data-ba-sort="${key}" aria-label="Ordenar por ${label}: ${key === 'sku' ? (next === 'crescente' ? 'A a Z' : 'Z a A') : next}"><span>${label}</span><span class="stock-sort-arrow" aria-hidden="true">${active ? (sort.desc ? '↓' : '↑') : '↕'}</span></button></th>`;
-  }).join('')}<th><span class="sr-only">Ações</span></th></tr>`;
+    return '<th class="' + (numeric ? 'stock-number' : '') + '" aria-sort="' + (active ? (sort.desc ? 'descending' : 'ascending') : 'none') + '"><span class="ba-th">'
+      + '<button type="button" class="stock-sort" data-ba-sort="' + key + '" aria-label="Ordenar por ' + label + ': ' + (key === 'sku' ? (next === 'crescente' ? 'A a Z' : 'Z a A') : next) + '"><span>' + label + '</span><span class="stock-sort-arrow" aria-hidden="true">' + (active ? (sort.desc ? '↓' : '↑') : '↕') + '</span></button>'
+      + infoIcon(tips[key], label) + '</span></th>';
+  }).join('') + '<th><span class="sr-only">Ações</span></th></tr>';
   const total = key => data.rows.reduce((sum, row) => sum + (row[key] ?? 0), 0);
   const below = data.rows.filter(row => row.own_production && row.coverage !== null && row.coverage < months).length;
-  const saved = data.updatedAt ? `Salvo por ${escapeHtml(data.updatedBy ?? '')} em ${escapeHtml(new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}.` : 'Valor padrão (ainda não salvo).';
-  const sources = [
-    data.planilha ? `Médias e vínculos hélice → bruto: ${escapeHtml(data.planilha.fileName)} (${data.planilha.helices} hélices, ${data.planilha.codes} brutos), atualizado por ${escapeHtml(data.planilha.importedBy)} em ${escapeHtml(new Date(data.planilha.importedAt).toLocaleDateString('pt-BR'))}. Hélice com média do Tiny usa a do Tiny.`
-      : 'Médias da planilha ainda não carregadas: use Atualizar médias pela planilha. Sem isso, só aparecem médias já sincronizadas do Tiny.',
-    data.initialImport ? '' : 'Carga inicial do Quadro de prioridades não feita: o estoque das coquilhas em polimento só aparece depois dela.',
-    data.opsImport ? '' : 'OPs de fundição da planilha ainda não carregadas: use Importar OPs de fundição.'
-  ].filter(Boolean).join(' ');
-  host.innerHTML = `<section class="pb-summary ba-summary" aria-label="Resumo dos brutos">
-      <div class="stock-stat"><small>Estoque de bruto</small><strong>${brutoPieces(total('stock'))} pç</strong></div>
-      <div class="stock-stat"><small>Em fundição (OP)</small><strong>${brutoPieces(total('casting'))} pç</strong></div>
-      <div class="stock-stat"><small>Média mensal (hélices)</small><strong>${brutoPieces(total('monthly'))} pç</strong></div>
-      <div class="stock-stat"><small>A produzir para ${brutoMonths(months)} meses</small><strong>${brutoPieces(data.rows.filter(row => row.own_production).reduce((sum, row) => sum + (row.need ?? 0), 0))} pç</strong><small>comprar (NR): ${brutoPieces(toBuy.reduce((sum, row) => sum + row.need, 0))} pç</small></div>
-    </section>
-    <section class="query-toolbar ba-toolbar"><form class="query-top" id="ba-params">
-      <label>Meses de cobertura desejados<input id="ba-months" type="number" min="0.1" max="120" step="0.1" value="${months}" required></label>
-      <button type="submit" id="ba-save">Salvar e recalcular</button>
-      <span class="ba-saved" role="status" aria-live="polite" id="ba-status">${saved} ${below} bruto${below === 1 ? '' : 's'} de produção própria abaixo da meta.</span>
-    </form>
-    <div class="query-top ba-filters">
-      <label>Buscar<input id="ba-search" type="search" placeholder="Código do bruto ou hélice" autocomplete="off"></label>
-      <label>Mostrar<select id="ba-origin"><option value="">Todos os brutos</option><option value="own">Produção própria (coquilhas e injetada)</option><option value="supplier">Fornecedor (nr)</option></select></label>
-      <label class="check"><input type="checkbox" id="ba-need"> Somente com OP a gerar</label>
-      <span id="ba-count" role="status" aria-live="polite"></span>
-    </div>
-    <p class="pb-origin">Estoque = saldo físico + OPs de bruto do Polimento em diante (já fundido; aba BRUTO, coluna D). Em fundição = OPs de bruto em Produzindo fundido. Cobertura = estoque ÷ média mensal das hélices que usam o bruto (meta: meses desejados). Cobertura virtual = (estoque + em fundição ou em pedido) ÷ média. Produzir = média × meses + Colocar OP das hélices − estoque − em fundição, arredondado para cima em centenas. Comprar (NR) só quando alguma hélice do bruto está abaixo de 1 mês de cobertura: média dessas hélices × meses − estoque − em pedido. ${sources}</p>
-    </section>
-    <div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">
-      <table class="ba-table"><thead id="ba-head"></thead>
-      <tbody id="ba-rows"></tbody></table></div>`;
+  const produce = data.rows.filter(row => row.own_production).reduce((sum, row) => sum + (row.need ?? 0), 0);
+  const buy = toBuy.reduce((sum, row) => sum + row.need, 0);
+  const saved = data.updatedAt ? 'Salvo por ' + (data.updatedBy ?? '') + ' em ' + new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + '.' : 'Valor padrão, ainda não salvo.';
+  const pending = [
+    data.planilha ? '' : 'Médias da planilha não carregadas (Mais ações → Atualizar médias pela planilha).',
+    data.initialImport ? '' : 'Carga inicial do Quadro de prioridades não feita: o estoque em polimento só aparece depois dela.',
+    data.opsImport ? '' : 'OPs de fundição da planilha não carregadas (Mais ações → Importar OPs de fundição).'
+  ].filter(Boolean);
+  const sources = data.planilha ? 'Médias e vínculos hélice → bruto: ' + data.planilha.fileName + ' (' + data.planilha.helices + ' hélices, ' + data.planilha.codes + ' brutos), atualizado por ' + data.planilha.importedBy + ' em ' + new Date(data.planilha.importedAt).toLocaleDateString('pt-BR') + '. Hélice com média do Tiny usa a do Tiny.' : '';
+  host.innerHTML = '<section class="pb-summary ba-summary" aria-label="Resumo dos brutos">'
+    + '<div class="stock-stat"><small>Estoque de bruto ' + infoIcon(tips.stock, 'Estoque de bruto') + '</small><strong>' + brutoPieces(total('stock')) + ' pç</strong></div>'
+    + '<div class="stock-stat"><small>Em fundição ' + infoIcon('OPs de bruto em Produzindo fundido.', 'Em fundição') + '</small><strong>' + brutoPieces(total('casting')) + ' pç</strong></div>'
+    + '<div class="stock-stat"><small>Média mensal ' + infoIcon('Soma das médias das hélices usinadas.', 'Média mensal') + '</small><strong>' + brutoPieces(total('monthly')) + ' pç</strong></div>'
+    + '<div class="stock-stat"><small>A produzir · comprar ' + infoIcon(tips.need, 'A produzir e comprar') + '</small><strong>' + brutoPieces(produce) + ' · ' + brutoPieces(buy) + ' pç</strong></div>'
+    + '</section>'
+    + '<section class="query-toolbar ba-toolbar"><div class="ba-bar">'
+    + '<form id="ba-params" class="ba-months"><label>Meses de cobertura<input id="ba-months" type="number" min="0.1" max="120" step="0.1" value="' + months + '" required></label>'
+    + '<button type="submit" id="ba-save" class="secondary">Salvar</button>' + infoIcon(saved + ' ' + below + ' bruto(s) de produção própria abaixo da meta.', 'Cobertura desejada') + '</form>'
+    + '<label class="ba-search">Buscar<input id="ba-search" type="search" placeholder="Bruto ou hélice" autocomplete="off"></label>'
+    + '<label>Mostrar<select id="ba-origin"><option value="">Todos</option><option value="own">Produção própria</option><option value="supplier">Fornecedor (NR)</option></select></label>'
+    + '<label class="check"><input type="checkbox" id="ba-need"> Com OP/OC a gerar</label>'
+    + '<span class="ba-count" id="ba-count" role="status" aria-live="polite"></span>'
+    + (pending.length ? infoIcon(pending.join(' '), 'Cargas pendentes', 'warn') : '') + infoIcon(sources || 'Fonte das médias: Tiny.', 'Origem dos dados')
+    + '<span class="ba-status" id="ba-status" role="status" aria-live="polite"></span></div></section>'
+    + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">'
+    + '<table class="ba-table"><thead id="ba-head"></thead><tbody id="ba-rows"></tbody></table></div>';
 
   const paint = () => {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
     const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) && (!origin || (origin === 'own') === row.own_production) &&
       (!needle || [row.sku, row.description, ...row.used_by].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
-    $('ba-count').textContent = `${rows.length} de ${data.rows.length} brutos`;
+    $('ba-count').textContent = rows.length + ' de ' + data.rows.length;
     $('ba-head').innerHTML = head();
     $('ba-head').querySelectorAll('[data-ba-sort]').forEach(button => {
       button.onclick = () => {
         sort = sort.key === button.dataset.baSort ? { key: sort.key, desc: !sort.desc } : { key: button.dataset.baSort, desc: false };
         paint();
-        $('ba-head').querySelector(`[data-ba-sort="${sort.key}"]`)?.focus();
+        $('ba-head').querySelector('[data-ba-sort="' + sort.key + '"]')?.focus();
       };
     });
     $('ba-rows').innerHTML = sorted(rows).map(row => {
       const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
-      // NR: botão igual ao Abrir OP; a janela mostra quantos meses a quantidade cobre.
       // NR cadastrado: botão sempre disponível; com sugestão, já mostra a quantidade.
-      const action = row.supplier ? (row.registered && !row.issue ? `<button class="secondary" data-bruto-po="${escapeHtml(row.key)}">${row.need > 0 ? `Gerar OC de ${brutoPieces(row.need)}` : 'Gerar OC'}</button>` : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`)
+      const action = row.supplier ? (row.registered && !row.issue ? '<button class="secondary" data-bruto-po="' + escapeHtml(row.key) + '">' + (row.need > 0 ? 'Gerar OC de ' + brutoPieces(row.need) : 'Gerar OC') + '</button>' : infoIcon(row.issue, 'Pendência', 'warn'))
         : row.need > 0 && row.registered && !row.issue
-        ? `<button class="secondary" data-bruto-op="${escapeHtml(row.product_id)}" data-quantity="${row.need}">Abrir OP de ${brutoPieces(row.need)}</button>`
-        : row.need > 0 ? `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>` : '';
-      const detail = row.physical && row.polishing ? `<small>físico ${brutoPieces(row.physical)} · polimento ${brutoPieces(row.polishing)}</small>` : '';
-      const average = row.average_source === 'planilha' ? '<small>média da planilha</small>' : row.average_source === 'misto' ? '<small>Tiny + planilha</small>' : '';
-      return `<tr class="${tone}">
-        <td class="stock-number"><span class="pb-rank">${row.priority}</span></td>
-        <td class="product-name"><strong>${escapeHtml(row.sku)}</strong><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : 'Sem hélice vinculada'}${row.supplier ? ' · fornecedor' : row.registered ? '' : ' · sem cadastro'}</small></td>
-        <td class="stock-number">${brutoPieces(row.stock)}${detail}</td>
-        <td class="stock-number">${row.supplier ? `${brutoPieces(row.on_order)}<small>em pedido (OC)</small>` : brutoPieces(row.casting)}</td>
-        <td class="stock-number">${brutoPieces(row.monthly)}${average}</td>
-        <td class="stock-number"><strong>${brutoMonths(row.coverage)}</strong></td>
-        <td class="stock-number">${brutoMonths(row.virtual_coverage)}</td>
-        <td class="stock-number"><strong>${row.need === null ? '—' : brutoPieces(row.need)}</strong>${row.own_production ? (row.helice_op ? `<small>inclui ${brutoPieces(row.helice_op)} de OP das hélices</small>` : '') : (row.purchase_triggers?.length ? `<small>hélices abaixo de 1 mês: ${escapeHtml(row.purchase_triggers.map(item => `${item.sku} (${brutoMonths(item.coverage)})`).join(', '))}</small>` : '<small>hélices com 1 mês ou mais</small>')}</td>
-        <td class="row-actions">${action}</td></tr>`;
+        ? '<button class="secondary" data-bruto-op="' + escapeHtml(row.product_id) + '" data-quantity="' + row.need + '">Abrir OP de ' + brutoPieces(row.need) + '</button>'
+        : row.need > 0 ? infoIcon(row.issue, 'Pendência', 'warn') : '';
+      const parts = [[row.physical, 'saldo'], [row.polishing, 'polimento']].filter(([value]) => value > 0);
+      const stockTip = parts.length > 1 ? parts.map(([value, label]) => label + ' ' + brutoPieces(value)).join(' · ') : '';
+      // Origem geral das médias fica no ícone da barra; por linha, só quando mistura Tiny e planilha.
+      const averageTip = row.average_source === 'misto' ? 'Parte das hélices com média do Tiny e parte da planilha.' : '';
+      const needTip = row.own_production ? (row.helice_op ? 'Inclui ' + brutoPieces(row.helice_op) + ' pç de Colocar OP das hélices.' : '')
+        : row.purchase_triggers?.length ? 'Hélices abaixo de 1 mês: ' + row.purchase_triggers.map(item => item.sku + ' (' + brutoMonths(item.coverage) + ')').join(', ') + '.' : 'Hélices com 1 mês ou mais de cobertura: sem sugestão.';
+      const tags = (row.supplier ? '<span class="ba-tag">NR</span>' : '') + (row.registered ? '' : '<span class="ba-tag ba-tag--warn">sem cadastro</span>');
+      return '<tr class="' + tone + '">'
+        + '<td class="stock-number"><span class="pb-rank">' + row.priority + '</span></td>'
+        + '<td class="ba-name"><strong>' + escapeHtml(row.sku) + '</strong>' + tags + infoIcon(row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + row.sku) + '</td>'
+        + '<td class="stock-number">' + brutoPieces(row.stock) + infoIcon(stockTip, 'Composição do estoque') + '</td>'
+        + '<td class="stock-number">' + brutoPieces(row.supplier ? row.on_order : row.casting) + '</td>'
+        + '<td class="stock-number">' + brutoPieces(row.monthly) + infoIcon(averageTip, 'Origem da média') + '</td>'
+        + '<td class="stock-number"><strong>' + brutoMonths(row.coverage) + '</strong></td>'
+        + '<td class="stock-number">' + brutoMonths(row.virtual_coverage) + '</td>'
+        + '<td class="stock-number"><strong>' + (row.need === null ? '—' : brutoPieces(row.need)) + '</strong>' + infoIcon(needTip, 'Detalhe da sugestão') + '</td>'
+        + '<td class="row-actions">' + action + '</td></tr>';
     }).join('') || '<tr><td colspan="9"><div class="compact-empty"><strong>Nenhum bruto para os filtros escolhidos.</strong></div></td></tr>';
     host.querySelectorAll('[data-bruto-po]').forEach(button => {
       button.onclick = () => openPurchaseOrderModal(data.rows.find(row => row.key === button.dataset.brutoPo), months);
@@ -127,7 +181,7 @@ async function renderBrutoAnalysis() {
     try {
       await request('/api/catalog/analysis/brutos/parameters', { method: 'PUT', body: JSON.stringify({ parameters: { targetMonths: value }, version: data.version }) });
       await renderBrutoAnalysis();
-      notify(`Cobertura desejada: ${brutoMonths(value)} meses.`);
+      notify('Cobertura desejada: ' + brutoMonths(value) + ' meses.');
     } catch (error) { $('ba-status').textContent = error.message; $('ba-save').disabled = false; }
   };
   paint();
