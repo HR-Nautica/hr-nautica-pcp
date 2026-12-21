@@ -70,3 +70,5 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ba-table td small { text-transform: none; letter-spacing: 0; }
 .ba-table th { white-space: nowrap; }
 .ba-toolbar .pb-origin { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
+.po-card { margin-bottom: 16px; }
+.po-qty { width: 110px; text-align: right; }

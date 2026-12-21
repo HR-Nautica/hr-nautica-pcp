@@ -1,0 +1,126 @@
+"use strict";
+// Ordens de compra dos brutos de fornecedor (NR): gerar a partir da Análise de Brutos, exportar em Excel e receber.
+
+const poPieces = value => value === null || value === undefined ? '—' : Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+const poMonths = value => value === null || value === undefined ? 'sem média' : Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const poStatuses = { open: 'Aberta', partial: 'Recebida em parte', received: 'Recebida', cancelled: 'Cancelada' };
+const poRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+
+async function downloadPurchaseOrder(order) {
+  const response = await fetch(`/api/catalog/purchase-orders/${order.id}/export`);
+  if (!response.ok) throw new Error('Não foi possível gerar o Excel da ordem de compra.');
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${order.number}-${order.supplier.name}.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Tela de geração: itens NR com Comprar > 0 na ordem de prioridade; quantidades editáveis.
+async function renderPurchaseOrderCreate() {
+  const host = $('content');
+  $('page-actions').innerHTML = '<button class="secondary" id="po-back">Voltar</button>';
+  $('po-back').onclick = () => render();
+  host.innerHTML = '<section class="sync-shell"><p id="pb-status" role="status" aria-live="polite">Calculando o que comprar…</p><div id="pb-preview"></div></section>';
+  const status = $('pb-status'), panel = $('pb-preview');
+  let data;
+  try { data = await request('/api/catalog/purchase-orders/suggestion'); }
+  catch (error) { status.textContent = error.message; return; }
+  if (!host.contains(panel)) return;
+  const requestId = poRequestId();
+  status.textContent = 'Confira as quantidades. Nada foi gravado.';
+  panel.innerHTML = `<div class="sync-review-head"><div><h3>Ordem de compra · ${escapeHtml(data.supplier.name)}</h3>
+      <p>Brutos de fornecedor (NR) abaixo de ${poMonths(data.targetMonths)} meses de cobertura. Comprar = média × meses − estoque − em pedido, arredondado para cima em centenas. Ajuste as quantidades se precisar.${data.supplier.registered ? '' : ` O fornecedor ${escapeHtml(data.supplier.name)} será cadastrado ao gerar a OC.`}</p></div>
+      <span class="badge warn">Aguardando confirmação</span></div>
+    ${data.lines.length ? `<div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em pedido</th><th class="stock-number">Média mensal</th><th class="stock-number">Cobertura</th><th class="stock-number">Sugestão</th><th class="stock-number">Comprar</th></tr></thead><tbody>
+      ${data.lines.map(line => `<tr class="${line.coverage !== null && line.coverage < 1 ? 'pb-danger' : 'pb-warn'}"><td class="stock-number"><span class="pb-rank">${line.priority}</span></td>
+        <td class="product-name"><strong>${escapeHtml(line.sku)}</strong><small>${line.used_by.length ? 'Hélices: ' + escapeHtml(line.used_by.join(', ')) : ''}</small></td>
+        <td class="stock-number">${poPieces(line.stock)}</td><td class="stock-number">${poPieces(line.on_order)}</td><td class="stock-number">${poPieces(line.monthly)}</td>
+        <td class="stock-number">${poMonths(line.coverage)}</td><td class="stock-number">${poPieces(line.suggested_quantity)}</td>
+        <td class="stock-number"><input class="po-qty" type="number" min="0" step="1" value="${line.quantity}" data-product="${escapeHtml(line.product_id)}" aria-label="Quantidade de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="card op-panel">Nenhum bruto de fornecedor precisa de compra para a cobertura desejada.</p>'}
+    ${data.blocked.length ? `<details class="card sync-group" open><summary><span>Precisam de compra, mas não podem entrar na OC</span><span class="badge">${data.blocked.length}</span></summary>
+      <ul>${data.blocked.map(line => `<li><strong>${escapeHtml(line.sku)}</strong> · sugestão ${poPieces(line.suggested_quantity)} pç · ${escapeHtml(line.issue ?? '')}</li>`).join('')}</ul>
+      <p class="analysis-hint">Use Cadastrar brutos faltantes na Análise de Brutos para cadastrar os códigos NR.</p></details>` : ''}
+    ${data.lines.length ? `<div class="card op-panel"><label>Observações para o fornecedor (opcional)<input id="po-notes" maxlength="500"></label></div>
+    <div class="sync-actions"><button class="secondary" id="po-cancel">Cancelar</button><button id="po-confirm">Gerar ordem de compra</button></div>` : ''}`;
+  if (!data.lines.length) return;
+  $('po-cancel').onclick = () => render();
+  let posting = false, lastPayload = null;
+  $('po-confirm').onclick = async () => {
+    if (posting) return;
+    const lines = [...panel.querySelectorAll('.po-qty')].map(input => ({ productId: input.dataset.product, quantity: Number(input.value) }));
+    if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) { status.textContent = 'Informe quantidades inteiras, zero ou maiores.'; return; }
+    if (!lines.some(line => line.quantity > 0)) { status.textContent = 'Informe ao menos um item com quantidade maior que zero.'; return; }
+    const payload = lastPayload ?? { requestId, lines, notes: $('po-notes').value };
+    lastPayload = payload;
+    posting = true; $('po-confirm').disabled = true; status.textContent = 'Gerando ordem de compra…';
+    panel.querySelectorAll('input').forEach(input => { input.disabled = true; });
+    try {
+      const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify(payload) });
+      await downloadPurchaseOrder(result.order).catch(error => notify(error.message, true));
+      await navigateErpPage('purchase-orders');
+      notify(`${result.order.number} gerada para ${result.order.supplier.name}: ${result.order.lines.length} itens.`);
+    } catch (error) {
+      status.textContent = error.message;
+      if (error.status && error.status < 500) { lastPayload = null; panel.querySelectorAll('input').forEach(input => { input.disabled = false; }); }
+      else status.textContent += ' Clique novamente para repetir sem duplicar a OC.';
+      $('po-confirm').disabled = false;
+    } finally { posting = false; }
+  };
+}
+
+async function renderPurchaseOrders() {
+  const { items } = await request('/api/catalog/purchase-orders');
+  if (document.querySelector('nav button.active')?.dataset.page !== 'purchase-orders') return;
+  const host = $('content');
+  $('page-actions').innerHTML = '<button id="po-new">Gerar ordem de compra</button>';
+  $('po-new').onclick = () => renderPurchaseOrderCreate();
+  host.innerHTML = items.length ? items.map(order => {
+    const total = order.lines.reduce((sum, line) => sum + line.quantity, 0), received = order.lines.reduce((sum, line) => sum + line.received_quantity, 0);
+    return `<section class="card op-panel po-card">
+      <div class="op-family-heading"><div><small>${escapeHtml(order.number)} · ${escapeHtml(new Date(order.created_at).toLocaleDateString('pt-BR'))} · ${escapeHtml(order.created_by)}</small>
+        <h2>${escapeHtml(order.supplier.name)}</h2></div><span class="badge ${order.status === 'received' ? 'ok' : order.status === 'cancelled' ? '' : 'warn'}">${poStatuses[order.status] ?? escapeHtml(order.status)}</span></div>
+      <p class="analysis-hint">${order.lines.length} itens · ${poPieces(total)} pç pedidas · ${poPieces(received)} pç recebidas${order.notes ? ' · ' + escapeHtml(order.notes) : ''}${order.cancel_reason ? ' · Cancelada: ' + escapeHtml(order.cancel_reason) : ''}</p>
+      <div class="table-wrap"><table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Pedido</th><th class="stock-number">Recebido</th><th class="stock-number">Pendente</th></tr></thead><tbody>
+        ${order.lines.map(line => `<tr><td class="stock-number">${line.priority ?? '—'}</td><td class="product-name"><strong>${escapeHtml(line.sku)}</strong><small>${escapeHtml((line.used_by ?? []).join(', '))}</small></td>
+        <td class="stock-number">${poPieces(line.quantity)}</td><td class="stock-number">${poPieces(line.received_quantity)}</td><td class="stock-number">${poPieces(line.quantity - line.received_quantity)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="sync-actions"><button class="secondary" data-po-export="${order.id}">Exportar Excel</button>
+        ${['open', 'partial'].includes(order.status) ? `<button data-po-receive="${order.id}">Receber</button>` : ''}
+        ${order.status === 'open' ? `<button class="secondary" data-po-cancel="${order.id}">Cancelar OC</button>` : ''}</div>
+    </section>`;
+  }).join('') : '<div class="card op-panel"><strong>Nenhuma ordem de compra.</strong><p class="analysis-hint">Use Gerar ordem de compra para pedir os brutos de fornecedor (NR) abaixo da cobertura desejada.</p></div>';
+  const find = id => items.find(order => order.id === id);
+  host.querySelectorAll('[data-po-export]').forEach(button => { button.onclick = () => downloadPurchaseOrder(find(button.dataset.poExport)).catch(error => notify(error.message, true)); });
+  host.querySelectorAll('[data-po-receive]').forEach(button => { button.onclick = () => openPurchaseReceive(find(button.dataset.poReceive)); });
+  host.querySelectorAll('[data-po-cancel]').forEach(button => {
+    button.onclick = async () => {
+      const order = find(button.dataset.poCancel);
+      const reason = prompt(`Cancelar ${order.number}? Informe o motivo (opcional):`, '');
+      if (reason === null) return;
+      try { await request(`/api/catalog/purchase-orders/${order.id}/cancel`, { method: 'POST', body: JSON.stringify({ version: order.version, reason }) }); await render(); notify(`${order.number} cancelada.`); }
+      catch (error) { notify(error.message, true); }
+    };
+  });
+}
+
+function openPurchaseReceive(order) {
+  const requestId = poRequestId();
+  const pending = order.lines.filter(line => line.quantity > line.received_quantity);
+  openModal(`Receber ${order.number}`, 'COMPRAS', `<p>${escapeHtml(order.supplier.name)} · informe as peças que chegaram. Elas entram no estoque físico do bruto.</p>
+    <div class="table-wrap"><table class="ba-table"><thead><tr><th>Bruto</th><th class="stock-number">Pendente</th><th class="stock-number">Recebido agora</th></tr></thead><tbody>
+    ${pending.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong></td><td class="stock-number">${poPieces(line.quantity - line.received_quantity)}</td>
+      <td class="stock-number"><input type="number" name="qty:${escapeHtml(line.product_id)}" min="0" max="${line.quantity - line.received_quantity}" step="1" value="${line.quantity - line.received_quantity}" aria-label="Recebido de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
+    </tbody></table></div><label>Observação (nota fiscal, data de chegada)<input name="notes" maxlength="500"></label>`, async form => {
+    const lines = pending.map(line => ({ productId: line.product_id, quantity: Number(form.get('qty:' + line.product_id)) }));
+    if (lines.some((line, index) => !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > pending[index].quantity - pending[index].received_quantity)) {
+      throw new Error('Informe quantidades inteiras entre zero e o pendente.');
+    }
+    if (!lines.some(line => line.quantity > 0)) throw new Error('Informe a quantidade recebida de ao menos um item.');
+    await request(`/api/catalog/purchase-orders/${order.id}/receive`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, lines, notes: form.get('notes') }) });
+  });
+}

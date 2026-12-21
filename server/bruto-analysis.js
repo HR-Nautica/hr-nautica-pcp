@@ -64,7 +64,7 @@ export function parseBrutoSheet(buffer) {
   return { sheetName, codes: [...new Set(codes)], open, others, skipped };
 }
 
-async function readOpsImport(client) {
+export async function readOpsImport(client) {
   const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [BRUTO_OPS_IMPORT_KEY])).rows[0];
   return row ? JSON.parse(row.value) : null;
 }
@@ -139,13 +139,18 @@ export function buildBrutoRows(context) {
   const { groups } = groupBrutos({ ...context, codes: [...listed] });
   return rankBrutoRows([...groups.values()].filter(group => listed.has(normalizeIdentifier(group.code))).map(group => {
     const own = models.has(normalizeIdentifier(group.code));
+    // Bruto de fornecedor (NR): Comprar = média × meses − estoque − em pedido (OC aberta), em centenas
+    // (regra de meses de cobertura escolhida pelo responsável em 21/12/2026).
+    const onOrder = own ? 0 : Number(context.onOrder?.get(group.key) ?? 0);
+    const purchase = own || group.monthly === null ? null
+      : Math.ceil(Math.max(0, group.monthly * (context.targetMonths ?? 2) - group.physical - onOrder) / 100) * 100;
     const sources = new Set(group.users.filter(item => item.monthly_average !== null && item.monthly_average !== undefined).map(item => item.average_source ?? 'tiny'));
     return {
       key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
       registered: Boolean(group.product), own_production: own, supplier: !own,
-      issue: !own ? 'Bruto de fornecedor: sem OP de fundição.' : group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
+      issue: group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
       physical: group.physical, polishing: group.polishing, stock: group.physical + group.polishing, casting: group.casting,
-      in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, need: own ? group.need : null,
+      in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, need: own ? group.need : purchase, on_order: onOrder,
       average_source: sources.size > 1 ? 'misto' : [...sources][0] ?? null,
       used_by: group.users.map(item => item.primary_sku)
     };
@@ -195,7 +200,7 @@ export function mergePlanilhaAverages(items, planilha) {
   return { items: merged, links };
 }
 
-async function readPlanilha(client) {
+export async function readPlanilha(client) {
   const row = (await client.query('SELECT value,version FROM public.app_state WHERE key=$1', [BRUTO_PLANILHA_KEY])).rows[0];
   return row ? { ...JSON.parse(row.value), version: Number(row.version) } : null;
 }
@@ -216,6 +221,18 @@ export async function loadBrutoPlanilha(buffer, { actor, fileName, preview = tru
   });
 }
 
+// Peças ainda não recebidas das ordens de compra abertas, por bruto.
+export const PURCHASE_ORDER_PREFIX = 'hrn_purchase_order_v1:';
+async function readOnOrder(client) {
+  const rows = (await client.query(`SELECT value FROM public.app_state WHERE key LIKE '${PURCHASE_ORDER_PREFIX}%'`)).rows.map(row => JSON.parse(row.value));
+  const totals = new Map();
+  for (const order of rows) if (['open', 'partial'].includes(order.status)) for (const line of order.lines ?? []) {
+    const key = 'p:' + line.product_id;
+    totals.set(key, (totals.get(key) ?? 0) + Math.max(0, line.quantity - (line.received_quantity ?? 0)));
+  }
+  return totals;
+}
+
 export async function getBrutoAnalysis() {
   const analysis = await getHeliceAnalysis();
   return withConnection(async client => {
@@ -229,9 +246,10 @@ export async function getBrutoAnalysis() {
     const bruteLinks = { ...(initial?.brute_links ?? {}) };
     for (const [code, skus] of Object.entries(links)) bruteLinks[code] = [...new Set([...(bruteLinks[code] ?? []), ...skus])];
     const codes = [...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {}), ...(opsImport?.codes ?? [])];
-    const rows = buildBrutoRows({ items, orders, brutoLots, brutoProducts, bruteLinks, codes, targetMonths: settings.parameters.targetMonths });
+    const onOrder = await readOnOrder(client);
+    const rows = buildBrutoRows({ items, orders, brutoLots, brutoProducts, bruteLinks, codes, onOrder, targetMonths: settings.parameters.targetMonths });
     return {
-      ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => row.own_production && !row.registered).length,
+      ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
       initialImport: Boolean(initial),
       planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, helices: planilha.helices.length, codes: planilha.codes.length } : null,
       opsImport: opsImport ? { fileName: opsImport.file_name, importedAt: opsImport.imported_at, importedBy: opsImport.imported_by, totals: opsImport.totals } : null
@@ -241,12 +259,15 @@ export async function getBrutoAnalysis() {
 
 // Cadastra, numa única transação, os modelos de bruto que ainda não existem como Hélice bruta.
 // Produto novo: família brutos, unidade UN, estoque físico 0 controlado pelo ERP (como Cadastros → Produtos).
+// Modelos próprios + códigos de fornecedor (NR) da aba Cobertura, para receber compras no estoque.
 async function planBrutoRegistration(client) {
+  const planilha = await readPlanilha(client), initial = await readImport(client);
+  const codes = [...new Set([...BRUTO_MODEL_CODES, ...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {})].map(normalizeIdentifier))];
   const found = (await client.query(`SELECT id,primary_sku,primary_sku_normalized,item_type,status FROM public.master_items
-    WHERE primary_sku_normalized=ANY($1::text[])`, [BRUTO_MODEL_CODES])).rows;
+    WHERE primary_sku_normalized=ANY($1::text[])`, [codes])).rows;
   const byCode = new Map(found.map(row => [row.primary_sku_normalized, row]));
   const create = [], existing = [], conflicts = [];
-  for (const code of BRUTO_MODEL_CODES) {
+  for (const code of codes) {
     const row = byCode.get(code);
     if (!row) create.push(code);
     else if (row.item_type === 'Hélice bruta' && row.status === 'active') existing.push(code);

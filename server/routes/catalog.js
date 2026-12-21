@@ -3,6 +3,7 @@ import { executeHeliceOrder } from '../helice-order-execution.js';
 import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
 import { getBrutoAnalysis, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
+import { cancelPurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
 
@@ -16,6 +17,27 @@ const reply=(error,res,next)=>error instanceof CatalogError?res.status(error.sta
 router.use(admin);
 router.get('/board/helices', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getProductionBoard() }); } catch (error) { reply(error, res, next); }
+});
+router.get('/purchase-orders/suggestion', async (_req, res, next) => {
+  try { res.json({ ok: true, ...await getPurchaseSuggestion() }); } catch (error) { reply(error, res, next); }
+});
+router.get('/purchase-orders', async (_req, res, next) => {
+  try { res.json({ ok: true, items: await listPurchaseOrders() }); } catch (error) { reply(error, res, next); }
+});
+router.post('/purchase-orders', async (req, res, next) => {
+  try { res.status(201).json({ ok: true, ...await createPurchaseOrder(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/purchase-orders/:id/receive', async (req, res, next) => {
+  try { res.json({ ok: true, ...await receivePurchaseOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/purchase-orders/:id/cancel', async (req, res, next) => {
+  try { res.json({ ok: true, ...await cancelPurchaseOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.get('/purchase-orders/:id/export', async (req, res, next) => {
+  try {
+    const { fileName, buffer } = await exportPurchaseOrder(req.params.id);
+    res.set('Cache-Control', 'no-store').attachment(fileName).send(buffer);
+  } catch (error) { reply(error, res, next); }
 });
 router.get('/analysis/brutos', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
