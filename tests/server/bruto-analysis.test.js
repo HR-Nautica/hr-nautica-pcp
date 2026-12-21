@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { buildBrutoRows, parseBrutoSheet } from '../../server/bruto-analysis.js';
+import { buildBrutoRows, mergePlanilhaAverages, parseBrutoSheet, parseCoverageSheet } from '../../server/bruto-analysis.js';
 import { validateBrutoSettings } from '../../server/bruto-settings.js';
 
 function brutoWorkbook() {
@@ -49,10 +49,10 @@ test('necessidade reproduz a coluna Produzir: média × meses − estoque − pr
   assert.deepEqual([short.INJETADA.need, target.INJETADA.need], [1000, 1700]);
   assert.deepEqual([short['COQUILHA 06'].need, target['COQUILHA 06'].need], [0, 300]);
   const coquilha = target['COQUILHA 06'];
-  assert.deepEqual([coquilha.casting, coquilha.polishing, coquilha.in_production, coquilha.coverage, coquilha.issue], [200, 311, 511, 1.2, null]);
+  assert.deepEqual([coquilha.casting, coquilha.polishing, coquilha.stock, coquilha.in_production, coquilha.coverage, coquilha.issue], [200, 311, 311, 511, 1.2, null]);
   assert.equal(target.INJETADA.registered, false);
-  assert.equal(target['NR 10'], undefined);
-  assert.equal(Object.keys(target).length, 23);
+  assert.deepEqual([target['NR 10'].supplier, target['NR 10'].need, target['NR 10'].monthly, target['NR 10'].coverage], [true, null, 50, 0]);
+  assert.equal(Object.keys(target).length, 24);
   assert.equal(target['COQUILHA 23'].registered, false);
   assert.deepEqual(buildBrutoRows({ ...context, targetMonths: 2 }).map(row => row.sku).slice(0, 2), ['INJETADA', 'COQUILHA 06']);
 });
@@ -60,4 +60,21 @@ test('necessidade reproduz a coluna Produzir: média × meses − estoque − pr
 test('meses de cobertura: maior que zero e até 120', () => {
   assert.deepEqual(validateBrutoSettings({ targetMonths: 1.2 }), { targetMonths: 1.2 });
   for (const value of [0, -1, 121, '2', null, NaN]) assert.throws(() => validateBrutoSettings({ targetMonths: value }));
+});
+
+test('aba Cobertura: hélice, código bruto e média; sistema sem média usa a da planilha', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[], [], [], [], [],
+    ['Prioridade GERAL', 'Produto', 'prio', 'Código (SKU)', 'Código Bruto', 'Média mensal'],
+    [1, 'HÉLICE A', 1, 'HR A', 'nr 10', 20.8], [2, 'HÉLICE B', 2, 'HR B', 'INJETADA', 829.2], [3, 'HÉLICE C', 3, 'HR C', 'injetada', 2.8], [4, 'SEM', 4, 'HR D', '#N/A', 1]]), 'Cobertura');
+  const planilha = parseCoverageSheet(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+  assert.deepEqual(planilha.codes, ['NR 10', 'INJETADA']);
+  const system = [{ id: 'a', primary_sku: 'HR A', monthly_average: 25, raw_products: [] }, { id: 'b', primary_sku: 'HR B', monthly_average: null, raw_products: [] }];
+  const { items, links } = mergePlanilhaAverages(system, planilha);
+  assert.deepEqual(items.map(item => [item.primary_sku, item.monthly_average, item.average_source]), [['HR A', 25, 'tiny'], ['HR B', 829.2, 'planilha'], ['HR C', 2.8, 'planilha']]);
+  const rows = buildBrutoRows({ items, bruteLinks: links, codes: planilha.codes, targetMonths: 2 });
+  const injetada = rows.find(row => row.sku === 'INJETADA');
+  assert.deepEqual([injetada.monthly, injetada.average_source, injetada.need], [832, 'planilha', 1700]);
+  assert.equal(rows.find(row => row.sku === 'NR 10').average_source, 'tiny');
+  assert.equal(rows.length, 24);
 });

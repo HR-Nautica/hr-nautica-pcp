@@ -10,57 +10,65 @@ async function renderBrutoAnalysis() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-brutos') return;
   const host = $('content');
   const months = data.parameters.targetMonths;
-  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
+  $('page-actions').innerHTML = `${data.missingModels ? `<button id="bruto-register">Cadastrar brutos faltantes (${data.missingModels})</button>` : ''}<button class="secondary" id="bruto-planilha">Atualizar médias pela planilha</button>${data.opsImport ? '' : '<button class="secondary" id="bruto-import-ops">Importar OPs de fundição</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="bruto-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="analysis-sync">Sincronizar Tiny</button>`;
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
+  $('bruto-planilha').onclick = () => renderBrutoPlanilha();
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();
-  if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
   if ($('bruto-convert')) $('bruto-convert').onclick = () => renderBrutoConversion();
+  if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
 
-  let term = '', onlyNeed = false;
-  const own = data.rows;
-  const total = key => own.reduce((sum, row) => sum + (row[key] ?? 0), 0);
-  const below = own.filter(row => row.coverage !== null && row.coverage < months).length;
+  let term = '', onlyNeed = false, origin = '';
+  const total = key => data.rows.reduce((sum, row) => sum + (row[key] ?? 0), 0);
+  const below = data.rows.filter(row => row.own_production && row.coverage !== null && row.coverage < months).length;
   const saved = data.updatedAt ? `Salvo por ${escapeHtml(data.updatedBy ?? '')} em ${escapeHtml(new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}.` : 'Valor padrão (ainda não salvo).';
+  const sources = [
+    data.planilha ? `Médias e vínculos hélice → bruto: ${escapeHtml(data.planilha.fileName)} (${data.planilha.helices} hélices, ${data.planilha.codes} brutos), atualizado por ${escapeHtml(data.planilha.importedBy)} em ${escapeHtml(new Date(data.planilha.importedAt).toLocaleDateString('pt-BR'))}. Hélice com média do Tiny usa a do Tiny.`
+      : 'Médias da planilha ainda não carregadas: use Atualizar médias pela planilha. Sem isso, só aparecem médias já sincronizadas do Tiny.',
+    data.initialImport ? '' : 'Carga inicial do Quadro de prioridades não feita: o estoque das coquilhas em polimento só aparece depois dela.',
+    data.opsImport ? '' : 'OPs de fundição da planilha ainda não carregadas: use Importar OPs de fundição.'
+  ].filter(Boolean).join(' ');
   host.innerHTML = `<section class="pb-summary ba-summary" aria-label="Resumo dos brutos">
-      <div class="stock-stat"><small>Estoque de bruto</small><strong>${brutoPieces(total('physical'))} pç</strong></div>
-      <div class="stock-stat"><small>Produzindo (fundição + polimento)</small><strong>${brutoPieces(total('in_production'))} pç</strong></div>
+      <div class="stock-stat"><small>Estoque de bruto</small><strong>${brutoPieces(total('stock'))} pç</strong></div>
+      <div class="stock-stat"><small>Em fundição (OP)</small><strong>${brutoPieces(total('casting'))} pç</strong></div>
+      <div class="stock-stat"><small>Média mensal (hélices)</small><strong>${brutoPieces(total('monthly'))} pç</strong></div>
       <div class="stock-stat"><small>A produzir para ${brutoMonths(months)} meses</small><strong>${brutoPieces(total('need'))} pç</strong></div>
-      <div class="stock-stat"><small>Brutos abaixo da meta</small><strong>${below}</strong></div>
     </section>
     <section class="query-toolbar ba-toolbar"><form class="query-top" id="ba-params">
       <label>Meses de cobertura desejados<input id="ba-months" type="number" min="0.1" max="120" step="0.1" value="${months}" required></label>
       <button type="submit" id="ba-save">Salvar e recalcular</button>
-      <span class="ba-saved" role="status" aria-live="polite" id="ba-status">${saved}</span>
+      <span class="ba-saved" role="status" aria-live="polite" id="ba-status">${saved} ${below} bruto${below === 1 ? '' : 's'} de produção própria abaixo da meta.</span>
     </form>
     <div class="query-top ba-filters">
       <label>Buscar<input id="ba-search" type="search" placeholder="Código do bruto ou hélice" autocomplete="off"></label>
+      <label>Mostrar<select id="ba-origin"><option value="">Todos os brutos</option><option value="own">Produção própria (coquilhas e injetada)</option><option value="supplier">Fornecedor (nr)</option></select></label>
       <label class="check"><input type="checkbox" id="ba-need"> Somente com OP a gerar</label>
       <span id="ba-count" role="status" aria-live="polite"></span>
     </div>
-    <p class="pb-origin">Cobertura = (estoque + produzindo) ÷ média mensal das hélices que usam o bruto. Produzir = média × meses − estoque − produzindo, arredondado para cima em centenas (aba BRUTO).
-    ${data.opsImport ? ` OPs de fundição da planilha carregadas de ${escapeHtml(data.opsImport.fileName)}.` : ' As OPs de fundição abertas da planilha ainda não foram carregadas: use Importar OPs de fundição para não superestimar a necessidade.'}</p>
+    <p class="pb-origin">Estoque = saldo físico + coquilhas em polimento (aba BRUTO, coluna D). Cobertura = (estoque + em fundição) ÷ média mensal das hélices que usam o bruto. Produzir = média × meses − estoque − em fundição, arredondado para cima em centenas (coluna F); só para produção própria. ${sources}</p>
     </section>
     <div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">
-      <table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Produzindo</th>
+      <table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em fundição (OP)</th>
       <th class="stock-number">Média mensal</th><th class="stock-number">Cobertura (meses)</th><th class="stock-number">Produzir</th><th><span class="sr-only">Ações</span></th></tr></thead>
       <tbody id="ba-rows"></tbody></table></div>`;
 
   const paint = () => {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
-    const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) &&
+    const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) && (!origin || (origin === 'own') === row.own_production) &&
       (!needle || [row.sku, row.description, ...row.used_by].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
-    $('ba-count').textContent = `${rows.length} bruto${rows.length === 1 ? '' : 's'}`;
+    $('ba-count').textContent = `${rows.length} de ${data.rows.length} brutos`;
     $('ba-rows').innerHTML = rows.map(row => {
-      const tone = row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
+      const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
       const action = row.need > 0 && row.registered && !row.issue
         ? `<button class="secondary" data-bruto-op="${escapeHtml(row.product_id)}" data-quantity="${row.need}">Abrir OP de ${brutoPieces(row.need)}</button>`
         : row.need > 0 ? `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>` : '';
+      const detail = row.physical && row.polishing ? `<small>físico ${brutoPieces(row.physical)} · polimento ${brutoPieces(row.polishing)}</small>` : '';
+      const average = row.average_source === 'planilha' ? '<small>média da planilha</small>' : row.average_source === 'misto' ? '<small>Tiny + planilha</small>' : '';
       return `<tr class="${tone}">
         <td class="stock-number"><span class="pb-rank">${row.priority}</span></td>
-        <td class="product-name"><strong>${escapeHtml(row.sku)}</strong><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : 'Sem hélice vinculada'}${row.registered ? '' : ' · sem cadastro'}</small></td>
-        <td class="stock-number">${brutoPieces(row.physical)}</td>
-        <td class="stock-number">${brutoPieces(row.in_production)}${row.in_production ? `<small>fundição ${brutoPieces(row.casting)} · polimento ${brutoPieces(row.polishing)}</small>` : ''}</td>
-        <td class="stock-number">${brutoPieces(row.monthly)}</td>
+        <td class="product-name"><strong>${escapeHtml(row.sku)}</strong><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : 'Sem hélice vinculada'}${row.supplier ? ' · fornecedor' : row.registered ? '' : ' · sem cadastro'}</small></td>
+        <td class="stock-number">${brutoPieces(row.stock)}${detail}</td>
+        <td class="stock-number">${brutoPieces(row.casting)}</td>
+        <td class="stock-number">${brutoPieces(row.monthly)}${average}</td>
         <td class="stock-number"><strong>${brutoMonths(row.coverage)}</strong></td>
         <td class="stock-number"><strong>${row.need === null ? '—' : brutoPieces(row.need)}</strong></td>
         <td class="row-actions">${action}</td></tr>`;
@@ -71,6 +79,7 @@ async function renderBrutoAnalysis() {
   };
   $('ba-search').oninput = event => { term = event.target.value; paint(); };
   $('ba-need').onchange = event => { onlyNeed = event.target.checked; paint(); };
+  $('ba-origin').onchange = event => { origin = event.target.value; paint(); };
   $('ba-params').onsubmit = async event => {
     event.preventDefault();
     const value = Number($('ba-months').value);
@@ -83,6 +92,52 @@ async function renderBrutoAnalysis() {
     } catch (error) { $('ba-status').textContent = error.message; $('ba-save').disabled = false; }
   };
   paint();
+}
+
+// Médias e vínculos hélice → bruto da aba Cobertura; pode ser repetido sempre que a planilha mudar.
+function renderBrutoPlanilha() {
+  const host = $('content');
+  $('page-actions').innerHTML = '<button class="secondary" id="ba-back">Voltar à análise</button>';
+  $('ba-back').onclick = () => render();
+  host.innerHTML = `<section class="sync-shell"><div class="sync-intro"><span class="badge">Planilha PCP · aba Cobertura</span><span class="sync-step">1. Arquivo · 2. Conferência · 3. Confirmação</span></div>
+    <div class="card sync-upload"><label class="sync-drop"><span class="sync-upload-icon" aria-hidden="true">↑</span><strong>Selecione a planilha de PCP</strong>
+    <span>Arquivo .xlsm ou .xlsx com a aba Cobertura · até 15 MB</span><input id="ba-planilha-file" type="file" accept=".xlsm,.xlsx"><span class="secondary sync-choose">Selecionar planilha</span></label>
+    <p class="sync-rule">Lê, para cada hélice, o Código Bruto e a Média mensal. A análise usa essas médias quando a hélice não tiver média do Tiny. Não altera estoque, OPs nem cadastros. Pode ser atualizado sempre que a planilha mudar.</p></div>
+    <p id="pb-status" role="status" aria-live="polite"></p><div id="pb-preview"></div></section>`;
+  const input = $('ba-planilha-file'), status = $('pb-status'), panel = $('pb-preview');
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    panel.innerHTML = ''; status.textContent = 'Lendo planilha…';
+    try {
+      if (file.size > 15000000) throw new Error('O arquivo excede 15 MB.');
+      const fileBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+        reader.readAsDataURL(file);
+      });
+      const payload = { fileBase64, fileName: file.name };
+      const result = await request('/api/catalog/analysis/brutos/planilha/preview', { method: 'POST', body: JSON.stringify(payload) });
+      if (!host.contains(panel)) return;
+      panel.innerHTML = `<div class="sync-review-head"><div><h3>Confira antes de confirmar</h3><p>${escapeHtml(result.fileName)} · aba ${escapeHtml(result.sheetName)}</p></div><span class="badge warn">Aguardando confirmação</span></div>
+        <div class="sync-metrics"><div class="card sync-metric"><small>Hélices</small><strong>${result.helices}</strong></div>
+        <div class="card sync-metric"><small>Códigos de bruto</small><strong>${result.codes}</strong></div>
+        <div class="card sync-metric"><small>Média mensal total</small><strong>${brutoPieces(result.monthlyTotal)}</strong></div></div>
+        <div class="sync-actions"><button class="secondary" id="ba-cancel">Cancelar</button><button id="ba-confirm">Confirmar</button></div>`;
+      status.textContent = 'Conferência pronta. Nada foi gravado.';
+      $('ba-cancel').onclick = () => render();
+      $('ba-confirm').onclick = async () => {
+        $('ba-confirm').disabled = true; status.textContent = 'Salvando…';
+        try {
+          await request('/api/catalog/analysis/brutos/planilha', { method: 'POST', body: JSON.stringify(payload) });
+          await render();
+          notify(`Médias de ${result.helices} hélices e ${result.codes} brutos atualizadas.`);
+        } catch (error) { status.textContent = error.message; $('ba-confirm').disabled = false; }
+      };
+    } catch (error) { status.textContent = error.message; }
+    finally { input.value = ''; }
+  };
 }
 
 function renderBrutoOpsImport() {

@@ -451,3 +451,29 @@ test('cadastro dos 23 modelos de bruto cria só os faltantes, com estoque ERP, e
   assert.deepEqual([row.registered,row.casting,row.issue],[true,240,null]);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='REGISTER_BRUTOS'")).rows[0].total,1);
 });
+
+import { loadBrutoPlanilha } from '../../server/bruto-analysis.js';
+function coverageWorkbook(rows){
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([[],[],[],[],[],['Prioridade GERAL','Produto','prio','Código (SKU)','Código Bruto','Média mensal'],...rows]),'Cobertura');
+  return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+}
+test('médias da planilha completam a análise de brutos sem sobrepor o Tiny e podem ser atualizadas',async()=>{
+  await orderFixture('COQUILHA 02');
+  const file=coverageWorkbook([[1,'Hélice teste',1,'HE','COQUILHA 02',99],[2,'Hélice sem cadastro',2,'HR X','COQUILHA 03',40],[3,'Fornecedor',3,'HR N','nr 10',20.8]]);
+  const preview=await loadBrutoPlanilha(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  assert.deepEqual([preview.helices,preview.codes,preview.monthlyTotal],[3,3,159.8]);
+  assert.equal((await getBrutoAnalysis()).planilha,null);
+  assert.equal((await loadBrutoPlanilha(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false})).version,1);
+  let analysis=await getBrutoAnalysis();
+  const by=sku=>analysis.rows.find(row=>row.sku===sku);
+  assert.equal(analysis.rows.length,24);
+  assert.deepEqual([by('COQUILHA 02').monthly,by('COQUILHA 02').average_source,by('COQUILHA 02').stock],[5,'tiny',10]);
+  assert.deepEqual([by('COQUILHA 03').monthly,by('COQUILHA 03').average_source,by('COQUILHA 03').need],[40,'planilha',100]);
+  assert.deepEqual([by('NR 10').supplier,by('NR 10').need,by('NR 10').monthly],[true,null,20.8]);
+  const update=coverageWorkbook([[1,'Hélice sem cadastro',1,'HR X','COQUILHA 03',300]]);
+  assert.equal((await loadBrutoPlanilha(update,{actor:'pcp',fileName:'PCP2.xlsm',preview:false})).version,2);
+  analysis=await getBrutoAnalysis();
+  assert.deepEqual([by('COQUILHA 03').monthly,by('COQUILHA 03').need,analysis.planilha.fileName],[300,600,'PCP2.xlsm']);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='BRUTO_PLANILHA'")).rows[0].total,2);
+});
