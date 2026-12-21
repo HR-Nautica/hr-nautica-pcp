@@ -198,13 +198,13 @@ export function parseCoverageSheet(buffer) {
 
 // Média por hélice: a do Tiny no ERP; sem ela, a da planilha. Hélice da planilha ainda sem cadastro entra só pela planilha.
 export function mergePlanilhaAverages(items, planilha) {
-  if (!planilha) return { items: items.map(item => ({ ...item, average_source: 'tiny' })), links: {} };
+  if (!planilha) return { items: items.map(item => ({ ...item, average_source: item.average_source ?? 'tiny' })), links: {} };
   const bySku = new Map(planilha.helices.map(entry => [normalizeIdentifier(entry.sku), entry]));
   const merged = items.map(item => {
     const entry = bySku.get(normalizeIdentifier(item.primary_sku));
     const known = item.monthly_average !== null && item.monthly_average !== undefined;
     // Sem média do Tiny, a hélice usa média, cobertura virtual e Colocar OP da aba Cobertura.
-    return known || !entry || entry.monthly === null ? { ...item, average_source: 'tiny' }
+    return known || !entry || entry.monthly === null ? { ...item, average_source: item.average_source ?? 'tiny' }
       : { ...item, monthly_average: entry.monthly, coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null,
         prio2: entry.prio2 ?? null, stock_one_quantity: entry.stock_one ?? null, average_source: 'planilha' };
   });

@@ -39,6 +39,56 @@ export async function saveCoverageParameters(input, actor) {
   });
 }
 
+// Fonte da média de venda das hélices (pedido do responsável em 21/12/2026: usar a planilha por ~3 meses,
+// enquanto o Tiny está desatualizado). "planilha" = média da aba Cobertura carregada na Análise de Brutos;
+// estoque físico e vendido continuam do Tiny. Vale para análise, quadro, brutos, buchas e sugestão de OP.
+const AVERAGE_SOURCE_KEY = 'hrn_helice_average_source_v1';
+const PLANILHA_KEY = 'hrn_bruto_planilha_v1';
+async function readAverageSource(client) {
+  const row = (await client.query('SELECT value,version FROM public.app_state WHERE key=$1', [AVERAGE_SOURCE_KEY])).rows[0];
+  const planilha = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [PLANILHA_KEY])).rows[0];
+  const sheet = planilha ? JSON.parse(planilha.value) : null;
+  // Sem escolha salva: planilha quando as médias da planilha estão carregadas (pedido de 21/12/2026), senão Tiny.
+  const value = row ? JSON.parse(row.value) : { source: sheet ? 'planilha' : 'tiny' };
+  return { source: value.source === 'planilha' ? 'planilha' : 'tiny', changedAt: value.changedAt ?? null, changedBy: value.changedBy ?? null, reviewAt: value.reviewAt ?? null,
+    version: row ? Number(row.version) : 0, sheet, planilha: sheet ? { fileName: sheet.file_name, importedAt: sheet.imported_at, helices: sheet.helices?.length ?? 0 } : null };
+}
+// Substitui a média do Tiny pela da planilha nas hélices que estão na aba Cobertura (as demais seguem com o Tiny).
+async function applyAverageSource(client, items) {
+  const setting = await readAverageSource(client);
+  for (const item of items) item.average_source = 'tiny';
+  if (setting.source !== 'planilha' || !setting.sheet) return setting;
+  const normalize = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
+  const bySku = new Map((setting.sheet.helices ?? []).filter(entry => entry.monthly !== null && entry.monthly !== undefined).map(entry => [normalize(entry.sku), entry.monthly]));
+  for (const item of items) {
+    const monthly = bySku.get(normalize(item.primary_sku));
+    if (monthly === undefined) continue;
+    item.tiny_monthly_average = item.monthly_average ?? null;
+    item.monthly_average = monthly;
+    item.average_source = 'planilha';
+  }
+  return setting;
+}
+export async function saveAverageSource(input, actor) {
+  const source = input?.source, expected = input?.version;
+  if (!['tiny', 'planilha'].includes(source)) throw new CatalogError('Fonte da média inválida.');
+  if (!Number.isInteger(expected) || expected < 0) throw new CatalogError('Versão inválida.');
+  if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.');
+  return transaction(async client => {
+    const current = await readAverageSource(client);
+    if (source === 'planilha' && !current.sheet) throw new CatalogError('Carregue as médias da planilha antes (Análise de Produção → Brutos → Atualizar médias pela planilha).', 'AVERAGE_PLANILHA_MISSING', 409);
+    const now = new Date(), review = new Date(now); review.setMonth(review.getMonth() + 3);
+    const value = JSON.stringify({ source, changedAt: now.toISOString(), changedBy: actor, reviewAt: source === 'planilha' ? review.toISOString().slice(0, 10) : null });
+    const changed = expected === 0
+      ? await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO NOTHING RETURNING version', [AVERAGE_SOURCE_KEY, value])
+      : await client.query('UPDATE public.app_state SET value=$2,version=version+1,updated_at=clock_timestamp() WHERE key=$1 AND version=$3 RETURNING version', [AVERAGE_SOURCE_KEY, value, expected]);
+    if (!changed.rowCount) throw new CatalogError('A fonte da média foi alterada por outro usuário. Recarregue a análise.', 'AVERAGE_SOURCE_CONFLICT', 409);
+    await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [AVERAGE_SOURCE_KEY, 'AVERAGE_SOURCE', changed.rows[0].version, value, actor]);
+    const { sheet, ...result } = await readAverageSource(client);
+    return result;
+  });
+}
+
 export async function getHeliceAnalysis() {
   return withConnection(async client => {
     const settings = await readSettings(client);
@@ -50,7 +100,8 @@ export async function getHeliceAnalysis() {
       FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
       WHERE i.status='active' AND i.item_type='Hélice usinada' ORDER BY i.primary_sku_normalized,i.id`)).rows;
     await attachTinyStockMetrics(client, items);
-    return { ...settings, ordersAvailable: true, items: rankHeliceCoverage(items.map(item => calculateHeliceCoverage(item, settings.parameters))) };
+    const { sheet, ...averageSource } = await applyAverageSource(client, items);
+    return { ...settings, averageSource, ordersAvailable: true, items: rankHeliceCoverage(items.map(item => calculateHeliceCoverage(item, settings.parameters))) };
   });
 }
 
@@ -83,6 +134,7 @@ async function loadOrderPlan(client,productId,quantity){
   const product=(await client.query('SELECT * FROM public.master_items WHERE id=$1',[productId])).rows[0];
   if(product.item_type!=='Hélice usinada')throw new CatalogError('Somente hélices usinadas podem abrir esta OP.');
   await attachTinyStockMetrics(client,[product]);
+  await applyAverageSource(client,[product]);
   const settings=await readSettings(client),analysis=calculateHeliceCoverage(product,settings.parameters);
   const raws=(await client.query(`SELECT child.id,child.primary_sku,child.unit,child.status,
     bool_and(b.link_status='active' AND b.quantity>0 AND b.unit=child.unit) AS valid_bom,
