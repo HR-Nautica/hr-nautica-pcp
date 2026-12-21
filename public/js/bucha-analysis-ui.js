@@ -45,7 +45,8 @@ async function renderBuchaAnalysis() {
   const saved = data.updatedAt ? 'Salvo por ' + (data.updatedBy ?? '') + ' em ' + new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + '.' : 'Valor padrão, ainda não salvo.';
   host.innerHTML = '<section class="pb-summary ba-summary" aria-label="Resumo das buchas">'
     + '<div class="stock-stat"><small>Estoque (finalizada) ' + infoIcon(tips.finalizada, 'Estoque') + '</small><strong>' + buPieces(total('finalizada')) + ' pç</strong></div>'
-    + '<div class="stock-stat"><small>Em produção ' + infoIcon('Usinagem ' + buPieces(total('usinagem')) + ' · Vulcanização ' + buPieces(total('vulcanizacao')) + ' · Em retrabalho ' + buPieces(total('retrabalho')), 'Em produção') + '</small><strong>' + buPieces(total('in_production')) + ' pç</strong></div>'
+    + '<div class="stock-stat"><small>OP em aberto ' + infoIcon('OPs de bucha em Usinagem (na planilha: OP em aberto, ENTREGUE vazio).', 'OP em aberto') + '</small><strong>' + buPieces(total('usinagem')) + ' pç</strong></div>'
+    + '<div class="stock-stat"><small>Vulcanização · retrabalho ' + infoIcon('Peças em Vulcanização (Para vulcanizar) e Em retrabalho. Em produção total: ' + buPieces(total('in_production')) + ' pç.', 'Vulcanização e retrabalho') + '</small><strong>' + buPieces(total('vulcanizacao')) + ' · ' + buPieces(total('retrabalho')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Consumo mensal ' + infoIcon(tips.consumption, 'Consumo mensal') + '</small><strong>' + buPieces(total('consumption')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>A produzir ' + infoIcon(tips.need, 'A produzir') + '</small><strong>' + buPieces(total('need')) + ' pç</strong></div></section>'
     + '<section class="query-toolbar ba-toolbar"><div class="ba-bar">'
@@ -56,7 +57,7 @@ async function renderBuchaAnalysis() {
     + (pending.length ? infoIcon(pending.join(' '), 'Cargas pendentes', 'warn') : '') + infoIcon(sources, 'Origem dos dados')
     + '<span class="ba-status" id="bu-status" role="status" aria-live="polite"></span></div></section>'
     + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Buchas" tabindex="0"><table class="ba-table"><thead><tr>'
-    + [['Prio.', ''], ['Bucha', ''], ['Finalizada', tips.finalizada], ['Em produção', tips.in_production], ['Consumo mensal', tips.consumption], ['Cobertura', tips.coverage], ['Cob. virtual', tips.virtual], ['Nec. crítica', tips.critical], ['Sugestão OP', tips.need]]
+    + [['Prio.', ''], ['Bucha', ''], ['Finalizada', tips.finalizada], ['OP em aberto', 'OPs de bucha em Usinagem.'], ['Vulcanização', 'Peças em Vulcanização (Para vulcanizar).'], ['Em retrabalho', 'Peças em retrabalho.'], ['Consumo mensal', tips.consumption], ['Cobertura', tips.coverage], ['Cob. virtual', tips.virtual], ['Nec. crítica', tips.critical], ['Sugestão OP', tips.need]]
       .map(([label, tip], index) => '<th class="' + (index === 1 ? '' : 'stock-number') + '"><span class="ba-th"><span>' + label + '</span>' + infoIcon(tip, label) + '</span></th>').join('')
     + '<th><span class="sr-only">Ações</span></th></tr></thead><tbody id="bu-rows"></tbody></table></div>'
     + '<h3 class="bu-section">Latão das OPs em usinagem ' + infoIcon('Necessidade = peças das OPs em Usinagem × (comprimento da bucha + ' + settings.allowanceMm + ' mm de sobremetal). Barras de ' + settings.barMeters + ' m. Informe o estoque em metros e salve.', 'Latão') + '</h3>'
@@ -76,20 +77,19 @@ async function renderBuchaAnalysis() {
     $('bu-rows').innerHTML = rows.map(row => {
       const tone = row.urgent || (row.coverage !== null && row.coverage < 1) ? 'pb-danger' : row.coverage !== null && row.coverage < months ? 'pb-warn' : 'pb-calm';
       const action = row.registered && !row.issue ? '<button class="secondary" data-bu-op="' + escapeHtml(row.product_id) + '" data-code="' + escapeHtml(row.code) + '">' + (row.need > 0 ? 'Abrir OP de ' + buPieces(row.need) : 'Abrir OP') + '</button>' : infoIcon(row.issue, 'Pendência', 'warn');
-      const stages = 'Usinagem ' + buPieces(row.usinagem) + ' · Vulcanização ' + buPieces(row.vulcanizacao) + ' · Em retrabalho ' + buPieces(row.retrabalho);
       const latao = (row.latao ?? []).map(item => item.diameter + ' × ' + item.length_mm + ' mm (' + item.pieces_per_bar + ' pç/barra)').join(' · ');
       return '<tr class="' + tone + '"><td class="stock-number"><span class="pb-rank">' + row.priority + '</span></td>'
         + '<td class="ba-name"><strong>' + escapeHtml(row.code) + '</strong>' + (row.urgent ? '<span class="ba-tag ba-tag--warn">urgente</span>' : '') + (row.registered ? '' : '<span class="ba-tag ba-tag--warn">sem cadastro</span>')
         + infoIcon((row.description ? row.description + '. ' : '') + (row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') + '.' : 'Sem hélice vinculada.') + (latao ? ' Latão: ' + latao + '.' : ''), 'Detalhes de ' + row.code) + '</td>'
         + '<td class="stock-number">' + buPieces(row.finalizada) + '</td>'
-        + '<td class="stock-number">' + buPieces(row.in_production) + infoIcon(row.in_production ? stages : '', 'Etapas') + '</td>'
+        + '<td class="stock-number">' + buPieces(row.usinagem) + '</td><td class="stock-number">' + buPieces(row.vulcanizacao) + '</td><td class="stock-number">' + buPieces(row.retrabalho) + '</td>'
         + '<td class="stock-number">' + buPieces(row.consumption) + '</td>'
         + '<td class="stock-number"><strong>' + buMonths(row.coverage) + '</strong></td>'
         + '<td class="stock-number">' + buMonths(row.virtual_coverage) + '</td>'
         + '<td class="stock-number">' + (row.critical ? buPieces(row.critical) : '—') + '</td>'
         + '<td class="stock-number"><strong>' + (row.need === null ? '—' : buPieces(row.need)) + '</strong></td>'
         + '<td class="row-actions">' + action + '</td></tr>';
-    }).join('') || '<tr><td colspan="10"><div class="compact-empty"><strong>Nenhuma bucha para os filtros escolhidos.</strong></div></td></tr>';
+    }).join('') || '<tr><td colspan="12"><div class="compact-empty"><strong>Nenhuma bucha para os filtros escolhidos.</strong></div></td></tr>';
     host.querySelectorAll('[data-bu-op]').forEach(button => {
       button.onclick = () => openBuchaOrderModal(data.rows.find(row => row.code === button.dataset.code), months);
     });
@@ -129,7 +129,7 @@ async function renderBuchaAnalysis() {
 function openBuchaOrderModal(row, months) {
   const requestId = buRequestId();
   openModal('Abrir OP de bucha · ' + row.code, 'BUCHAS', '<p><strong>' + escapeHtml(row.code) + '</strong><br><small>' + escapeHtml(row.description ?? '') + '</small></p>'
-    + '<p class="order-suggestion">Finalizada ' + buPieces(row.finalizada) + ' · em produção ' + buPieces(row.in_production) + ' · consumo ' + buPieces(row.consumption) + ' pç/mês · sugestão para ' + buMonths(months) + ' meses: <strong>' + (row.need > 0 ? buPieces(row.need) + ' pç' : 'sem sugestão') + '</strong></p>'
+    + '<p class="order-suggestion">Finalizada ' + buPieces(row.finalizada) + ' · OP em aberto ' + buPieces(row.usinagem) + ' · vulcanização ' + buPieces(row.vulcanizacao) + ' · retrabalho ' + buPieces(row.retrabalho) + ' · consumo ' + buPieces(row.consumption) + ' pç/mês · sugestão para ' + buMonths(months) + ' meses: <strong>' + (row.need > 0 ? buPieces(row.need) + ' pç' : 'sem sugestão') + '</strong></p>'
     + '<div class="po-qty-line"><label>Quantidade a produzir<input name="quantity" type="number" min="1" step="1" required value="' + (row.need > 0 ? row.need : '') + '"></label><p class="po-months" id="bu-months-out" role="status" aria-live="polite"></p></div>'
     + '<p class="analysis-hint">A OP começa em Usinagem e segue para Vulcanização e Em retrabalho. Ao apontar Em retrabalho, as aprovadas entram no estoque (Finalizada).</p>', async form => {
     const quantity = Number(form.get('quantity'));
