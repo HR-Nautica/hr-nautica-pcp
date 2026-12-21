@@ -20,6 +20,24 @@ async function downloadPurchaseOrder(order) {
 }
 
 // Tela de geração: itens NR com Comprar > 0 na ordem de prioridade; quantidades editáveis.
+// Uma planilha só com todos os itens pendentes das OCs em aberto do fornecedor.
+async function downloadOpenPurchaseOrders(supplier = 'Brandex') {
+  const response = await fetch('/api/catalog/purchase-orders/open/export?supplier=' + encodeURIComponent(supplier));
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || 'Não foi possível gerar a lista de OCs em aberto.');
+  }
+  const name = /filename="?([^";]+)"?/.exec(response.headers.get('Content-Disposition') || '')?.[1] || `OCs-em-aberto-${supplier}.xlsx`;
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function renderPurchaseOrderCreate() {
   const host = $('content');
   $('page-actions').innerHTML = '<button class="secondary" id="po-back">Voltar</button>';
@@ -77,8 +95,10 @@ async function renderPurchaseOrders() {
   const { items } = await request('/api/catalog/purchase-orders');
   if (document.querySelector('nav button.active')?.dataset.page !== 'purchase-orders') return;
   const host = $('content');
-  $('page-actions').innerHTML = '<button id="po-new">Gerar ordem de compra</button>';
+  const open = items.filter(order => ['open', 'partial'].includes(order.status) && order.supplier.name.toLowerCase() === 'brandex');
+  $('page-actions').innerHTML = `<button id="po-open-list" ${open.length ? '' : 'class="secondary"'}>Lista de OCs em aberto · Brandex (${open.length})</button><button class="secondary" id="po-new">Gerar ordem de compra</button>`;
   $('po-new').onclick = () => renderPurchaseOrderCreate();
+  $('po-open-list').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify(`Lista com ${open.length} OCs em aberto baixada.`)).catch(error => notify(error.message, true));
   host.innerHTML = items.length ? items.map(order => {
     const total = order.lines.reduce((sum, line) => sum + line.quantity, 0), received = order.lines.reduce((sum, line) => sum + line.received_quantity, 0);
     return `<section class="card op-panel po-card">
