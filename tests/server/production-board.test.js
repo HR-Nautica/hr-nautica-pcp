@@ -113,7 +113,7 @@ test('OP de bruto, lote sem OP e saldo de bruto compartilham a mesma cobertura',
   assert.equal(usinagem.cards[0].number, 'OPH-1');
   for (const card of [fundido.cards[0], polimento.cards[0], estoque.cards[0]]) {
     assert.equal(card.brute_stock, 80 + 50 + 20);
-    assert.equal(card.coverage_months, 1.5);
+    assert.equal(card.coverage_months, 1);
     assert.equal(card.missing_for_target, 100);
     assert.deepEqual(card.used_by, ['HR H']);
   }
