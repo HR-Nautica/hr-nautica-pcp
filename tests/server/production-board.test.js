@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { boardStageOf, buildProductionBoard, parseProductionWorkbook, standardRouting, PRODUCTION_STAGES } from '../../server/production-board.js';
+import { boardStageOf, brutoRouting, buildProductionBoard, parseProductionWorkbook, standardRouting, PRODUCTION_STAGES } from '../../server/production-board.js';
 import { prio2FromStock } from '../../server/helice-coverage.js';
 
 const STAGE_HEADERS = ['1 - Produzindo Fundido', '2 - Polimento', '3 -Estoque Bruto (CODAN)', '4 - CODAN \nUsinagem', '5 - Estoque Usinado', '6 - Pintura', '7 - Embuchamento', '8 - Gravação', '9 - Finalizado'];
@@ -74,7 +74,7 @@ test('prioridade na etapa considera as peças do mesmo item nas etapas mais avan
   const late = polishing.find(card => card.number === 'A2');
   assert.equal(late.ahead, 220 + 348 + 10);
   assert.equal(late.stage_priority, prio2FromStock(73 + 578, 829.2, 'A'));
-  const brute = polishing.find(card => card.kind === 'bruto');
+  const brute = polishing.find(card => card.kind === 'bruto_lot');
   assert.equal(brute.coverage_months, 0.3);
   assert.equal(brute.missing_for_target, Math.ceil(829.2 * 2 - 300));
   assert.equal(board.stages[7].cards[0].stage_priority, 0);
@@ -90,4 +90,37 @@ test('item sem dados do Tiny fica sem prioridade e vai para o fim da fila', () =
     brutoLots: []
   });
   assert.deepEqual(board.stages[0].cards.map(card => [card.number, card.stage_priority]), [['A', 0.5], ['N', null]]);
+});
+
+test('OP de bruto, lote sem OP e saldo de bruto compartilham a mesma cobertura', () => {
+  const routing = standardRouting();
+  const bruteRouting = brutoRouting();
+  const items = [{ id: 'H', primary_sku: 'HR H', description: 'H', stock_one_quantity: 10, monthly_average: 100, raw_products: [{ id: 'B', sku: 'INJETADA' }] }];
+  const board = buildProductionBoard({
+    items,
+    orders: [
+      { id: 'OB', kind: 'bruto', number: 'OPB-000001', product_id: 'B', sku: 'INJETADA', description: 'Injetada', status: 'open', completed_stage_count: 0, routing: bruteRouting, remaining_quantity: 50 },
+      { id: 'OBC', kind: 'bruto', number: 'OPB-000002', product_id: 'B', sku: 'INJETADA', description: 'Injetada', status: 'completed', finished_at: new Date().toISOString(), finished_quantity: 30, completed_stage_count: 2, routing: bruteRouting, remaining_quantity: 0 },
+      { id: 'OH', number: 'OPH-1', product_id: 'H', sku: 'HR H', description: 'H', status: 'open', completed_stage_count: 3, start_stage_count: 3, routing, remaining_quantity: 5 }
+    ],
+    brutoLots: [{ id: 'L', number: 'LB-0001', code: 'INJETADA', description: 'INJETADA', stage: 2, quantity: 20, status: 'open' }],
+    brutoProducts: [{ id: 'B', primary_sku: 'Injetada', description: 'Injetada', physical_quantity: '80' }]
+  });
+  const [fundido, polimento, estoque, usinagem] = board.stages;
+  assert.deepEqual(fundido.cards.map(card => [card.kind, card.number]), [['bruto', 'OPB-000001']]);
+  assert.deepEqual(polimento.cards.map(card => card.kind), ['bruto_lot']);
+  assert.deepEqual(estoque.cards.map(card => [card.kind, card.pieces]), [['bruto_stock', 80]]);
+  assert.equal(usinagem.cards[0].number, 'OPH-1');
+  for (const card of [fundido.cards[0], polimento.cards[0], estoque.cards[0]]) {
+    assert.equal(card.brute_stock, 80 + 50 + 20);
+    assert.equal(card.coverage_months, 1.5);
+    assert.equal(card.missing_for_target, 50);
+    assert.deepEqual(card.used_by, ['HR H']);
+  }
+  assert.equal(board.unmapped.length, 0);
+});
+
+test('roteiro de bruto termina no polimento', () => {
+  assert.deepEqual(brutoRouting().map(step => [step.code, step.name]), [['PCP-01', 'Produzindo fundido'], ['PCP-02', 'Polimento']]);
+  assert.equal(boardStageOf({ kind: 'bruto', status: 'completed', completed_stage_count: 2, routing: brutoRouting() }), null);
 });

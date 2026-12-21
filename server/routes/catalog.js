@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { executeHeliceOrder } from '../helice-order-execution.js';
-import { getProductionBoard, importProductionLots } from '../production-board.js';
+import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder } from '../production-board.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
 
@@ -15,6 +15,17 @@ router.use(admin);
 router.get('/board/helices', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getProductionBoard() }); } catch (error) { reply(error, res, next); }
 });
+router.get('/board/brutos/products', async (_req, res, next) => {
+  try { res.json({ ok: true, items: await listBrutoProducts() }); } catch (error) { reply(error, res, next); }
+});
+router.post('/board/brutos/orders', async (req, res, next) => {
+  try { res.status(201).json({ ok: true, ...await openBrutoOrder(req.body?.productId, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+for (const preview of [true, false]) {
+  router.post(preview ? '/board/brutos/convert/preview' : '/board/brutos/convert', async (req, res, next) => {
+    try { res.json({ ok: true, ...await convertBrutoLots({ preview, expectedPlan: req.body?.expectedPlan }, actor(req)) }); } catch (error) { reply(error, res, next); }
+  });
+}
 for (const preview of [true, false]) {
   router.post(preview ? '/board/helices/import/preview' : '/board/helices/import', async (req, res, next) => {
     try {
