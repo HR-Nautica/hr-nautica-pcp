@@ -91,7 +91,8 @@ async function renderBrutoAnalysis() {
     $('ba-rows').innerHTML = sorted(rows).map(row => {
       const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
       // NR: botão igual ao Abrir OP; a janela mostra quantos meses a quantidade cobre.
-      const action = row.supplier ? (row.need > 0 ? (row.registered && !row.issue ? `<button class="secondary" data-bruto-po="${escapeHtml(row.key)}">Gerar OC de ${brutoPieces(row.need)}</button>` : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`) : '')
+      // NR cadastrado: botão sempre disponível; com sugestão, já mostra a quantidade.
+      const action = row.supplier ? (row.registered && !row.issue ? `<button class="secondary" data-bruto-po="${escapeHtml(row.key)}">${row.need > 0 ? `Gerar OC de ${brutoPieces(row.need)}` : 'Gerar OC'}</button>` : `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>`)
         : row.need > 0 && row.registered && !row.issue
         ? `<button class="secondary" data-bruto-op="${escapeHtml(row.product_id)}" data-quantity="${row.need}">Abrir OP de ${brutoPieces(row.need)}</button>`
         : row.need > 0 ? `<small class="ba-issue">${escapeHtml(row.issue ?? '')}</small>` : '';
