@@ -118,11 +118,6 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ba-menu > summary { color: var(--text); background: transparent; }
 .bu-section { margin: 24px 0 8px; font-size: 16px; display: flex; align-items: center; gap: 4px; }
 .ba-summary:has(.stock-stat:nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.average-source { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 12px 16px; margin-bottom: 16px; }
-.average-source-label { font-weight: 700; }
-.average-source-options { display: inline-flex; gap: 6px; }
-.average-source-options button { min-height: 34px; padding: 0 14px; }
-.average-source-detail { font-size: 12px; color: var(--muted); }
 .la-buchas { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0; display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
 .la-buchas .check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .ba-table.la-list { min-width: 0; }
@@ -239,7 +234,6 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .helice-analysis-table .analysis-stock-state--warning { color: #ffbe7d; background: #4a2c10; }
 .analysis-legend::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--muted); }
 .analysis-filter.analysis-legend::before { margin-right: 0; }
-.analysis-table-caption .analysis-legend { margin-right: 16px; }
 .analysis-legend--danger::before { background: #e5484d; }
 .analysis-legend--warning::before { background: #f08c2e; }
 .analysis-legend--success::before { background: #2f9e6b; }
@@ -266,6 +260,26 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .pcp-table td strong { display: inline; }
 .pcp-table .pcp-short, .sync-metric .pcp-short { color: #ffb2b8; font-weight: 700; }
 .sync-metric .pcp-warn { color: #ffbe7d; }
-#pcp-position { flex-basis: 100%; }
-#pcp-position:empty { display: none; }
 @media (max-width: 900px) { .pcp-slots { grid-template-columns: 1fr; } }
+/* Análise de Hélices — versão enxuta: totais, uma barra de controles e explicações em ícones. */
+#page-subtitle:empty { display: none; }
+.helice-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.helice-summary .stock-stat strong { font-variant-numeric: tabular-nums; }
+.helice-toolbar .ba-search { margin: 0; }
+.helice-average { display: flex; align-items: end; }
+.helice-average label { margin: 0; }
+.helice-average .ba-info { align-self: end; margin-bottom: 13px; }
+.ba-bar .analysis-columns > summary { display: flex; align-items: center; min-height: 44px; gap: 4px; }
+.ba-bar .analysis-column-panel { z-index: 20; top: calc(100% + 6px); }
+.helice-filters { display: flex; align-items: center; gap: 4px; margin-bottom: 12px; }
+.helice-analysis-table .ba-th { width: 100%; }
+.helice-analysis-table .ba-th .stock-sort { min-width: 0; gap: 6px; justify-content: flex-start; }
+.helice-analysis-table th.stock-number .ba-th { justify-content: flex-end; }
+.helice-analysis-table th.stock-number .stock-sort { justify-content: flex-end; text-align: right; }
+.helice-toolbar .ba-count { align-self: end; line-height: 44px; }
+.coverage-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.coverage-fields label { margin: 0; display: flex; flex-direction: column; justify-content: space-between; }
+.coverage-fields label > span { display: flex; align-items: center; }
+#coverage-save-status { margin: 12px 0 0; color: var(--danger); }
+#coverage-save-status:empty { display: none; }
+@media (max-width: 600px) { .helice-filters { align-items: start; } }

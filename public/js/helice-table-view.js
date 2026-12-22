@@ -19,5 +19,15 @@
     const selected = value === null ? essential : String(value).split(',');
     return allowed.filter(key => ['general_priority','description'].includes(key) || selected.includes(key));
   }
-  root.HeliceTableView = {stockStatus,visibleColumns,essential};
+  // Totais do topo. Produção soma o mesmo valor da coluna; dado ausente não vira zero.
+  function totals(items) {
+    const sum = values => values.reduce((total, value) => total + value, 0);
+    const sold = items.map(item => number(item.expected_outgoing_quantity)).filter(value => value !== null);
+    return {
+      production: sum(items.map(item => number(item.incoming_quantity) ?? 0)),
+      waiting: sum(items.flatMap(item => item.open_orders ?? []).filter(order => order.status === 'waiting').map(order => number(order.remaining_quantity) ?? 0)),
+      sold: sold.length ? sum(sold) : null, withoutSold: items.length - sold.length
+    };
+  }
+  root.HeliceTableView = {stockStatus,totals,visibleColumns,essential};
 })(typeof window==='undefined'?globalThis:window);
