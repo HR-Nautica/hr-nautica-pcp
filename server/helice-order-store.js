@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { calculateStockPlanning } from './stock-planning.js';
+import { currentBuchaOrder } from './production-stages.js';
 
 // Registros versionados no PostgreSQL existente. Esta chave não admite escrita pela API genérica.
 export const HELICE_ORDER_PREFIX = 'hrn_helice_order_v1:';
 export async function readHeliceOrders(client, productIds = null) {
   const result = await client.query(`SELECT value FROM public.app_state WHERE key LIKE 'hrn_helice_order_v1:%'
     ${productIds ? "AND value::jsonb->>'product_id'=ANY($1::text[])" : ''} ORDER BY key`, productIds ? [productIds] : []);
-  return result.rows.map(row => typeof row.value === 'string' ? JSON.parse(row.value) : row.value)
+  return result.rows.map(row => currentBuchaOrder(typeof row.value === 'string' ? JSON.parse(row.value) : row.value))
     .sort((a,b)=>(b.completed_stage_count||0)-(a.completed_stage_count||0)||a.number.localeCompare(b.number));
 }
 export async function attachHeliceOrders(client, items) {

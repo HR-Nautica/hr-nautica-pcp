@@ -100,6 +100,9 @@ function heliceOrderTotals({ root, totals }) {
 }
 
 async function renderHeliceOrders(selectedId) {
+  // Buchas abrem no quadro por etapa; a lista fica em "Ver em lista".
+  const board = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas' && buchaOrdersView === 'board';
+  if (board && !selectedId) return renderBuchaBoard();
   const { items } = await request('/api/catalog/orders/helices');
   const page = document.querySelector('nav button.active')?.dataset.page;
   if (!['orders-helices', 'orders-brutos', 'orders-buchas'].includes(page)) return;
@@ -108,11 +111,13 @@ async function renderHeliceOrders(selectedId) {
   const kindOf = item => item.kind === 'bruto' || item.kind === 'bucha' ? item.kind : 'helice';
   const host = $('content');
   const groups = groupHeliceOrders(items.filter(item => kindOf(item) === (brute ? 'bruto' : bushing ? 'bucha' : 'helice')));
-  $('page-actions').innerHTML = bushing ? '<button class="secondary" id="orders-to-analysis">Analisar buchas</button>' : brute ? '<button class="secondary" id="orders-to-analysis">Quadro de prioridades</button>'
+  $('page-actions').innerHTML = bushing ? '<button class="secondary" id="orders-to-board">Ver quadro</button><button class="secondary" id="orders-to-analysis">Analisar buchas</button>' : brute ? '<button class="secondary" id="orders-to-analysis">Quadro de prioridades</button>'
     : '<button class="secondary" id="orders-to-analysis">Analisar hélices</button>';
   $('orders-to-analysis').onclick = () => navigateErpPage(bushing ? 'analysis-buchas' : brute ? 'board-helices' : 'analysis-helice');
+  if (bushing) $('orders-to-board').onclick = () => { buchaOrdersView = 'board'; render(); };
   let search = '', status = '';
   const showList = () => {
+    if (board) return render();
     host.innerHTML = `<section class="query-toolbar op-filters"><div class="query-top">
       <label>Buscar ordem<input id="op-search" type="search" placeholder="Número, produto ou SKU"></label>
       <label>Situação do lote<select id="op-status"><option value="">Todas</option>${Object.entries(heliceOrderStatuses).map(([key, label]) =>
@@ -165,7 +170,9 @@ function showHeliceOrder(order, group, showList, openOrder) {
   const reports = new Map(events.filter(event => event.action === 'report').map(event => [event.stage_index, event]));
   const related = group.lots.filter(item => item.id !== order.id);
   const stage = order.routing[order.completed_stage_count];
-  const canReport = order.status === 'open' && stage;
+  const awaiting = order.kind === 'bucha' && order.status === 'open' && stage?.code === 'BUC-00';
+  const canHold = order.kind === 'bucha' && order.status === 'open' && stage?.code === 'BUC-01' && !reports.size;
+  const canReport = order.status === 'open' && stage && !awaiting;
   const waiting = order.status === 'waiting';
   const host = $('content');
   host.innerHTML = `<article class="op-detail">
@@ -183,16 +190,18 @@ function showHeliceOrder(order, group, showList, openOrder) {
       <div><small>Depois desta etapa</small><strong>${escapeHtml(order.routing[order.completed_stage_count + 1]?.name ?? (order.kind === 'bruto' ? 'Entrada no estoque do bruto' : order.kind === 'bucha' ? 'Finalizada (entrada no estoque)' : 'Conclusão do lote'))}</strong></div>
       <div class="op-current-actions">
         <a href="#op-route" class="op-route-link">Ver todas as etapas</a>
+        ${canHold ? '<button type="button" class="secondary" id="op-hold">Voltar para aguardando matéria-prima</button>' : ''}
+        ${awaiting ? '<button type="button" id="op-start">Iniciar usinagem</button>' : ''}
         ${canReport || waiting ? `<button type="button" id="op-open-execution" aria-haspopup="dialog">${waiting ? 'Liberar lote' : 'Registrar etapa'}</button>` : ''}
       </div>
     </section>` : ''}
-    ${canReport || waiting ? heliceExecutionForm(order, stage) : order.status === 'open' ?
+    ${canReport || waiting ? heliceExecutionForm(order, stage) : order.status === 'open' && !awaiting ?
       '<p class="card op-panel">Esta OP foi aberta sem roteiro cadastrado. A execução requer uma ordem com roteiro.</p>' : ''}
     <section class="card op-panel" id="op-route" tabindex="-1"><h3>Etapas deste lote</h3>
       ${order.routing.length ? `<ol class="op-stages">${order.routing.map((step, index) => {
         const event = reports.get(index);
         const done = index < order.completed_stage_count;
-        const label = done ? (event ? 'Apontada' : index < (order.start_stage_count ?? 0) ? 'Antes desta OP' : order.origin?.type === 'planilha' || order.origin?.type === 'lote_bruto' ? 'Antes da carga inicial' : 'Cumprida no lote de origem') :
+        const label = done ? (event ? 'Apontada' : index < (order.start_stage_count ?? 0) ? 'Antes desta OP' : event === undefined && events.some(entry => entry.action === 'start' && entry.stage_index === index) ? 'Liberada' : order.origin?.type?.startsWith('planilha') || order.origin?.type === 'lote_bruto' ? 'Antes da carga inicial' : 'Cumprida no lote de origem') :
           ['completed', 'cancelled'].includes(order.status) ? 'Não executada' : index === order.completed_stage_count ? (waiting ? 'Em espera' : 'Etapa atual') : 'Pendente';
         const current = index === order.completed_stage_count && !['completed', 'cancelled'].includes(order.status);
         return `<li class="${current ? 'op-stage-current' : ''}" ${current ? 'aria-current="step"' : ''}><div class="op-stage-name"><span class="op-stage-number">${index + 1}</span>
@@ -201,6 +210,7 @@ function showHeliceOrder(order, group, showList, openOrder) {
           ${event ? `<p class="op-stage-counts">
             <span class="op-approved">${helicePieces(event.approved)} aprovadas</span>
             <span class="op-scrap">${helicePieces(event.scrap)} em refugo</span>
+            ${event.rework ? `<span class="op-waiting">${helicePieces(event.rework)} em retrabalho</span>` : ''}
             <span class="op-waiting">${helicePieces(event.waiting)} em espera</span>
           </p><p class="op-stage-audit">${event.approved ? 'Aprovado por' : 'Apontado por'} <strong>${escapeHtml(event.actor)}</strong>
             · <time datetime="${escapeHtml(event.at)}">${escapeHtml(heliceOrderDate(event.at))}</time></p>` : ''}
@@ -215,20 +225,24 @@ function showHeliceOrder(order, group, showList, openOrder) {
       ${['bruto', 'bucha'].includes(order.kind) ? `<details open><summary>Entrada no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'do bruto'}</summary>${events.some(event => event.stock_credit) ?
         `<ul>${events.filter(event => event.stock_credit).map(event => `<li>${escapeHtml(event.stock_credit.sku)} · +${helicePieces(event.stock_credit.quantity)}
           · saldo ${helicePieces(event.stock_credit.previous)} → ${helicePieces(event.stock_credit.current)}</li>`).join('')}</ul>` :
-        (order.kind === 'bucha' ? '<p>As peças aprovadas em Em retrabalho entram no estoque (Finalizada).</p>' : '<p>As peças aprovadas no polimento entram no estoque físico do bruto.</p>')}</details>${order.kind === 'bucha' ? `<details open><summary>Baixa de latão</summary>${events.some(event => event.latao) ?
+        (order.kind === 'bucha' ? '<p>As peças aprovadas na última etapa entram no estoque (Finalizada).</p>' : '<p>As peças aprovadas no polimento entram no estoque físico do bruto.</p>')}</details>${order.kind === 'bucha' ? `<details open><summary>Baixa de latão</summary>${events.some(event => event.latao) ?
         `<ul>${events.filter(event => event.latao).flatMap(event => event.latao).map(item => `<li>${escapeHtml(item.sku ?? item.diameter)} · −${helicePieces(item.meters)} m · ${item.current === null ? 'estoque não informado' : `estoque ${helicePieces(item.previous)} → ${helicePieces(item.current)} m`}</li>`).join('')}</ul>` : '<p>O latão usado sai do estoque quando este lote é finalizado.</p>'}</details>` : ''}` : `<details id="op-materials"><summary>Consultar BOM e estoque atual</summary><div id="op-bom" role="status"></div></details>
       <details><summary>Baixa de bruto na abertura</summary>${order.consumption.length ?
         `<ul>${order.consumption.map(line => `<li>${escapeHtml(line.sku)} · ${helicePieces(line.quantity)} ${escapeHtml(line.unit)}
           · saldo ${helicePieces(line.previous)} → ${helicePieces(line.current)}</li>`).join('')}</ul>` :
         '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>`}
       ${events.length ? `<ul class="op-history">${[...events].reverse().map(event => `<li>
-        <strong>${event.action === 'release' ? 'Lote liberado' : escapeHtml(event.step.name)}</strong>
+        <strong>${event.action === 'release' ? 'Lote liberado' : event.action === 'start' ? 'Usinagem iniciada' : event.action === 'hold' ? 'Voltou para aguardando matéria-prima' : event.action === 'cancel' ? 'Lote cancelado' : escapeHtml(event.step.name)}</strong>
         <small>${escapeHtml(event.actor)} · ${escapeHtml(heliceOrderDate(event.at))}</small>
         ${event.location ? `<p>Estoque temporário · ${escapeHtml(event.location)}${event.child_number ? ` · ${escapeHtml(event.child_number)}` : ''}</p>` : ''}
+        ${event.held ? `<p>${helicePieces(event.held)} peças continuam aguardando matéria-prima · ${escapeHtml(event.child_number)}</p>` : ''}
+        ${event.rework ? `<p>${helicePieces(event.rework)} peças para retrabalho · ${escapeHtml(event.rework_number)}</p>` : ''}
         ${event.notes ? `<p>${escapeHtml(event.notes)}</p>` : ''}</li>`).join('')}</ul>` : ''}
     </section>
   </article>`;
   $('op-back').onclick = showList;
+  if ($('op-start')) $('op-start').onclick = () => openBuchaStart(order);
+  if ($('op-hold')) $('op-hold').onclick = () => openBuchaHold(order);
   const routeLink = host.querySelector('.op-route-link');
   if (routeLink) routeLink.onclick = event => {
     event.preventDefault();
@@ -269,8 +283,11 @@ async function loadHeliceOrderMaterials(bom, productId) {
   }
 }
 
+// Só peças com problema na Usinagem ou na Vulcanização da bucha vão para Em retrabalho.
+const canRework = order => order.kind === 'bucha' && order.status === 'open' && ['BUC-01', 'BUC-02'].includes(order.routing[order.completed_stage_count]?.code);
 function heliceExecutionForm(order, stage) {
   const waiting = order.status === 'waiting';
+  const rework = canRework(order);
   return `<dialog id="op-execution-dialog" aria-labelledby="op-execution-title" aria-describedby="op-execution-context">
   <form id="op-execution" class="op-panel">
     <h2 id="op-execution-title" tabindex="-1" autofocus>${waiting ? 'Liberar lote em espera' : 'Registrar etapa'}</h2>
@@ -279,11 +296,12 @@ function heliceExecutionForm(order, stage) {
       <span>${escapeHtml(order.number)} · ${helicePieces(order.remaining_quantity)} peças</span>
     </p>
     <p>${waiting ? `Local de espera: ${escapeHtml(order.waiting_location)}` :
-      'Informe quantas peças tiveram refugo ou ficaram em espera. As aprovadas são calculadas na hora.'}</p>
+      `Informe quantas peças tiveram refugo${rework ? ', vão para retrabalho' : ''} ou ficaram em espera. As aprovadas são calculadas na hora.`}</p>
     ${!waiting && ['bruto', 'bucha'].includes(order.kind) && !order.routing[order.completed_stage_count + 1] ? `<p class="analysis-hint">Esta é a última etapa: as peças aprovadas entram no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'físico do bruto'}.</p>` : ''}
-    ${waiting ? '<p class="analysis-hint">O lote volta para esta mesma etapa ao ser liberado.</p>' : `<div class="op-fields">
+    ${waiting ? '<p class="analysis-hint">O lote volta para esta mesma etapa ao ser liberado.</p>' : `<div class="op-fields${rework ? ' op-fields--4' : ''}">
       <label class="op-approved">Aprovadas · cálculo automático<input type="number" name="approved" value="${order.remaining_quantity}" readonly></label>
       <label class="op-scrap">Refugo<input type="number" name="scrap" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
+      ${rework ? `<label class="op-waiting">Retrabalho<input type="number" name="rework" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
       <label class="op-waiting">Em espera<input type="number" name="waiting" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
     </div><label id="op-location" hidden>Local do estoque temporário<input name="location" maxlength="100"></label>
     <p class="analysis-hint" id="op-allocation" role="status"></p>`}
@@ -305,12 +323,12 @@ function bindHeliceExecution(order) {
   $('op-open-execution').onclick = () => dialog.showModal();
   cancel.onclick = () => dialog.close();
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
-  const counts = () => ['approved', 'scrap', 'waiting'].map(key => form.elements.namedItem(key).valueAsNumber);
+  const counts = () => ['approved', 'scrap', 'waiting', 'rework'].map(key => form.elements.namedItem(key)?.valueAsNumber ?? 0);
   const update = () => {
     if (waiting) return;
-    const [, scrap, pending] = counts();
-    const remainder = order.remaining_quantity - scrap - pending;
-    const valid = [scrap, pending].every(value => Number.isSafeInteger(value) && value >= 0) && remainder >= 0;
+    const [, scrap, pending, rework] = counts();
+    const remainder = order.remaining_quantity - scrap - pending - rework;
+    const valid = [scrap, pending, rework].every(value => Number.isSafeInteger(value) && value >= 0) && remainder >= 0;
     form.elements.namedItem('approved').value = valid ? remainder : '';
     const location = form.elements.namedItem('location');
     $('op-location').hidden = !(pending > 0);
@@ -320,7 +338,7 @@ function bindHeliceExecution(order) {
     allocation.classList.toggle('op-scrap', !valid);
     allocation.textContent = valid
       ? `${helicePieces(order.remaining_quantity)} peças distribuídas.`
-      : `Informe quantidades inteiras. Refugo e espera, somados, não podem exceder ${helicePieces(order.remaining_quantity)} peças.`;
+      : `Informe quantidades inteiras. ${canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(order.remaining_quantity)} peças.`;
   };
   form.oninput = update;
   update();
@@ -332,8 +350,8 @@ function bindHeliceExecution(order) {
       const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       draft = { action: waiting ? 'release' : 'report', requestId, version: order.version, notes: values.get('notes') };
       if (!waiting) {
-        const [approved, scrap, pending] = counts();
-        Object.assign(draft, { approved, scrap, waiting: pending, location: values.get('location') });
+        const [approved, scrap, pending, rework] = counts();
+        Object.assign(draft, { approved, scrap, waiting: pending, ...(rework ? { rework } : {}), location: values.get('location') });
       }
     }
     busy = button.disabled = true;

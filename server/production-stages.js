@@ -28,9 +28,29 @@ export const BRUTO_MODEL_CODES = Object.freeze([
   'INJETADA'
 ]);
 
-// OP de bucha (decisão do responsável em 21/12/2026): Usinagem → Vulcanização → Em retrabalho → Finalizada.
-// Finalizada é o estoque físico: apontar "Em retrabalho" credita as aprovadas no saldo da bucha.
-export const BUCHA_STAGES = Object.freeze(['Usinagem', 'Vulcanização', 'Em retrabalho']);
-export function buchaRouting() {
-  return BUCHA_STAGES.map((name, index) => ({ id: null, sequence: index + 1, code: `BUC-${String(index + 1).padStart(2, '0')}`, name, instructions: null }));
+// OP de bucha (decisão do responsável em 22/12/2026): Aguardando matéria-prima → Usinagem → Vulcanização → Estoque.
+// Estoque é o saldo físico (Finalizada): apontar a última etapa credita as aprovadas.
+// Retrabalho não é etapa obrigatória: só as peças com problema viram um lote à parte, que depois segue o roteiro.
+export const BUCHA_STAGES = Object.freeze({
+  aguardando: { code: 'BUC-00', name: 'Aguardando matéria-prima' },
+  usinagem: { code: 'BUC-01', name: 'Usinagem' },
+  vulcanizacao: { code: 'BUC-02', name: 'Vulcanização' },
+  retrabalho: { code: 'BUC-03', name: 'Em retrabalho' }
+});
+const buchaSteps = stages => stages.map((stage, index) => ({ id: null, ...BUCHA_STAGES[stage], sequence: index + 1, instructions: null }));
+const resequence = routing => routing.map((item, index) => ({ ...item, sequence: index + 1 }));
+export const buchaRouting = () => buchaSteps(['aguardando', 'usinagem', 'vulcanizacao']);
+// Roteiro com um retrabalho encaixado logo após a etapa em que o problema apareceu.
+export const withRework = (routing, stageIndex) => resequence([...routing.slice(0, stageIndex + 1), ...buchaSteps(['retrabalho']), ...routing.slice(stageIndex + 1)]);
+export const withWaitingMaterial = routing => resequence([...buchaSteps(['aguardando']), ...routing]);
+export function buchaStageOf(order) {
+  if (!['open', 'waiting'].includes(order.status)) return null;
+  const code = order.routing?.[order.completed_stage_count]?.code;
+  return Object.keys(BUCHA_STAGES).find(stage => BUCHA_STAGES[stage].code === code) ?? null;
+}
+// OPs abertas até 22/12/2026 terminavam em "Em retrabalho" obrigatório: quem ainda não chegou lá passa a terminar na Vulcanização.
+export function currentBuchaOrder(order) {
+  if (order.kind !== 'bucha' || !['open', 'waiting'].includes(order.status)) return order;
+  const last = order.routing.length - 1;
+  return order.routing[last]?.code === BUCHA_STAGES.retrabalho.code && order.completed_stage_count < last ? { ...order, routing: order.routing.slice(0, last) } : order;
 }

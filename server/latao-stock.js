@@ -73,7 +73,7 @@ export async function adjustLataoStock(input, actor) {
 
 // Peças do lote que gastaram latão: tudo o que entrou menos o que foi separado em outros lotes (que baixam o seu). Refugo conta.
 export const lotPieces = order => Math.max(0, (order.quantity ?? order.remaining_quantity ?? 0)
-  - (order.events ?? []).filter(event => event.action === 'report').reduce((sum, event) => sum + (event.waiting ?? 0), 0));
+  - (order.events ?? []).reduce((sum, event) => sum + (event.waiting ?? 0) + (event.rework ?? 0) + (event.held ?? 0), 0));
 // Peças que já estavam usinadas na carga inicial (Para vulcanizar / Retrabalho): o latão saiu antes de o sistema controlar.
 export const alreadyMachined = root => root?.origin?.type === 'planilha_estoque';
 export function rootOrder(order, byId) {

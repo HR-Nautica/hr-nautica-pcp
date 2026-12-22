@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import { buildBuchaRows, parseBuchaSheet, validateBuchaSettings } from '../../server/bucha-analysis.js';
-import { buchaRouting } from '../../server/production-stages.js';
+import { buchaRouting, buchaStageOf, currentBuchaOrder, withRework } from '../../server/production-stages.js';
 
 export function buchaWorkbook() {
   const head = ['Cód', 'Descrição', 'Retrabalho', 'Para Vulcanizar', 'Finalizada', 'Total', 'OP em aberto', 'Total + OP', 'Consumo mensal', 'Sugestão OP', 'Qtd. OP', 'Nec. crítica', 'Urgente?', 'Cobertura', 'Chave', 'Ordem', null,
@@ -50,12 +50,12 @@ test('análise de bucha reproduz a planilha: sugestão em dezenas, necessidade c
   const parsed = parseBuchaSheet(buchaWorkbook());
   const products = [{ id: 'B1', primary_sku: 'HR BH 001', primary_sku_normalized: 'HR BH 001', status: 'active', item_type: 'Bucha', stock_authority: 'erp', physical_quantity: '117' },
     { id: 'B8', primary_sku: 'HR BH 008', primary_sku_normalized: 'HR BH 008', status: 'active', item_type: 'Bucha', stock_authority: 'erp', physical_quantity: '231' }];
-  const order = (id, product, stage, quantity) => ({ id, kind: 'bucha', product_id: product, status: 'open', completed_stage_count: stage - 1, remaining_quantity: quantity, quantity, origin: { type: stage === 1 ? 'planilha_op' : 'planilha_estoque' } });
+  const order = (id, product, stage, quantity) => ({ id, kind: 'bucha', product_id: product, status: 'open', completed_stage_count: stage, routing: stage === 3 ? withRework(buchaRouting(), 2) : buchaRouting(), remaining_quantity: quantity, quantity, origin: { type: stage === 1 ? 'planilha_op' : 'planilha_estoque' } });
   const items = [{ primary_sku: 'HR HY 008', monthly_average: 829.2, prio2: 0, stock_one_quantity: 73 }, { primary_sku: 'HR HM 005', monthly_average: 395.3, prio2: 0.2, stock_one_quantity: 104 }];
   const { rows, latao } = buildBuchaRows({ buchas: parsed.buchas, products, items, links: parsed.helices, pieces: parsed.pieces, latao: parsed.latao,
     orders: [order('a', 'B1', 2, 1034), order('b', 'B1', 1, 681), order('c', 'B8', 1, 708), order('d', 'B8', 3, 5)], settings: { targetMonths: 2, barMeters: 3, allowanceMm: 4, latao: { '3/4"': 20 } } });
   const b1 = rows.find(row => row.code === 'HR BH 001'), b8 = rows.find(row => row.code === 'HR BH 008');
-  assert.deepEqual([b1.finalizada, b1.usinagem, b1.vulcanizacao, b1.in_production, b1.need, b1.coverage, b1.virtual_coverage, b1.critical, b1.urgent], [117, 681, 1034, 1715, 0, 0.1, 2.2, 756.2, false]);
+  assert.deepEqual([b1.finalizada, b1.open_orders, b1.vulcanizacao, b1.in_production, b1.need, b1.coverage, b1.virtual_coverage, b1.critical, b1.urgent], [117, 681, 1034, 1715, 0, 0.1, 2.2, 756.2, false]);
   assert.deepEqual([b8.need, b8.critical, b8.urgent, b8.priority], [0, 291.3, true, 1]);
   const l34 = latao.find(row => row.diameter === '3/4"'), l78 = latao.find(row => row.diameter === '7/8"');
   assert.deepEqual([l34.stock_m, l34.need_m, l34.balance_m, l34.bars, l34.status], [20, 55.842, -35.842, 12, 'COMPRAR']);
@@ -64,7 +64,11 @@ test('análise de bucha reproduz a planilha: sugestão em dezenas, necessidade c
 });
 
 test('roteiro e parâmetros da bucha', () => {
-  assert.deepEqual(buchaRouting().map(step => step.name), ['Usinagem', 'Vulcanização', 'Em retrabalho']);
+  assert.deepEqual(buchaRouting().map(step => step.name), ['Aguardando matéria-prima', 'Usinagem', 'Vulcanização']);
+  assert.deepEqual(withRework(buchaRouting(), 1).map(step => [step.sequence, step.name]), [[1, 'Aguardando matéria-prima'], [2, 'Usinagem'], [3, 'Em retrabalho'], [4, 'Vulcanização']]);
+  // OP no formato anterior (retrabalho obrigatório no fim): só continua em retrabalho quem já estava lá.
+  const legacy = count => currentBuchaOrder({ kind: 'bucha', status: 'open', completed_stage_count: count, routing: [{ code: 'BUC-01' }, { code: 'BUC-02' }, { code: 'BUC-03' }] });
+  assert.deepEqual([0, 1, 2].map(count => [legacy(count).routing.length, buchaStageOf(legacy(count))]), [[2, 'usinagem'], [2, 'vulcanizacao'], [3, 'retrabalho']]);
   assert.throws(() => validateBuchaSettings({ targetMonths: 0 }));
   assert.throws(() => validateBuchaSettings({ targetMonths: 2, latao: { '3/4"': -1 } }));
   assert.deepEqual(validateBuchaSettings({ targetMonths: 2, latao: { '3/4"': 12.5, '7/8"': null } }).latao, { '3/4"': 12.5 });

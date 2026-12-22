@@ -31,7 +31,7 @@ async function renderBuchaAnalysis() {
   }
   const tips = {
     finalizada: 'Estoque físico: buchas finalizadas.',
-    in_production: 'OPs de bucha em Usinagem, Vulcanização e Em retrabalho.',
+    in_production: 'OPs de bucha aguardando matéria-prima, em Usinagem, Vulcanização e Em retrabalho.',
     consumption: 'Soma da média mensal das hélices que usam a bucha × buchas por hélice.',
     coverage: 'Finalizada ÷ consumo mensal.',
     virtual: '(Finalizada + em produção) ÷ consumo mensal.',
@@ -45,7 +45,7 @@ async function renderBuchaAnalysis() {
   const saved = data.updatedAt ? 'Salvo por ' + (data.updatedBy ?? '') + ' em ' + new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + '.' : 'Valor padrão, ainda não salvo.';
   host.innerHTML = '<section class="pb-summary ba-summary" aria-label="Resumo das buchas">'
     + '<div class="stock-stat"><small>Estoque (finalizada) ' + infoIcon(tips.finalizada, 'Estoque') + '</small><strong>' + buPieces(total('finalizada')) + ' pç</strong></div>'
-    + '<div class="stock-stat"><small>OP em aberto ' + infoIcon('OPs de bucha em Usinagem (na planilha: OP em aberto, ENTREGUE vazio).', 'OP em aberto') + '</small><strong>' + buPieces(total('usinagem')) + ' pç</strong></div>'
+    + '<div class="stock-stat"><small>OP em aberto ' + infoIcon('OPs aguardando matéria-prima e em Usinagem (na planilha: OP em aberto, ENTREGUE vazio).', 'OP em aberto') + '</small><strong>' + buPieces(total('open_orders')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Vulcanização · retrabalho ' + infoIcon('Peças em Vulcanização (Para vulcanizar) e Em retrabalho. Em produção total: ' + buPieces(total('in_production')) + ' pç.', 'Vulcanização e retrabalho') + '</small><strong>' + buPieces(total('vulcanizacao')) + ' · ' + buPieces(total('retrabalho')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Consumo mensal ' + infoIcon(tips.consumption, 'Consumo mensal') + '</small><strong>' + buPieces(total('consumption')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>A produzir ' + infoIcon(tips.need, 'A produzir') + '</small><strong>' + buPieces(total('need')) + ' pç</strong></div></section>'
@@ -62,7 +62,7 @@ async function renderBuchaAnalysis() {
   let term = '', onlyNeed = false, onlyUrgent = false;
   // Ordenação por coluna, como na Análise de Brutos: clicar alterna o sentido; Bucha em A–Z; vazios sempre no fim.
   const columns = [
-    ['priority', 'Prio.', ''], ['code', 'Bucha', ''], ['finalizada', 'Finalizada', tips.finalizada], ['usinagem', 'OP em aberto', 'OPs de bucha em Usinagem.'],
+    ['priority', 'Prio.', ''], ['code', 'Bucha', ''], ['finalizada', 'Finalizada', tips.finalizada], ['open_orders', 'OP em aberto', 'OPs aguardando matéria-prima e em Usinagem.'],
     ['vulcanizacao', 'Vulcanização', 'Peças em Vulcanização (Para vulcanizar).'], ['retrabalho', 'Em retrabalho', 'Peças em retrabalho.'], ['consumption', 'Consumo mensal', tips.consumption],
     ['coverage', 'Cobertura', tips.coverage], ['virtual_coverage', 'Cob. virtual', tips.virtual], ['critical', 'Nec. crítica', tips.critical], ['need', 'Sugestão OP', tips.need]
   ];
@@ -101,7 +101,7 @@ async function renderBuchaAnalysis() {
         + '<td class="ba-name"><strong>' + escapeHtml(row.code) + '</strong>' + (row.urgent ? '<span class="ba-tag ba-tag--warn">urgente</span>' : '') + (row.registered ? '' : '<span class="ba-tag ba-tag--warn">sem cadastro</span>')
         + infoIcon((row.description ? row.description + '. ' : '') + (row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') + '.' : 'Sem hélice vinculada.') + (latao ? ' Latão: ' + latao + '.' : ''), 'Detalhes de ' + row.code) + '</td>'
         + '<td class="stock-number">' + buPieces(row.finalizada) + '</td>'
-        + '<td class="stock-number">' + buPieces(row.usinagem) + '</td><td class="stock-number">' + buPieces(row.vulcanizacao) + '</td><td class="stock-number">' + buPieces(row.retrabalho) + '</td>'
+        + '<td class="stock-number">' + buPieces(row.open_orders) + '</td><td class="stock-number">' + buPieces(row.vulcanizacao) + '</td><td class="stock-number">' + buPieces(row.retrabalho) + '</td>'
         + '<td class="stock-number">' + buPieces(row.consumption) + '</td>'
         + '<td class="stock-number"><strong>' + buMonths(row.coverage) + '</strong></td>'
         + '<td class="stock-number">' + buMonths(row.virtual_coverage) + '</td>'
@@ -218,9 +218,9 @@ async function openLataoPurchaseModal(row, barMeters) {
 function openBuchaOrderModal(row, months) {
   const requestId = buRequestId();
   openModal('Abrir OP de bucha · ' + row.code, 'BUCHAS', '<p><strong>' + escapeHtml(row.code) + '</strong><br><small>' + escapeHtml(row.description ?? '') + '</small></p>'
-    + '<p class="order-suggestion">Finalizada ' + buPieces(row.finalizada) + ' · OP em aberto ' + buPieces(row.usinagem) + ' · vulcanização ' + buPieces(row.vulcanizacao) + ' · retrabalho ' + buPieces(row.retrabalho) + ' · consumo ' + buPieces(row.consumption) + ' pç/mês · sugestão para ' + buMonths(months) + ' meses: <strong>' + (row.need > 0 ? buPieces(row.need) + ' pç' : 'sem sugestão') + '</strong></p>'
+    + '<p class="order-suggestion">Finalizada ' + buPieces(row.finalizada) + ' · OP em aberto ' + buPieces(row.open_orders) + ' · vulcanização ' + buPieces(row.vulcanizacao) + ' · retrabalho ' + buPieces(row.retrabalho) + ' · consumo ' + buPieces(row.consumption) + ' pç/mês · sugestão para ' + buMonths(months) + ' meses: <strong>' + (row.need > 0 ? buPieces(row.need) + ' pç' : 'sem sugestão') + '</strong></p>'
     + '<div class="po-qty-line"><label>Quantidade a produzir<input name="quantity" type="number" min="1" step="1" required value="' + (row.need > 0 ? row.need : '') + '"></label><p class="po-months" id="bu-months-out" role="status" aria-live="polite"></p></div>'
-    + '<p class="analysis-hint">A OP começa em Usinagem e segue para Vulcanização e Em retrabalho. Ao apontar Em retrabalho, as aprovadas entram no estoque (Finalizada) e o latão usado sai do estoque de latão.</p>', async form => {
+    + '<p class="analysis-hint">A OP começa em Aguardando matéria-prima e segue para Usinagem e Vulcanização. Ao apontar a Vulcanização, as aprovadas entram no estoque (Finalizada) e o latão usado sai do estoque de latão.</p>', async form => {
     const quantity = Number(form.get('quantity'));
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
     await request('/api/catalog/analysis/buchas/orders', { method: 'POST', body: JSON.stringify({ productId: row.product_id, quantity, requestId }) });

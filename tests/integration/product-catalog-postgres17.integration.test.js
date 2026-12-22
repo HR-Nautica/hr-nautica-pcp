@@ -634,17 +634,19 @@ test('buchas: cadastro, carga inicial, análise como a planilha, OP com crédito
   let analysis=await getBuchaAnalysis();
   let b1=analysis.rows.find(row=>row.code==='HR BH 001');
   // HE: média 5 (Tiny), Estoque 1 = -10 → Prio2 < 1 → crítica = 1 × (5 − (−10)) = 15.
-  assert.deepEqual([b1.finalizada,b1.usinagem,b1.vulcanizacao,b1.retrabalho,b1.consumption,b1.coverage,b1.critical,b1.urgent,b1.need],[40,60,100,3,5,8,15,false,0]);
+  assert.deepEqual([b1.finalizada,b1.open_orders,b1.vulcanizacao,b1.retrabalho,b1.consumption,b1.coverage,b1.critical,b1.urgent,b1.need],[40,60,100,3,5,8,15,false,0]);
   const l34=analysis.latao.find(row=>row.diameter==='3/4"');
   assert.deepEqual([l34.need_m,l34.status,l34.bars,l34.balance_m],[4.92,'INFORMAR',0,null]);
   await saveBuchaSettings({parameters:{targetMonths:50,barMeters:3,allowanceMm:4,latao:{'3/4"':10}},version:0},'pcp');
   analysis=await getBuchaAnalysis();b1=analysis.rows.find(row=>row.code==='HR BH 001');
   assert.deepEqual([b1.need,analysis.latao.find(row=>row.diameter==='3/4"').status],[50,'OK']);
   const {order}=await openBuchaOrder(b1.product_id,{quantity:10,requestId:'ab'.repeat(16)},'pcp');
-  assert.deepEqual([order.number.startsWith('OPBU-'),order.current_stage.name],[true,'Usinagem']);
+  assert.deepEqual([order.number.startsWith('OPBU-'),order.current_stage.name],[true,'Aguardando matéria-prima']);
+  await assert.rejects(executeHeliceOrder(order.id,{action:'report',requestId:'0a'.repeat(16),version:1,approved:10,scrap:0,waiting:0},'pcp'),/Iniciar usinagem/);
+  await executeHeliceOrder(order.id,{action:'start',requestId:'0b'.repeat(16),version:1,quantity:10},'pcp');
   const stock=async()=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[b1.product_id])).rows[0].physical_quantity);
-  let version=1;
-  for(const [index,approved] of [[0,10],[1,9],[2,9]].entries()){
+  let version=2;
+  for(const [index,approved] of [[0,10],[1,9]].entries()){
     const result=await executeHeliceOrder(order.id,{action:'report',requestId:String(index+1).repeat(32).slice(0,32).replace(/./g,(c,i)=>'cdef'[index]),version,approved:approved[1],scrap:index===1?1:0,waiting:0,location:''},'pcp');
     version=result.order.version;
   }
@@ -715,8 +717,8 @@ test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao
   const b1=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001');
   const opened=(await openBuchaOrder(b1.product_id,{quantity:100,requestId:'d9'.repeat(16)},'pcp')).order;
   const report=(id,version,request,approved,scrap=0,waiting=0)=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap,waiting,location:waiting?'Mesa':''},'pcp');
-  const split=await report(opened.id,1,'e9',70,10,20);
-  await report(opened.id,2,'f9',70);
+  await executeHeliceOrder(opened.id,{action:'start',requestId:'e7'.repeat(16),version:1,quantity:100},'pcp');
+  const split=await report(opened.id,2,'e9',70,10,20);
   assert.equal((await latao()).stock_m,14);
   const finished=await report(opened.id,3,'a8',70);
   assert.deepEqual([finished.order.status,finished.order.events.at(-1).latao[0].meters,(await latao()).stock_m],['completed',6.56,7.44]);
@@ -733,4 +735,64 @@ test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao
   assert.deepEqual(after.lataoMovements.map(item=>item.type),['baixa','baixa','entrada','entrada','ajuste']);
   assert.equal(after.lataoMovements[2].invoice,'12346');
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('LATAO_IN','LATAO_OUT','LATAO_ADJUST')")).rows[0].total,5);
+});
+
+import { getBuchaBoard } from '../../server/bucha-board.js';
+test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho à parte e OP no formato anterior',async()=>{
+  await orderFixture('COQUILHA 02');
+  const file=buchaSheet();
+  await loadBuchaPlanilha(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await registerBuchaModels({preview:false},'pcp');
+  const start=await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:start.planToken});
+  const board=async()=>Object.fromEntries((await getBuchaBoard()).stages.map(stage=>[stage.key,stage.pieces]));
+  assert.deepEqual(await board(),{aguardando:0,usinagem:60,vulcanizacao:100,estoque:40,retrabalho:3});
+  await adjustLataoStock({balances:{'3/4"':8},version:0},'pcp');
+  await createLataoOrder({requestId:'1a'.repeat(16),diameter:'3/4"',meters:6,buchas:['HR BH 001']},'compras');
+  const b1=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001');
+  const {order}=await openBuchaOrder(b1.product_id,{quantity:100,requestId:'2a'.repeat(16)},'pcp');
+  let view=await getBuchaBoard();
+  // 8 m − 4,92 m da OP em usinagem = 3,08 m livres; a OP usa 8,2 m e a OC de 6 m cobre o resto.
+  assert.deepEqual(view.stages[0].cards.map(card=>[card.id,card.materials[0].need_m,card.materials[0].missing_m,card.materials[0].status]),[[order.id,8.2,5.12,'COMPRADO']]);
+  assert.deepEqual(view.purchases.map(line=>[line.number,line.pending_m,line.buchas]),[['OC-000001',6,['HR BH 001']]]);
+  const act=(id,version,request,input)=>executeHeliceOrder(id,{requestId:request.repeat(16),version,...input},'pcp');
+  await assert.rejects(act(order.id,1,'3a',{action:'start',quantity:101}),/100 peças aguardando/);
+  await assert.rejects(act(order.id,1,'3a',{action:'hold'}),/Só volta/);
+  const started=await act(order.id,1,'3b',{action:'start',quantity:40});
+  assert.equal((await act(order.id,1,'3b',{action:'start',quantity:40})).idempotent,true);
+  assert.deepEqual([started.order.current_stage.name,started.order.remaining_quantity,started.child.current_stage.name,started.child.quantity,started.child.status],['Usinagem',40,'Aguardando matéria-prima',60,'open']);
+  assert.deepEqual(await board(),{aguardando:60,usinagem:100,vulcanizacao:100,estoque:40,retrabalho:3});
+  assert.equal((await getBuchaAnalysis()).latao.find(row=>row.diameter==='3/4"').need_m,13.12);
+  // Volta para aguardando e inicia de novo; depois do primeiro apontamento não volta mais.
+  await act(order.id,2,'3c',{action:'hold'});
+  assert.equal((await board()).aguardando,100);
+  await act(order.id,3,'3d',{action:'start',quantity:40});
+  const report={action:'report',approved:30,scrap:2,waiting:3,location:'Mesa',rework:5};
+  await assert.rejects(act(order.id,4,'3e',{...report,rework:4}),/retrabalho e espera/);
+  const reported=await act(order.id,4,'3f',report);
+  const [waiting,rework]=reported.children;
+  assert.deepEqual([waiting.number,waiting.status,rework.number,rework.status,rework.current_stage.name,rework.quantity,new Set([started.child.number,waiting.number,rework.number]).size],[order.number+'.2','waiting',order.number+'.3','open','Em retrabalho',5,3]);
+  await assert.rejects(act(order.id,5,'4a',{action:'hold'}),/Só volta/);
+  await assert.rejects(act(rework.id,1,'4b',{action:'report',approved:4,scrap:0,waiting:0,rework:1}),/só pode ser separado/);
+  assert.equal((await act(rework.id,1,'4c',{action:'report',approved:5,scrap:0,waiting:0})).order.current_stage.name,'Vulcanização');
+  const done=await act(order.id,5,'4d',{action:'report',approved:30,scrap:0,waiting:0});
+  // Baixa só das 32 peças deste lote (30 + 2 de refugo): 60 aguardando, 3 em espera e 5 em retrabalho baixam no próprio lote.
+  assert.deepEqual([done.order.status,done.order.events.at(-1).stock_credit.quantity,done.order.events.at(-1).latao[0].meters],['completed',30,2.624]);
+  const reworked=await act(rework.id,2,'4e',{action:'report',approved:5,scrap:0,waiting:0});
+  assert.deepEqual([reworked.order.status,reworked.order.events.at(-1).latao[0].meters],['completed',0.41]);
+  assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:100,estoque:75,retrabalho:3});
+  // OP gravada no formato anterior (retrabalho obrigatório no fim): termina na vulcanização e pode voltar para aguardando.
+  const imported=(await listHeliceOrders()).filter(item=>item.origin?.type?.startsWith('planilha'));
+  const legacy=[['BUC-01','Usinagem'],['BUC-02','Vulcanização'],['BUC-03','Em retrabalho']].map(([code,name],index)=>({id:null,sequence:index+1,code,name,instructions:null}));
+  for(const [quantity,count] of [[60,0],[100,1],[3,2]]){
+    const item=imported.find(entry=>entry.quantity===quantity);
+    await admin.query("UPDATE public.app_state SET value=(value::jsonb||$2::jsonb)::text WHERE value::jsonb->>'id'=$1 AND key LIKE 'hrn_helice_order_v1:%'",[item.id,JSON.stringify({routing:legacy,completed_stage_count:count,current_stage:legacy[count]})]);
+  }
+  assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:100,estoque:75,retrabalho:3});
+  const byQuantity=quantity=>imported.find(entry=>entry.quantity===quantity).id;
+  assert.equal((await act(byQuantity(60),1,'5a',{action:'hold'})).order.current_stage.name,'Aguardando matéria-prima');
+  assert.equal((await act(byQuantity(60),2,'5b',{action:'start',quantity:60})).order.current_stage.name,'Usinagem');
+  assert.equal((await act(byQuantity(100),1,'5c',{action:'report',approved:100,scrap:0,waiting:0})).order.status,'completed');
+  assert.equal((await act(byQuantity(3),1,'5d',{action:'report',approved:3,scrap:0,waiting:0})).order.status,'completed');
+  assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:0,estoque:178,retrabalho:0});
 });

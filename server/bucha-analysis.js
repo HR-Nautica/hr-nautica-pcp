@@ -4,7 +4,7 @@ import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
-import { BUCHA_STAGES, buchaRouting } from './production-stages.js';
+import { BUCHA_STAGES, buchaRouting, buchaStageOf, withRework } from './production-stages.js';
 import { mergePlanilhaAverages, readPlanilha } from './bruto-analysis.js';
 import { normalizeIdentifier } from './production-board.js';
 import { alreadyMachined, lotPieces, readLataoStock, rootOrder, roundMeters } from './latao-stock.js';
@@ -220,10 +220,13 @@ async function nextNumbers(client, count) {
   await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp()', [COUNTER_KEY, JSON.stringify(first + count - 1)]);
   return Array.from({ length: count }, (_, index) => 'OPBU-' + String(first + index).padStart(6, '0'));
 }
+// Etapas da carga inicial, na numeração da planilha (1 a 3).
+const IMPORT_STAGES = ['usinagem', 'vulcanizacao', 'retrabalho'];
 function buchaOrder({ number, product, quantity, stage, actor, at, requestId, origin = null }) {
-  const routing = buchaRouting();
+  const base = buchaRouting(), routing = stage === 'retrabalho' ? withRework(base, base.length - 1) : base;
+  const completed = routing.findIndex(step => step.code === BUCHA_STAGES[stage].code);
   return { id: randomUUID(), kind: 'bucha', number, product_id: product.id, sku: product.primary_sku, description: product.description, unit: product.unit ?? 'UN',
-    quantity, remaining_quantity: quantity, status: 'open', completed_stage_count: stage - 1, current_stage: routing[stage - 1], routing, consumption: [],
+    quantity, remaining_quantity: quantity, status: 'open', completed_stage_count: completed, current_stage: routing[completed], routing, consumption: [],
     suggested_quantity: null, created_by: actor, created_at: at, version: 1, request_id: requestId, events: [], ...(origin ? { origin } : {}) };
 }
 export async function openBuchaOrder(productId, input, actor) {
@@ -248,7 +251,7 @@ export async function openBuchaOrder(productId, input, actor) {
     const issue = buchaStockIssue(product);
     if (issue) throw new CatalogError(issue, 'BUCHA_NOT_PRODUCIBLE', 409);
     const [number] = await nextNumbers(client, 1);
-    const order = buchaOrder({ number, product, quantity, stage: 1, actor, at: new Date().toISOString(), requestId });
+    const order = buchaOrder({ number, product, quantity, stage: 'aguardando', actor, at: new Date().toISOString(), requestId });
     await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
     await audit(client, key, 'OPEN_BUCHA_OP', 1, order, actor);
     return { order, idempotent: false };
@@ -285,7 +288,7 @@ async function planBuchaImport(client, buffer, fileName) {
 const importSummary = plan => ({
   fileName: plan.fileName, planToken: plan.planToken, blocked: plan.blocked,
   previousImport: plan.previous ? { fileName: plan.previous.file_name, importedAt: plan.previous.imported_at, sameFile: plan.previous.file_hash === plan.fileHash } : null,
-  byStage: [1, 2, 3].map(stage => ({ stage, name: BUCHA_STAGES[stage - 1], lots: plan.lots.filter(lot => lot.stage === stage).length, pieces: plan.lots.filter(lot => lot.stage === stage).reduce((s, lot) => s + lot.quantity, 0) })),
+  byStage: [1, 2, 3].map(stage => ({ stage, name: BUCHA_STAGES[IMPORT_STAGES[stage - 1]].name, lots: plan.lots.filter(lot => lot.stage === stage).length, pieces: plan.lots.filter(lot => lot.stage === stage).reduce((s, lot) => s + lot.quantity, 0) })),
   finalizada: { buchas: plan.stock.length, pieces: plan.stock.reduce((sum, entry) => sum + entry.quantity, 0) },
   deliveredOps: plan.parsed.deliveredOps
 });
@@ -306,7 +309,7 @@ export async function importBuchaStart(buffer, { actor, fileName, preview = true
     const at = new Date().toISOString(), numbers = await nextNumbers(client, plan.lots.length);
     for (const [index, lot] of plan.lots.entries()) {
       const requestId = createHash('sha256').update(`${plan.fileHash}:${index}:${lot.code}:${lot.stage}`).digest('hex').slice(0, 32);
-      const order = buchaOrder({ number: numbers[index], product: plan.products.get(lot.code), quantity: lot.quantity, stage: lot.stage, actor, at, requestId,
+      const order = buchaOrder({ number: numbers[index], product: plan.products.get(lot.code), quantity: lot.quantity, stage: IMPORT_STAGES[lot.stage - 1], actor, at, requestId,
         origin: { ...lot.origin, file_name: plan.fileName, file_hash: plan.fileHash } });
       const key = HELICE_ORDER_PREFIX + 'bucha:' + requestId;
       await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
@@ -327,7 +330,6 @@ export async function importBuchaStart(buffer, { actor, fileName, preview = true
 }
 
 // ---------- Análise ----------
-const stageOf = order => order.status === 'open' || order.status === 'waiting' ? order.completed_stage_count + 1 : null;
 export function buildBuchaRows({ buchas, products, orders, items, links, pieces, latao, settings, lataoStock = null, onOrder = {}, lataoDescriptions = {} }) {
   const months = settings.targetMonths, allowance = settings.allowanceMm, bar = settings.barMeters;
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
@@ -335,7 +337,7 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
   const rows = buchas.map(model => {
     const product = productByCode.get(model.code) ?? null;
     const own = orders.filter(order => order.kind === 'bucha' && product && order.product_id === product.id && ['open', 'waiting'].includes(order.status));
-    const byStage = [1, 2, 3].map(stage => own.filter(order => stageOf(order) === stage).reduce((sum, order) => sum + order.remaining_quantity, 0));
+    const inStage = stage => own.filter(order => buchaStageOf(order) === stage).reduce((sum, order) => sum + order.remaining_quantity, 0);
     const users = links.filter(link => link.bucha_code === model.code).map(link => ({ link, item: bySku.get(normalizeIdentifier(link.sku)) })).filter(entry => entry.item);
     const known = users.filter(({ item }) => item.monthly_average !== null && item.monthly_average !== undefined);
     // Como a planilha (SOMASES): sem hélice vinculada o consumo é 0 e a sugestão também; só fica sem valor se há hélices sem média.
@@ -347,14 +349,15 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
       return sum + link.per_helice * Math.max(0, Number(item.monthly_average) - Number(item.stock_one_quantity ?? 0));
     }, 0);
     const finalizada = product ? Math.max(0, Number(product.physical_quantity ?? 0)) : 0;
-    const [usinagem, vulcanizacao, retrabalho] = byStage;
-    const inProduction = usinagem + vulcanizacao + retrabalho;
+    const aguardando = inStage('aguardando'), usinagem = inStage('usinagem'), vulcanizacao = inStage('vulcanizacao'), retrabalho = inStage('retrabalho');
+    // "OP em aberto" da planilha: ainda não usinadas (aguardando matéria-prima + usinagem).
+    const openOrders = aguardando + usinagem, inProduction = openOrders + vulcanizacao + retrabalho;
     const coverage = consumption ? Math.trunc(finalizada / consumption * 10) / 10 : null;
     const virtualCoverage = consumption ? Math.trunc((finalizada + inProduction) / consumption * 10) / 10 : null;
     const need = consumption === null ? null : Math.max(0, Math.ceil((consumption * months - finalizada - inProduction) / 10) * 10);
     const urgent = critical > 0 && finalizada + vulcanizacao + retrabalho < critical;
     return { code: model.code, description: product?.description ?? model.description ?? null, product_id: product?.id ?? null, registered: Boolean(product),
-      issue: buchaStockIssue(product), finalizada, usinagem, vulcanizacao, retrabalho, in_production: inProduction, consumption,
+      issue: buchaStockIssue(product), finalizada, aguardando, usinagem, open_orders: openOrders, vulcanizacao, retrabalho, in_production: inProduction, consumption,
       coverage, virtual_coverage: virtualCoverage, critical: Math.round(critical * 10) / 10, urgent, need,
       used_by: users.map(({ item }) => item.primary_sku), average_source: [...new Set(known.map(({ item }) => item.average_source ?? 'tiny'))].join('+') || null };
   });
@@ -394,18 +397,22 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
   return { rows: ranked, latao: latao_summary };
 }
 
-// Metros pedidos e ainda não recebidos nas OCs de latão, por diâmetro.
-async function readLataoOnOrder(client) {
+// OCs de latão com metros a receber, e o total por diâmetro.
+async function readOpenLataoOrders(client) {
+  return (await client.query("SELECT value FROM public.app_state WHERE key LIKE 'hrn_purchase_order_v1:%'")).rows.map(row => JSON.parse(row.value))
+    .filter(order => order.kind === 'latao' && ['open', 'partial'].includes(order.status)).sort((a, b) => a.number.localeCompare(b.number));
+}
+function lataoOnOrder(purchases) {
   const totals = {};
-  for (const row of (await client.query("SELECT value FROM public.app_state WHERE key LIKE 'hrn_purchase_order_v1:%'")).rows) {
-    const order = JSON.parse(row.value);
-    if (order.kind !== 'latao' || !['open', 'partial'].includes(order.status)) continue;
+  for (const order of purchases) {
     for (const line of order.lines) totals[line.diameter] = roundMeters((totals[line.diameter] ?? 0) + Math.max(0, line.quantity - line.received_quantity));
   }
   return totals;
 }
 
-export async function getBuchaAnalysis() {
+export const getBuchaAnalysis = async () => (await readBuchaAnalysis()).analysis;
+// Análise + OPs e OCs de latão lidas na mesma conexão (usadas também pelo quadro das buchas).
+export async function readBuchaAnalysis() {
   const analysis = await getHeliceAnalysis();
   return withConnection(async client => {
     const settings = await readSettings(client);
@@ -420,12 +427,13 @@ export async function getBuchaAnalysis() {
     const skus = Object.values(stock.skus).filter(Boolean);
     const lataoDescriptions = Object.fromEntries((await client.query('SELECT primary_sku_normalized AS code,description FROM public.master_items WHERE primary_sku_normalized=ANY($1::text[])', [skus.map(normalizeIdentifier)])).rows
       .flatMap(row => skus.filter(sku => normalizeIdentifier(sku) === row.code).map(sku => [sku, row.description])));
+    const purchases = await readOpenLataoOrders(client);
     const result = buildBuchaRows({ buchas: visible, products: products.filter(product => product.status === 'active'), orders, items,
       links: planilha?.helices ?? [], pieces: planilha?.pieces ?? [], latao: planilha?.latao ?? [], settings: settings.parameters,
-      lataoStock: stock.balances, onOrder: await readLataoOnOrder(client), lataoDescriptions });
+      lataoStock: stock.balances, onOrder: lataoOnOrder(purchases), lataoDescriptions });
     const start = await readJson(client, BUCHA_IMPORT_KEY);
-    return { ...settings, ...result, lataoStockVersion: stock.version, lataoMovements: stock.movements.slice(0, 30), missingModels: result.rows.filter(row => !row.registered).length,
+    return { orders, purchases, analysis: { ...settings, ...result, lataoStockVersion: stock.version, lataoMovements: stock.movements.slice(0, 30), missingModels: result.rows.filter(row => !row.registered).length,
       planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, buchas: planilha.buchas.length, helices: planilha.helices.length } : null,
-      brutoPlanilha: Boolean(brutoPlanilha), initialImport: start ? { fileName: start.file_name, importedAt: start.imported_at, importedBy: start.imported_by } : null };
+      brutoPlanilha: Boolean(brutoPlanilha), initialImport: start ? { fileName: start.file_name, importedAt: start.imported_at, importedBy: start.imported_by } : null } };
   });
 }

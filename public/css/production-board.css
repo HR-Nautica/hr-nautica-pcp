@@ -131,3 +131,19 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 #bu-latao .ba-table { min-width: 0; }
 #bu-latao .ba-table th, #bu-latao .ba-table td { padding: 8px; }
 #bu-latao .po-qty { width: 84px; }
+
+/* Quadro das buchas */
+.pb-column--rework { border-style: dashed; }
+.pb-purchases { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pb-purchases h4, .pb-sub { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.pb-purchase { display: flex; flex-direction: column; gap: 3px; width: 100%; min-height: 0; height: auto; padding: 8px 10px; text-align: left; font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.pb-purchase:hover { border-color: var(--accent); background: rgba(255, 255, 255, .06); }
+.pb-purchase:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pb-material { font-size: 11px; color: var(--muted); }
+.pb-material--ok strong { color: #4ade80; }
+.pb-material--info strong { color: var(--accent); }
+.pb-material--warn strong { color: #fbbf24; }
+@media (min-width: 901px) { .op-fields--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 901px) { #bb-board { grid-auto-columns: minmax(200px, 1fr); } }
+#bb-board .pb-desc { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.op-fields--4 { align-items: end; }
