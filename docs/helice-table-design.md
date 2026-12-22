@@ -1,5 +1,7 @@
 # Refinamento da tabela de análise — 06/11/2026
 
+> **22/12/2026 — urgentes na tela Colocar OP.** As urgentes da análise vêm primeiro, em grupo próprio, e recebem bruto primeiro em Usar sugestões. As que não podem abrir OP por falta de cadastro ficam visíveis, com a etiqueta e o motivo. A regra da sugestão não mudou.
+
 > **22/12/2026 — OP urgente e localização (pedido do responsável).** A hélice leva cerca de 1 mês para entrar no estoque. Alerta "Gerar OP urgente" quando Estoque 1 ÷ média < 1 mês (ou Estoque 1 negativo) e não há OP em aberto nem lote em espera; brutos em fundição não contam, porque ainda não são de uma hélice. Sem média e sem falta não há alerta. Localização = etapa mais adiantada das OPs em aberto, como a coluna Q (Localização) da aba Cobertura; aparece junto do produto e como coluna opcional.
 
 > **22/12/2026 — sem botão por linha e lista de OPs compacta (pedido do responsável).** A tabela da análise não tem mais Abrir OP em cada linha: a abertura é pelo botão Colocar OP. Ordens de Produção (Hélices, Brutos e a lista de Buchas) mostra uma linha por OP, com os lotes só ao abrir; abre em "Em aberto". Os cartões antigos foram removidos.
