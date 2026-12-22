@@ -5,6 +5,7 @@ import { getBrutoAnalysis, importBrutoOps, loadBrutoPlanilha, registerBrutoModel
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
+import { getBuchaBoard } from '../bucha-board.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
@@ -20,6 +21,9 @@ const reply=(error,res,next)=>error instanceof CatalogError?res.status(error.sta
 router.use(admin);
 router.get('/board/helices', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getProductionBoard() }); } catch (error) { reply(error, res, next); }
+});
+router.get('/board/buchas', async (_req, res, next) => {
+  try { res.json({ ok: true, ...await getBuchaBoard() }); } catch (error) { reply(error, res, next); }
 });
 router.get('/purchase-orders/suggestion', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getPurchaseSuggestion() }); } catch (error) { reply(error, res, next); }

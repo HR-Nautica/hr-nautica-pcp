@@ -4,7 +4,7 @@ Menu: **Análise de Produção → Buchas** e **Ordens de Produção → Buchas*
 
 ## Decisões do responsável
 
-- Etapas da OP de bucha: **Usinagem → Vulcanização → Em retrabalho → Finalizada**.
+- Etapas da OP de bucha: **Aguardando matéria-prima → Usinagem → Vulcanização → Estoque (Finalizada)**, com **Em retrabalho** à parte (ver "Quadro das buchas", 22/12/2026).
 - **Estoque físico = só Finalizada.** Usinagem, Vulcanização e Em retrabalho são "em produção".
 - Sugestão de OP igual à planilha (coluna J): consumo × meses − (finalizada + em produção), arredondado para cima em **dezenas**.
 - Latão entra já: necessidade das OPs em Usinagem por diâmetro e barras a comprar.
@@ -16,11 +16,23 @@ Menu: **Análise de Produção → Buchas** e **Ordens de Produção → Buchas*
 - **Cobertura** = Finalizada ÷ consumo; **cobertura virtual** = (Finalizada + em produção) ÷ consumo.
 - **Necessidade crítica** (coluna L) = Σ hélices com Prio2 < 1 de buchas × max(0, média − Estoque 1). **Urgente** (coluna M) quando Finalizada + Vulcanização + Em retrabalho < necessidade crítica.
 - **Prioridade**: urgentes primeiro, depois menor cobertura (Finalizada), maior consumo. Diferença consciente da planilha, que usa o Total (com Para vulcanizar) na cobertura.
-- **OP de bucha** (`OPBU-xxxxxx`, `OPEN_BUCHA_OP`): começa em Usinagem; o latão é baixado ao finalizar o lote. Apontar **Em retrabalho** credita as aprovadas na Finalizada (`CREDIT_BUCHA`), na mesma transação. Bucha com físico pelo Tiny bloqueia.
+- **OP de bucha** (`OPBU-xxxxxx`, `OPEN_BUCHA_OP`): começa em Aguardando matéria-prima; o latão é baixado ao finalizar o lote. Apontar a **última etapa** credita as aprovadas na Finalizada (`CREDIT_BUCHA`), na mesma transação. Bucha com físico pelo Tiny bloqueia.
 - **Latão**: ver "Latão" abaixo (regra de 22/12/2026).
 - **Dados da planilha** (`hrn_bucha_planilha_v1`, atualizável, `BUCHA_PLANILHA`): buchas, hélice → bucha, peças de latão, SKU de latão por diâmetro, estoque de latão.
 - **Carga inicial** (única, `hrn_bucha_import_v1`): OPs com ENTREGUE vazio → OP em Usinagem; Para Vulcanizar → OP em Vulcanização; Retrabalho → OP em Em retrabalho (`IMPORT_BUCHA_OP`); **Finalizada → saldo inicial só se a bucha não tem saldo** (`INIT_BUCHA_STOCK`) — nunca sobrescreve estoque. Exige todas as buchas cadastradas; repetir o mesmo arquivo é idempotente; outro arquivo é recusado.
 - OPs de bucha não aparecem no Quadro de prioridades das hélices; Cancelar OPs do sistema também cancela as OPs de bucha abertas na tela.
+
+## Quadro das buchas — 22/12/2026
+
+Pedido do responsável: OPs de bucha em quadro igual ao de prioridades, com 1. Aguardando matéria-prima (listando os latões com OC em aberto), 2. Usinagem com prioridade, 3. Vulcanização, 4. Estoque, e uma coluna para retrabalho.
+
+- Tela: Ordens de Produção → Buchas (`GET /board/buchas`, `server/bucha-board.js`, `public/js/bucha-board-ui.js`), somente leitura. A lista anterior fica em "Ver em lista".
+- **Fila de cada etapa** (automática, como no quadro de hélices): urgentes primeiro (estoque + peças à frente < necessidade crítica), depois menor cobertura = (estoque + peças em etapas mais adiante) ÷ consumo mensal, depois a prioridade geral da bucha.
+- **Aguardando matéria-prima**: OCs de latão com metros a receber e as OPs à espera. Latão livre = estoque − o que as OPs já iniciadas ainda vão baixar; distribuído na ordem da fila, depois os metros em pedido. Situação: Latão disponível, Comprado a chegar, Falta comprar, Informar estoque. É aviso: não bloqueia o início.
+- **Iniciar usinagem** (`start`, `START_BUCHA_OP`): tudo ou parte; o restante continua aguardando em outro lote. **Voltar para aguardando** (`hold`, `HOLD_BUCHA_OP`): só em Usinagem e antes de qualquer apontamento.
+- **Retrabalho** não é etapa obrigatória: no apontamento da Usinagem ou da Vulcanização, as peças com problema viram um lote em Em retrabalho; aprovadas, seguem para a etapa seguinte àquela em que o problema apareceu.
+- **Estoque**: saldo físico (Finalizada) de cada bucha.
+- **OPs anteriores** (roteiro terminando em Em retrabalho) são ajustadas na leitura (`currentBuchaOrder`), sem migration: quem está em Usinagem ou Vulcanização passa a terminar na Vulcanização; quem já está em retrabalho continua. A carga inicial segue colocando "OP em aberto" em Usinagem.
 
 ## Latão — 22/12/2026
 

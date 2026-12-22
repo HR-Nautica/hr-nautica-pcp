@@ -3,26 +3,34 @@ import { transaction } from './database.js';
 import { CatalogError, requireActiveProduct } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
 import { consumeLataoForOrder } from './latao-stock.js';
+import { buchaStageOf, currentBuchaOrder, withRework, withWaitingMaterial } from './production-stages.js';
+
+// start: bucha sai de Aguardando matéria-prima para Usinagem; hold: volta (só antes de qualquer apontamento).
+const AUDIT_ACTIONS = { report: 'REPORT_OP_STAGE', release: 'RELEASE_OP_LOT', start: 'START_BUCHA_OP', hold: 'HOLD_BUCHA_OP' };
 
 function validateAction(input) {
   const { action, requestId, version } = input ?? {};
-  if (!['report', 'release'].includes(action) || typeof requestId !== 'string' || !/^[0-9a-f]{32}$/.test(requestId) ||
+  if (!Object.hasOwn(AUDIT_ACTIONS, action) || typeof requestId !== 'string' || !/^[0-9a-f]{32}$/.test(requestId) ||
       !Number.isSafeInteger(version) || version < 1) {
     throw new CatalogError('Ação ou versão da OP inválida.');
   }
   const notes = String(input.notes ?? '').trim();
   if (notes.length > 500) throw new CatalogError('A observação deve ter até 500 caracteres.');
   const command = { action, requestId, version, notes };
-  if (action === 'release') return command;
-  const { approved, scrap, waiting } = input;
-  if (![approved, scrap, waiting].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 1e9)) {
+  if (action === 'release' || action === 'hold') return command;
+  if (action === 'start') {
+    if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0 || input.quantity > 1e9) throw new CatalogError('Informe quantas peças vão para a usinagem.');
+    return { ...command, quantity: input.quantity };
+  }
+  const { approved, scrap, waiting, rework = 0 } = input;
+  if (![approved, scrap, waiting, rework].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 1e9)) {
     throw new CatalogError('Informe quantidades inteiras e não negativas.');
   }
   const location = String(input.location ?? '').trim();
   if (location.length > 100 || (waiting > 0 && !location)) {
     throw new CatalogError('Informe o local do estoque temporário com até 100 caracteres.');
   }
-  return { ...command, approved, scrap, waiting, location: waiting ? location : '' };
+  return { ...command, approved, scrap, waiting, ...(rework ? { rework } : {}), location: waiting ? location : '' };
 }
 
 export async function executeHeliceOrder(orderId, input, actor) {
@@ -34,7 +42,7 @@ export async function executeHeliceOrder(orderId, input, actor) {
     const row = (await client.query(`SELECT key,value,version FROM public.app_state
       WHERE key LIKE 'hrn_helice_order_v1:%' AND value::jsonb->>'id'=$1 FOR UPDATE`, [orderId])).rows[0];
     if (!row) throw new CatalogError('OP não encontrada.', 'ORDER_NOT_FOUND', 404);
-    const order = JSON.parse(row.value);
+    const order = currentBuchaOrder(JSON.parse(row.value));
     const history = order.events ?? [];
     const previous = history.find(event => event.request_id === command.requestId);
     if (previous) {
@@ -49,34 +57,66 @@ export async function executeHeliceOrder(orderId, input, actor) {
     await requireActiveProduct(client, order.product_id);
     const at = new Date().toISOString();
     const event = { action: command.action, request_id: command.requestId, command: JSON.stringify(command), actor, at, notes: command.notes };
-    let child;
+    const children = [];
+    const splitLot = fields => {
+      const suffix = history.reduce((sum, entry) => sum + (entry.child_id ? 1 : 0) + (entry.rework_id ? 1 : 0), 0) + children.length + 1;
+      const child = {
+        id: randomUUID(), number: `${order.number}.${suffix}`, parent_id: order.id, parent_number: order.number,
+        ...(order.kind ? { kind: order.kind } : {}), ...(order.start_stage_count ? { start_stage_count: order.start_stage_count } : {}),
+        product_id: order.product_id, sku: order.sku, description: order.description, unit: order.unit,
+        completed_stage_count: order.completed_stage_count, current_stage: order.routing[order.completed_stage_count], routing: order.routing, consumption: [],
+        created_by: actor, created_at: at, version: 1, events: [], ...fields, remaining_quantity: fields.quantity
+      };
+      children.push(child);
+      return child;
+    };
+    const buchaStage = order.kind === 'bucha' ? buchaStageOf(order) : null;
 
     if (command.action === 'release') {
       if (order.status !== 'waiting') throw new CatalogError('Somente lotes em espera podem ser liberados.');
       event.location = order.waiting_location;
       order.status = 'open';
       order.waiting_location = null;
+    } else if (command.action === 'start') {
+      if (order.status !== 'open' || buchaStage !== 'aguardando') throw new CatalogError('Somente OP de bucha aguardando matéria-prima pode iniciar a usinagem.');
+      const held = order.remaining_quantity - command.quantity;
+      if (held < 0) throw new CatalogError(`A OP tem ${order.remaining_quantity} peças aguardando.`);
+      Object.assign(event, { stage_index: order.completed_stage_count, step: order.routing[order.completed_stage_count], approved: command.quantity, held });
+      if (held) {
+        const child = splitLot({ quantity: held, status: 'open' });
+        Object.assign(event, { child_id: child.id, child_number: child.number });
+      }
+      order.remaining_quantity = command.quantity;
+      order.completed_stage_count++;
+      order.current_stage = order.routing[order.completed_stage_count];
+    } else if (command.action === 'hold') {
+      if (order.status !== 'open' || buchaStage !== 'usinagem' || history.some(entry => entry.action === 'report')) {
+        throw new CatalogError('Só volta para aguardando matéria-prima a OP em Usinagem que ainda não teve apontamento.');
+      }
+      event.step = order.current_stage;
+      // OPs abertas antes da etapa existir ganham a etapa no roteiro.
+      if (order.completed_stage_count > 0) order.completed_stage_count--;
+      else order.routing = withWaitingMaterial(order.routing);
+      order.current_stage = order.routing[order.completed_stage_count];
     } else {
       const stageIndex = order.completed_stage_count;
       const step = order.routing[stageIndex];
       if (order.status !== 'open' || !step) throw new CatalogError('A OP precisa estar em produção e ter uma etapa pendente.');
-      const { approved, scrap, waiting, location } = command;
-      if (approved + scrap + waiting !== order.remaining_quantity) {
-        throw new CatalogError(`Distribua as ${order.remaining_quantity} peças entre aprovadas, refugo e espera.`);
+      if (buchaStage === 'aguardando') throw new CatalogError('Esta OP aguarda matéria-prima. Use Iniciar usinagem.');
+      const { approved, scrap, waiting, rework = 0, location } = command;
+      if (rework && !['usinagem', 'vulcanizacao'].includes(buchaStage)) throw new CatalogError('Retrabalho só pode ser separado na Usinagem ou na Vulcanização da bucha.');
+      if (approved + scrap + waiting + rework !== order.remaining_quantity) {
+        throw new CatalogError(`Distribua as ${order.remaining_quantity} peças entre aprovadas, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
       }
-      Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, location });
+      Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, ...(rework ? { rework } : {}), location });
       if (waiting) {
-        const childId = randomUUID();
-        const suffix = history.filter(entry => entry.child_id).length + 1;
-        child = {
-          id: childId, number: `${order.number}.${suffix}`, parent_id: order.id, parent_number: order.number,
-          ...(order.kind ? { kind: order.kind } : {}), ...(order.start_stage_count ? { start_stage_count: order.start_stage_count } : {}),
-          product_id: order.product_id, sku: order.sku, description: order.description, unit: order.unit,
-          quantity: waiting, remaining_quantity: waiting, status: 'waiting', waiting_location: location,
-          completed_stage_count: stageIndex, current_stage: step, routing: order.routing, consumption: [],
-          created_by: actor, created_at: at, version: 1, events: []
-        };
+        const child = splitLot({ quantity: waiting, status: 'waiting', waiting_location: location });
         Object.assign(event, { child_id: child.id, child_number: child.number });
+      }
+      if (rework) {
+        const routing = withRework(order.routing, stageIndex);
+        const child = splitLot({ quantity: rework, status: 'open', routing, completed_stage_count: stageIndex + 1, current_stage: routing[stageIndex + 1] });
+        Object.assign(event, { rework_id: child.id, rework_number: child.number });
       }
       order.completed_stage_count++;
       order.current_stage = order.routing[stageIndex + 1] ?? null;
@@ -116,14 +156,14 @@ export async function executeHeliceOrder(orderId, input, actor) {
     );
     await client.query('UPDATE public.app_state SET value=$2,version=$3,updated_at=clock_timestamp() WHERE key=$1',
       [row.key, JSON.stringify(order), order.version]);
-    await audit(row.key, command.action === 'report' ? 'REPORT_OP_STAGE' : 'RELEASE_OP_LOT', order.version, event);
+    await audit(row.key, AUDIT_ACTIONS[command.action], order.version, event);
     if (event.stock_credit) await audit(row.key, order.kind === 'bucha' ? 'CREDIT_BUCHA' : 'CREDIT_BRUTO', order.version, event.stock_credit);
-    if (child) {
+    for (const child of children) {
       const childKey = HELICE_ORDER_PREFIX + 'child:' + child.id;
       await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())',
         [childKey, JSON.stringify(child)]);
       await audit(childKey, 'SPLIT_OP', 1, child);
     }
-    return { order, child };
+    return { order, child: children[0], children };
   });
 }
