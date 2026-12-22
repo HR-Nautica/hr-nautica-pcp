@@ -14,6 +14,29 @@
     const label = balance === 0 ? 'Sem estoque livre' : shown === 0 ? 'Menos de 0,1 mês em estoque' : `${pieces(shown)} ${shown < 2 ? 'mês' : 'meses'} em estoque`;
     return months < targetMonths ? {key:'low',tone:'warning',label} : {key:'covered',tone:'success',label};
   }
+  // A hélice leva cerca de 1 mês para entrar no estoque (responsável, 22/12/2026): com menos que isso
+  // em estoque e nenhuma peça em OP, vai faltar. Lote em espera conta como peça em produção.
+  const leadMonths = 1;
+  function needsUrgentOrder(item) {
+    const balance = number(item.stock_one_quantity), average = number(item.monthly_average);
+    if (balance === null || item.open_orders?.length) return false;
+    return balance < 0 || (average > 0 && balance / average < leadMonths);
+  }
+  // Onde a hélice está na produção: peças por etapa, da mais adiantada para a mais atrasada (coluna Localização da planilha PCP).
+  function location(item) {
+    const stages = new Map();
+    for (const order of item.open_orders ?? []) {
+      const step = order.completed_stage_count ?? 0, name = order.routing?.[step]?.name ?? order.current_stage?.name ?? 'Sem roteiro';
+      const stage = stages.get(name) ?? {name, step, pieces: 0, waiting: 0}, quantity = number(order.remaining_quantity) ?? 0;
+      stage.pieces += quantity; if (order.status === 'waiting') stage.waiting += quantity;
+      stages.set(name, stage);
+    }
+    const list = [...stages.values()].sort((a, b) => b.step - a.step);
+    return {
+      name: list[0]?.name ?? null, step: list[0]?.step ?? null, others: Math.max(0, list.length - 1), pieces: list.reduce((sum, stage) => sum + stage.pieces, 0),
+      detail: list.map(stage => `${stage.name}: ${pieces(stage.pieces)} pç${stage.waiting ? ` (${pieces(stage.waiting)} em espera)` : ''}`).join(' · ')
+    };
+  }
   const essential = ['general_priority','description','physical_quantity','stock_one_quantity','virtual_quantity','monthly_average','coverage_months','suggested_op','target_stock_quantity'];
   function visibleColumns(allowed, value) {
     const selected = value === null ? essential : String(value).split(',');
@@ -32,5 +55,5 @@
       suggested: suggested.length ? sum(suggested) : null, withoutSuggested: items.length - suggested.length, toOpen: suggested.filter(value => value > 0).length
     };
   }
-  root.HeliceTableView = {stockStatus,totals,visibleColumns,essential};
+  root.HeliceTableView = {stockStatus,needsUrgentOrder,location,leadMonths,totals,visibleColumns,essential};
 })(typeof window==='undefined'?globalThis:window);

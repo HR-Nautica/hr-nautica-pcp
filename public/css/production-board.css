@@ -304,3 +304,8 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .op-rank small { display: block; }
 .br-prio + .op-list { margin-top: 16px; }
 @media (max-width: 900px) { .op-list .ba-table:not(.po-lines) { min-width: 640px; } }
+/* Alerta de OP urgente: menos de 1 mês em estoque e nada em produção */
+.helice-urgent { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 16px; margin-bottom: 16px; border: 1px solid #e5484d; border-radius: 10px; background: #2b1721; color: #ffb2b8; }
+.helice-urgent button { margin-left: auto; min-height: 34px; padding: 0 14px; }
+.helice-urgent-tag { display: inline-block; padding: 2px 6px; border-radius: 4px; background: #e5484d; color: #fff; font-size: 11px; font-weight: 700; line-height: 1.5; white-space: nowrap; }
+.hb-create .helice-urgent-tag { margin-left: 8px; }

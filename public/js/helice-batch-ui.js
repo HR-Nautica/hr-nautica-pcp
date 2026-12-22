@@ -43,7 +43,7 @@ async function renderHeliceBatch() {
   const others = items.filter(item => !(item.suggested_op > 0) && !item.issue);
   const horizon = coverageNumber(data.parameters.productionMonths) + (data.parameters.productionMonths < 2 ? ' mês' : ' meses');
   const rowMarkup = item => `<tr data-row="${escapeHtml(item.id)}"><td class="stock-number">${item.priority ?? '—'}</td>
-    <td class="ba-name"><strong>${escapeHtml(item.sku)}</strong><small>${escapeHtml(item.description)}</small></td>
+    <td class="ba-name"><strong>${escapeHtml(item.sku)}</strong>${HeliceTableView.needsUrgentOrder(item) ? '<span class="helice-urgent-tag">Urgente</span>' : ''}<small>${escapeHtml(item.description)}</small></td>
     <td class="stock-number">${poPieces(item.incoming_quantity ?? 0)}</td><td class="stock-number">${poMonths(item.coverage_months)}</td>
     <td class="stock-number"><strong>${item.suggested_op > 0 ? poPieces(item.suggested_op) : '—'}</strong></td>
     <td class="hb-raw">${item.raws.map(raw => `<span>${escapeHtml(raw.sku)} <strong data-raw="${escapeHtml(raw.id)}"></strong></span>`).join('')}</td>

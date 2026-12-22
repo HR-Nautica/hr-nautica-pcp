@@ -275,6 +275,7 @@ export async function getHeliceOrderSuggestions(){
   const plans=analysis.items.length?await withConnection(client=>loadOrderPlans(client,analysis.items.map(item=>({productId:item.id,quantity:1})))):[];
   return {parameters:analysis.parameters,items:analysis.items.map((item,index)=>({
     id:item.id,sku:item.primary_sku,description:item.description,priority:item.general_priority,incoming_quantity:item.incoming_quantity,
+    stock_one_quantity:item.stock_one_quantity,open_orders:(item.open_orders??[]).map(order=>({number:order.number,status:order.status})),
     virtual_quantity:item.virtual_quantity,monthly_average:item.monthly_average,coverage_months:item.coverage_months,suggested_op:item.suggested_op,
     raws:plans[index].raws.map(raw=>({id:raw.id,sku:raw.primary_sku,per_piece:raw.required==null?null:Number(raw.required),available:raw.available==null?null:Number(raw.available)})),
     issue:plans[index].blocks.join(' ')||null}))};

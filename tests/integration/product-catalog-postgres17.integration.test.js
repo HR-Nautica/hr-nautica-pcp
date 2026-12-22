@@ -195,7 +195,7 @@ test('Colocar OP em lote: prévia antiga, disputa do saldo, falha no meio e entr
   assert.equal(results.filter(result=>result.status==='fulfilled').length,1);assert.equal((await listHeliceOrders()).length,2);assert.equal(await balance(),0);
   await admin.query('UPDATE public.product_stock_balances SET physical_quantity=5,version=version+1 WHERE product_id=$1',[raw.id]);
   const suggestion=await getHeliceOrderSuggestions(),find=sku=>suggestion.items.find(item=>item.sku===sku);
-  assert.deepEqual(find('HE').raws.map(item=>[item.sku,item.per_piece,item.available]),[['BR',2,5]]);assert.equal(find('HE').issue,null);assert.ok(find('HE').suggested_op>0);assert.match(find('HG').issue,/Nenhum bruto/);
+  assert.deepEqual(find('HE').raws.map(item=>[item.sku,item.per_piece,item.available]),[['BR',2,5]]);assert.equal(find('HE').issue,null);assert.equal(find('HE').open_orders.length,1);assert.equal(find('HE').stock_one_quantity,-10);assert.deepEqual(find('HG').open_orders,[]);assert.ok(find('HE').suggested_op>0);assert.match(find('HG').issue,/Nenhum bruto/);
 });
 test('rotas Colocar OP em lote não são confundidas com o ID de uma hélice',async()=>{
   const {a}=await batchFixture();
