@@ -204,3 +204,11 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .po-detail-side p { margin: 0; flex: 1 1 100%; }
 .po-detail-side button { min-height: 30px; padding: 0 10px; font-size: 12px; }
 @media (max-width: 900px) { .po-list .ba-table:not(.po-lines) { min-width: 860px; } }
+
+/* Gerar OC com vários itens */
+.po-create .ba-table { min-width: 820px; }
+.po-create .ba-table th, .po-create .ba-table td { padding: 7px 10px; }
+.po-covers { white-space: nowrap; min-width: 130px; }
+.po-add { margin: 12px 0; max-width: 320px; }
+.po-create-actions { align-items: center; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); z-index: 3; }
+#po-create-status { flex: 1; font-size: 13px; color: #fbbf24; }

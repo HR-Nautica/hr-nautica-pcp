@@ -49,12 +49,14 @@ async function renderBrutoAnalysis() {
     ['analysis-sync', 'Sincronizar Tiny'],
     ['bruto-reset', 'Cancelar OPs do sistema']
   ];
-  $('page-actions').innerHTML = (data.missingModels ? '<button id="bruto-register">Cadastrar brutos faltantes (' + data.missingModels + ')</button>' : '')
+  $('page-actions').innerHTML = '<button id="bruto-new-po">Gerar OC' + (toBuy.length ? ' (' + toBuy.length + ')' : '') + '</button>'
+    + (data.missingModels ? '<button class="secondary" id="bruto-register">Cadastrar brutos faltantes (' + data.missingModels + ')</button>' : '')
     + (data.pendingBrutoLots ? '<button class="secondary" id="bruto-convert">Gerar OPs dos lotes (' + data.pendingBrutoLots + ')</button>' : '')
     + '<details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
     + more.map(([id, label]) => '<button type="button" role="menuitem" id="' + id + '"' + (id === 'bruto-reset' ? ' class="danger-text"' : '') + '>' + label + '</button>').join('') + '</div></details>';
   const menu = $('page-actions').querySelector('.ba-menu');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
+  $('bruto-new-po').onclick = () => renderPurchaseOrderCreate();
   $('bruto-reset').onclick = () => renderProductionReset();
   $('bruto-open-po').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify('Lista de OCs em aberto baixada.')).catch(error => notify(error.message, true));
   $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
