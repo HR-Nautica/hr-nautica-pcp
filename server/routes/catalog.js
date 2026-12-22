@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { executeHeliceOrder, getFlowPlan } from '../helice-order-execution.js';
-import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
+import { convertBrutoLots, getProductionBoard, getProductionForecast, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
 import { getBrutoAnalysis, getBrutoPriorities, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
+import { saveCapacity } from '../production-forecast.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
@@ -21,6 +22,12 @@ const reply=(error,res,next)=>error instanceof CatalogError?res.status(error.sta
 router.use(admin);
 router.get('/board/helices', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getProductionBoard() }); } catch (error) { reply(error, res, next); }
+});
+router.get('/board/forecast', async (_req, res, next) => {
+  try { res.json({ ok: true, ...await getProductionForecast() }); } catch (error) { reply(error, res, next); }
+});
+router.put('/board/capacity', async (req, res, next) => {
+  try { res.json({ ok: true, ...await saveCapacity(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 router.get('/board/brutos/priorities', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getBrutoPriorities() }); } catch (error) { reply(error, res, next); }

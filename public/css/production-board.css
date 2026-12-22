@@ -318,3 +318,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .pb-col-head .pb-flow-total { margin-top: 2px; color: var(--text); }
 .op-flow { flex-basis: 100%; margin: 0; color: #83e1ab; }
 .op-flow--hold { color: #f6ce78; }
+
+/* Entrada prevista */
+.pb-eta { align-self: flex-start; font-size: 12px; font-weight: 600; color: #7dd3fc; }
+.capacity-fields { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; align-items: center; }
+.capacity-fields > span { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
+.capacity-fields input { width: 100%; margin: 0; }

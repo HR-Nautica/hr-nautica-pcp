@@ -136,3 +136,21 @@ Decisão do responsável: 2 meses prontos; o restante do total fica no Estoque u
 - **Etapa 3, saldo de bruto**: enviar = Colocar OP das hélices que usam o bruto, até o saldo. É indicação; a tela Colocar OP avisa quando a quantidade passa do total, sem bloquear.
 - Etapas 1 e 2 não têm trava: o bruto segue até ficar polido.
 - Como a demanda das hélices de giro baixo aumentou, Produzir (brutos próprios) e a prioridade das OPs de bruto acompanham.
+
+## Entrada prevista no estoque — 22/12/2026
+
+Pedido do responsável: prever a entrada da hélice pela produção mensal de cada processo. Cálculo em `server/production-forecast.js`; só leitura, não altera saldo, OP nem prioridade.
+
+| Etapa | Peças/mês | Dias na etapa |
+|---|---|---|
+| Fundição, Polimento, CODAN usinagem | 4.000 | 0 (mesmo dia) |
+| Pintura | 4.000 | 2 |
+| Embuchamento | 5.000 | 0 |
+| Gravação | 6.000 | 0 |
+
+- Valores informados pelo responsável, editáveis em **Quadro de prioridades → Capacidade por etapa** (`hrn_stage_capacity_v1`, com versão e auditoria).
+- Cada processo atende uma fila, na prioridade do quadro, a peças/mês ÷ 21 dias úteis. Segunda a sexta, sem os feriados nacionais de data fixa; feriados móveis, municipais e férias coletivas não são descontados.
+- As operações são juntas: a peça pronta segue no mesmo dia, sem esperar o lote acabar. Só a Pintura segura cada peça por 2 dias. Em cada etapa, os lotes que já estão nela inteiros vêm antes dos que ainda estão chegando.
+- Estoque bruto e Estoque usinado seguem a regra de fluxo com a cobertura de hoje: o que deve esperar fica sem data; a parte que segue ganha data. OP em espera ou com roteiro fora das 9 etapas também fica sem data.
+- Peças já feitas de um lote ainda não registrado não são conhecidas: a etapa atual conta desde o início. Brutos têm data de chegada ao Estoque bruto.
+- Aparece no quadro, na Análise de Hélices (texto da produção e coluna opcional **Entrada prevista**), na lista e na tela da OP.
