@@ -1,14 +1,18 @@
 (function(root){
   const number = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+  const pieces = value => value.toLocaleString('pt-BR', {maximumFractionDigits:2});
+  // Cores pelo que há em estoque (físico − vendido), a mesma base da prioridade; OP em aberto não conta.
+  // Vermelho: vendido acima do estoque. Laranja: abaixo da meta de meses. Verde: na meta ou acima.
   function stockStatus(item, targetMonths) {
-    const physical = number(item.physical_quantity), balance = number(item.stock_one_quantity), average = number(item.monthly_average), coverage = number(item.coverage_months);
+    const physical = number(item.physical_quantity), balance = number(item.stock_one_quantity), average = number(item.monthly_average);
     if (physical === null) return {key:'unknown',tone:'neutral',label:'Saldo não informado'};
-    if (physical <= 0) return {key:'empty',tone:'danger',label:physical < 0 ? 'Estoque negativo' : 'Sem estoque'};
-    if (balance !== null && balance < 0) return {key:'committed',tone:'danger',label:'Vendido acima do físico'};
-    if (average === null || coverage === null || balance === null) return {key:'unknown',tone:'neutral',label:'Cobertura não informada'};
-    if (average === 0) return {key:'no-demand',tone:'neutral',label:'Sem consumo médio'};
-    if (average > 0 && coverage < targetMonths) return {key:'low',tone:'warning',label:'Cobertura abaixo da meta'};
-    return {key:'covered',tone:'success',label:'Cobertura na meta'};
+    if (balance !== null && balance < 0) return {key:'missing',tone:'danger',label:`Faltam ${pieces(-balance)} pç`};
+    if (physical < 0) return {key:'missing',tone:'danger',label:'Estoque negativo'};
+    if (average === null || balance === null) return {key:'unknown',tone:'neutral',label:'Cobertura não informada'};
+    if (average <= 0) return {key:'no-demand',tone:'neutral',label:'Sem venda média'};
+    const months = balance / average, shown = Math.trunc(months * 10) / 10;
+    const label = balance === 0 ? 'Sem estoque livre' : shown === 0 ? 'Menos de 0,1 mês em estoque' : `${pieces(shown)} ${shown < 2 ? 'mês' : 'meses'} em estoque`;
+    return months < targetMonths ? {key:'low',tone:'warning',label} : {key:'covered',tone:'success',label};
   }
   const essential = ['general_priority','description','physical_quantity','stock_one_quantity','virtual_quantity','monthly_average','coverage_months','suggested_op','target_stock_quantity'];
   function visibleColumns(allowed, value) {

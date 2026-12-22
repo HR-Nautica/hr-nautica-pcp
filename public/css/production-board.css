@@ -227,3 +227,19 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 @media (max-width: 600px) { #modal-body .ba-table th, #modal-body .ba-table td { padding: 8px 6px; } #modal-body .po-qty { width: 84px; } }
 .po-row td .po-last { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .op-extra { margin-top: 12px; max-width: 320px; }
+/* Análise de Hélices: vermelho em falta, laranja abaixo da meta, verde na meta. */
+.helice-analysis-table .analysis-rank { min-width: 30px; padding: 3px 7px; border-radius: 6px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.analysis-row--danger .analysis-rank { background: #e5484d; color: #fff; }
+.analysis-row--warning .analysis-rank { background: #f08c2e; color: #1d1204; }
+.analysis-row--success .analysis-rank { background: #2f9e6b; color: #04160e; }
+.helice-analysis-table .analysis-row--danger > td { background: #2b1721; }
+.helice-analysis-table .analysis-row--danger:hover > td { background: #381d29; }
+.helice-analysis-table .analysis-row--warning td:first-child { box-shadow: inset 3px 0 #f08c2e; }
+.helice-analysis-table .analysis-row--success td:first-child { box-shadow: inset 3px 0 #2f9e6b; }
+.helice-analysis-table .analysis-stock-state--warning { color: #ffbe7d; background: #4a2c10; }
+.analysis-legend::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--muted); }
+.analysis-filter.analysis-legend::before { margin-right: 0; }
+.analysis-table-caption .analysis-legend { margin-right: 16px; }
+.analysis-legend--danger::before { background: #e5484d; }
+.analysis-legend--warning::before { background: #f08c2e; }
+.analysis-legend--success::before { background: #2f9e6b; }
