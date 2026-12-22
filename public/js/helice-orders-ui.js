@@ -62,7 +62,14 @@ function opRowPieces({ lots }) {
   const active = lots.filter(opIsActive);
   return (active.length ? active : lots).reduce((sum, lot) => sum + opLotPieces(lot), 0);
 }
-function opRowMarkup(group, { expanded, rank }) {
+// Entrada prevista de um ou mais lotes: primeira data e, se houver, a última.
+function opForecast(lots, forecasts) {
+  const active = lots.filter(opIsActive), { date, last } = forecastSummary(active, forecasts);
+  if (date) return `${forecastDay(date)}${last !== date ? `<small>até ${forecastDay(last)}</small>` : ''}`;
+  const held = active.map(lot => forecasts?.[lot.id]).find(entry => entry?.status === 'hold');
+  return held ? `—<small>espera no ${forecastHolds[held.stage]}</small>` : '—';
+}
+function opRowMarkup(group, { expanded, rank, forecasts }) {
   const { root, lots, totals } = group, active = lots.filter(opIsActive), shown = active.length ? active : lots;
   const pieces = opRowPieces(group), stages = [...new Set(shown.map(opLotStage))], several = lots.length > 1;
   const extras = [['Peças a mais', totals.extra], ['Em espera', totals.waiting], ['Concluídas', totals.completed], ['Refugo', totals.scrap]].filter(([, value]) => value > 0);
@@ -73,9 +80,10 @@ function opRowMarkup(group, { expanded, rank }) {
     <td class="po-items"><strong>${escapeHtml(root.sku)}</strong><small title="${escapeHtml(root.description)}">${escapeHtml(root.description)}</small></td>
     <td class="stock-number"><strong>${helicePieces(pieces)} pç</strong>${pieces !== root.quantity ? `<small>OP de ${helicePieces(root.quantity)}</small>` : ''}</td>
     <td title="${escapeHtml(stages.join(' · '))}">${escapeHtml(stages[0])}<small>${stages.length > 1 ? `e mais ${stages.length - 1} ${stages.length === 2 ? 'etapa' : 'etapas'}` : opStageStep(shown[0])}</small></td>
+    ${forecasts ? `<td>${opForecast(lots, forecasts)}</td>` : ''}
     <td class="po-actions">${several ? `<button type="button" class="secondary" data-op-toggle="${root.id}" aria-expanded="${expanded}">${lots.length} lotes <span aria-hidden="true">${expanded ? '▾' : '▸'}</span></button>` : view(root)}</td>
-  </tr>${several && expanded ? `<tr class="po-detail"><td colspan="${rank === undefined ? 5 : 6}"><div class="po-detail-body"><table class="po-lines"><thead><tr><th>Lote</th><th>Etapa</th><th class="stock-number">Peças</th><th></th></tr></thead><tbody>
-    ${lots.map(lot => `<tr><td><strong>${escapeHtml(lot.number)}</strong></td><td>${escapeHtml(opLotStage(lot))}</td><td class="stock-number">${helicePieces(opLotPieces(lot))}</td><td class="po-actions">${view(lot)}</td></tr>`).join('')}</tbody></table>
+  </tr>${several && expanded ? `<tr class="po-detail"><td colspan="${5 + (rank !== undefined) + Boolean(forecasts)}"><div class="po-detail-body"><table class="po-lines"><thead><tr><th>Lote</th><th>Etapa</th>${forecasts ? '<th>Previsão</th>' : ''}<th class="stock-number">Peças</th><th></th></tr></thead><tbody>
+    ${lots.map(lot => `<tr><td><strong>${escapeHtml(lot.number)}</strong></td><td>${escapeHtml(opLotStage(lot))}</td>${forecasts ? `<td>${opForecast([lot], forecasts)}</td>` : ''}<td class="stock-number">${helicePieces(opLotPieces(lot))}</td><td class="po-actions">${view(lot)}</td></tr>`).join('')}</tbody></table>
     <div class="po-detail-side">${[['Quantidade inicial', root.quantity], ...extras].map(([label, value]) => `<span>${label}: <strong>${helicePieces(value)}</strong></span>`).join('')}</div></div></td></tr>` : ''}`;
 }
 
@@ -83,10 +91,13 @@ async function renderHeliceOrders(selectedId) {
   // Buchas abrem no quadro por etapa; a lista fica em "Ver em lista".
   const board = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas' && buchaOrdersView === 'board';
   if (board && !selectedId) return renderBuchaBoard();
+  const forBushings = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas';
   const forBrutos = document.querySelector('nav button.active')?.dataset.page === 'orders-brutos';
   // Sem as prioridades a lista de OPs continua funcionando.
-  const [{ items }, priorities] = await Promise.all([request('/api/catalog/orders/helices'),
-    forBrutos ? request('/api/catalog/board/brutos/priorities').catch(error => ({ error: error.message })) : null]);
+  const [{ items }, priorities, forecast] = await Promise.all([request('/api/catalog/orders/helices'),
+    forBrutos ? request('/api/catalog/board/brutos/priorities').catch(error => ({ error: error.message })) : null,
+    forBushings ? null : request('/api/catalog/board/forecast').catch(() => null)]);
+  const forecasts = forecast?.orders ?? null;
   const page = document.querySelector('nav button.active')?.dataset.page;
   if (!['orders-helices', 'orders-brutos', 'orders-buchas'].includes(page)) return;
   // Mesma estrutura de OP para hélices e brutos (coquilhas); cada página mostra só o seu tipo.
@@ -104,7 +115,7 @@ async function renderHeliceOrders(selectedId) {
   $('orders-to-analysis').onclick = () => navigateErpPage(bushing ? 'analysis-buchas' : brute ? 'board-helices' : 'analysis-helice');
   if (bushing) $('orders-to-board').onclick = () => { buchaOrdersView = 'board'; render(); };
   const view = opViews[page] ??= { search: '', status: 'active', sort: '', desc: false, expanded: new Set() };
-  const sorters = { number: ({ root }) => root.number, sku: ({ root }) => root.sku, pieces: opRowPieces };
+  const sorters = { number: ({ root }) => root.number, sku: ({ root }) => root.sku, pieces: opRowPieces, forecast: ({ lots }) => forecastSummary(lots.filter(opIsActive), forecasts).date ?? '9999' };
   const showList = () => {
     if (board) return render();
     host.innerHTML = `${brute ? priorities?.rows ? brutoPrioritiesMarkup(priorities) : `<p class="card pb-warning">Não foi possível calcular as prioridades: ${escapeHtml(priorities?.error ?? '')}</p>` : ''}<section class="card po-list op-list"><div class="po-toolbar">
@@ -125,12 +136,12 @@ async function renderHeliceOrders(selectedId) {
       if (key) filtered.sort((a, b) => { const x = key(a), y = key(b); return (typeof x === 'number' ? x - y : x.localeCompare(y, 'pt-BR', { numeric: true })) * (view.desc ? -1 : 1); });
       const producing = filtered.reduce((sum, { totals }) => sum + totals.open + totals.waiting, 0);
       $('op-count').textContent = `${filtered.length} de ${groups.length} OPs${producing ? ' · ' + helicePieces(producing) + ' pç em produção' : ''}`;
-      $('op-head').innerHTML = [['OP', 'number'], ...(brute ? [['Prio.']] : []), [brute ? 'Bruto' : bushing ? 'Bucha' : 'Hélice', 'sku'], ['Peças', 'pieces', true], ['Etapa atual'], ['']].map(([label, sort, numeric]) => {
+      $('op-head').innerHTML = [['OP', 'number'], ...(brute ? [['Prio.']] : []), [brute ? 'Bruto' : bushing ? 'Bucha' : 'Hélice', 'sku'], ['Peças', 'pieces', true], ['Etapa atual'], ...(forecasts ? [['Previsão', 'forecast']] : []), ['']].map(([label, sort, numeric]) => {
         const active = sort && view.sort === sort;
         return `<th class="${numeric ? 'stock-number' : ''}"${sort ? ` aria-sort="${active ? (view.desc ? 'descending' : 'ascending') : 'none'}"` : ''}>${sort ? `<button type="button" class="stock-sort" data-op-sort="${sort}"><span>${label}</span><span aria-hidden="true">${active ? (view.desc ? '↓' : '↑') : '↕'}</span></button>` : label || '<span class="sr-only">Ações</span>'}</th>`;
       }).join('');
-      $('op-rows').innerHTML = filtered.map(group => opRowMarkup(group, { expanded: view.expanded.has(group.root.id), rank: brute ? (isActive(group) ? rankOf.get(group.root.product_id) : null) ?? null : undefined })).join('')
-        || `<tr><td colspan="${brute ? 6 : 5}" class="po-none">${groups.length ? 'Nenhuma OP com esses filtros.' : 'Nenhuma OP aberta ainda.'}</td></tr>`;
+      $('op-rows').innerHTML = filtered.map(group => opRowMarkup(group, { expanded: view.expanded.has(group.root.id), rank: brute ? (isActive(group) ? rankOf.get(group.root.product_id) : null) ?? null : undefined, forecasts })).join('')
+        || `<tr><td colspan="${5 + brute + Boolean(forecasts)}" class="po-none">${groups.length ? 'Nenhuma OP com esses filtros.' : 'Nenhuma OP aberta ainda.'}</td></tr>`;
     };
     $('op-search').value = view.search; $('op-status').value = view.status;
     $('op-search').oninput = event => { view.search = event.target.value; paint(); };
@@ -157,13 +168,13 @@ async function renderHeliceOrders(selectedId) {
   };
   const openOrder = id => {
     const group = groups.find(entry => entry.lots.some(lot => lot.id === id));
-    if (group) showHeliceOrder(group.lots.find(lot => lot.id === id), group, showList, openOrder);
+    if (group) showHeliceOrder(group.lots.find(lot => lot.id === id), group, showList, openOrder, forecasts?.[id]);
     else showList();
   };
   if (selectedId) openOrder(selectedId);
   else showList();
 }
-function showHeliceOrder(order, group, showList, openOrder) {
+function showHeliceOrder(order, group, showList, openOrder, forecast) {
   const events = order.events ?? [];
   const reports = new Map(events.filter(event => event.action === 'report').map(event => [event.stage_index, event]));
   const related = group.lots.filter(item => item.id !== order.id);
@@ -186,6 +197,7 @@ function showHeliceOrder(order, group, showList, openOrder) {
       <div><small>Etapa ${order.completed_stage_count + 1} de ${order.routing.length} · ${waiting ? 'Lote em espera' : 'Etapa atual'}</small>
         <h3>${escapeHtml(stage.name)}</h3><strong>${helicePieces(order.remaining_quantity)} peças neste lote</strong></div>
       <div><small>Depois desta etapa</small><strong>${escapeHtml(order.routing[order.completed_stage_count + 1]?.name ?? (order.kind === 'bruto' ? 'Entrada no estoque do bruto' : order.kind === 'bucha' ? 'Finalizada (entrada no estoque)' : 'Conclusão do lote'))}</strong></div>
+      ${forecastLabel(forecast) ? `<div><small>${order.kind === 'bruto' ? 'Bruto pronto (previsão)' : 'Entrada prevista no estoque'}</small><strong>${forecast.status === 'dated' ? new Date(forecast.date + 'T12:00:00').toLocaleDateString('pt-BR') + (forecast.hold ? ` · ${helicePieces(forecast.pieces)} peças` : '') : escapeHtml(forecastLabel(forecast))}</strong></div>` : ''}
       <div class="op-current-actions">
         ${flowGate(order) ? '<p class="op-flow" id="op-flow" role="status">Calculando quantas peças podem seguir…</p>' : ''}
         <a href="#op-route" class="op-route-link">Ver todas as etapas</a>

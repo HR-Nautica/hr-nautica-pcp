@@ -6,6 +6,7 @@ import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
 import { FLOW_GATES, FLOW_RULE, flowPlan } from './stage-flow.js';
+import { CAPACITY_DEFAULTS, forecastLots, readCapacity } from './production-forecast.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { readBrutoDemand } from './bruto-analysis.js';
 import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
@@ -24,7 +25,9 @@ export const normalizeIdentifier = value => String(value ?? '').trim().replace(/
 // (bruto concluído vira saldo do Estoque bruto, mostrado pelo saldo do produto).
 export function boardStageOf(order) {
   if (order.status === 'completed') return order.kind === 'bruto' ? null : FINISHED_STAGE;
-  const step = order.routing?.[order.completed_stage_count];
+  return stageOfStep(order.routing?.[order.completed_stage_count]);
+}
+function stageOfStep(step) {
   if (!step) return null;
   const byCode = /^PCP-0([1-9])$/.exec(String(step.code ?? '').trim().toUpperCase());
   if (byCode) return Number(byCode[1]);
@@ -362,7 +365,7 @@ function planFlowStage(ranked, stage, productionMonths) {
 // mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
 // Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
 // que usam o bruto, como as colunas D/E da aba BRUTO; meta de 2 meses.
-export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, productionMonths, now = new Date() }) {
+export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, productionMonths, capacity = CAPACITY_DEFAULTS, now = new Date() }) {
   const byId = new Map(items.map(item => [item.id, item]));
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
@@ -406,6 +409,13 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
     const ranked = rankStage([...helices, ...brutos].filter(card => card.stage === stage)), cards = FLOW_GATES[stage] ? planFlowStage(ranked, stage, productionMonths) : ranked;
     return { stage, name, cards, lots: cards.length, pieces: cards.reduce((sum, card) => sum + card.pieces, 0) };
   });
+  // Entrada prevista de cada lote. Hélice: no estoque; bruto: polido, no Estoque bruto.
+  const paths = new Map([
+    ...active.filter(({ stage }) => stage < FINISHED_STAGE).map(({ order }) => [order.id, order.routing.slice(order.completed_stage_count).map(stageOfStep)]),
+    ...brutoLots.map(lot => [lot.id, Array.from({ length: Math.max(0, BRUTO_LAST_STAGE - lot.stage + 1) }, (_, index) => lot.stage + index)])
+  ]);
+  const forecasts = forecastLots({ cards: stages.slice(0, FINISHED_STAGE - 1).flatMap(({ cards }) => cards), paths, stages: capacity, productionMonths, now });
+  for (const { cards } of stages) for (const card of cards) card.forecast = forecasts.get(card.id) ?? null;
   return { stages, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
 }
 
@@ -551,16 +561,22 @@ export async function getProductionBoard() {
     const brutoLots = await readOpenBrutoLots(client);
     const brutoProducts = await readBrutoProducts(client);
     const record = await readImport(client);
-    const { parameters } = await readBrutoSettings(client);
+    const { parameters } = await readBrutoSettings(client), capacity = await readCapacity(client);
     // Médias, Colocar OP e vínculos hélice → bruto da mesma fonte da Análise e das OPs de bruto.
     const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
-    const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths });
+    const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths, capacity: capacity.stages });
     return {
       ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, heliceTargetMonths: analysis.parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS, flowRule: FLOW_RULE, productionMonths: analysis.parameters.productionMonths,
-      pendingBrutoLots: brutoLots.length,
+      capacity, pendingBrutoLots: brutoLots.length,
       initialImport: record ? { fileName: record.file_name, importedAt: record.imported_at, importedBy: record.imported_by, totals: record.totals, unmatched: record.unmatched } : null
     };
   });
+}
+
+// Previsão por OP, para a Análise e as listas: mesmo cálculo do quadro.
+export async function getProductionForecast() {
+  const { stages, generatedAt } = await getProductionBoard();
+  return { generatedAt, orders: Object.fromEntries(stages.flatMap(({ cards }) => cards).filter(card => card.forecast).map(card => [card.id, card.forecast])) };
 }
 
 // Cancelamento das OPs abertas na tela (sem origem de planilha) e zeragem do saldo físico dos brutos —

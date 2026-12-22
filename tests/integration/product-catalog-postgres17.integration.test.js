@@ -1036,3 +1036,22 @@ test('Estoque usinado: só vai para a Pintura o que a cobertura pede; o resto fi
   assert.deepEqual([forced.flow.limit,forced.flow.reason,forced.held],[0,'Pedido novo',40]);
   assert.equal((await listHeliceOrders()).filter(item=>item.product_id===product.id).reduce((sum,item)=>sum+item.remaining_quantity,0),100);
 });
+
+import { getProductionForecast } from '../../server/production-board.js';
+import { CAPACITY_DEFAULTS, saveCapacity } from '../../server/production-forecast.js';
+test('entrada prevista: usa a capacidade salva, com versão e auditoria, sem alterar a OP',async()=>{
+  const {product,raw}=await orderFixture();
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=400 WHERE product_id=$1',[raw.id]);
+  const plan=await previewHeliceOrder(product.id,40);
+  const {order}=await openHeliceOrder(product.id,{quantity:40,requestId:'9a'.repeat(16),expectedPlan:plan.planToken},'pcp');
+  const forecast=async()=>(await getProductionForecast()).orders[order.id],first=await forecast();
+  assert.deepEqual([first.status,first.pieces,first.hold],['dated',40,0]);
+  assert.equal((await getProductionBoard()).capacity.version,0);
+  const stages={...CAPACITY_DEFAULTS,4:{monthly:21,days:0}};
+  const saved=await saveCapacity({stages,version:0},'pcp');
+  assert.deepEqual([saved.version,saved.updatedBy,saved.stages[4].monthly],[1,'pcp',21]);
+  await assert.rejects(saveCapacity({stages,version:0},'outro'),{code:'CAPACITY_CONFLICT'});
+  assert.ok((await forecast()).date>first.date);
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.audit_log WHERE state_key='hrn_stage_capacity_v1'")).rows[0].n,1);
+  assert.equal((await listHeliceOrders()).find(item=>item.id===order.id).version,order.version);
+});

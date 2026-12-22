@@ -36,6 +36,33 @@ function flowRuleTip(stage, { lowTurnover, normal, low }, productionMonths) {
     : `Cobertura = (físico − vendido + peças da Pintura à Gravação) ÷ média mensal. ${of}pinta com ${boardMeta(normal.paint)} ou menos e repõe até ${boardMeta(normal.total)}; o lote vai inteiro se não passar de ${boardMeta(normal.ceiling)}.${under}pinta com ${boardMeta(low.paint)} ou menos e repõe até ${boardMeta(low.total)}; inteiro até ${boardMeta(low.ceiling)}. O que não é pintado fica no Estoque usinado.`;
 }
 
+// Entrada prevista calculada pelo servidor (server/production-forecast.js).
+const forecastDay = date => date.slice(8, 10) + '/' + date.slice(5, 7);
+const forecastHolds = { 3: 'Estoque bruto', 5: 'Estoque usinado' };
+function forecastLabel(forecast, kind = 'helice') {
+  if (forecast?.status === 'dated') return (kind === 'helice' ? 'Entra ' : 'Bruto pronto ') + forecastDay(forecast.date) + (forecast.hold ? ` (${boardPieces(forecast.pieces)} pç)` : '');
+  return forecast?.status === 'hold' ? 'Vai esperar no ' + forecastHolds[forecast.stage] : '';
+}
+// Previsão de uma hélice, somando as OPs dela: primeira entrada e o detalhe das demais.
+function forecastSummary(orders, forecasts) {
+  const dated = orders.map(order => ({ ...forecasts?.[order.id], order })).filter(entry => entry.status === 'dated').sort((a, b) => a.date.localeCompare(b.date));
+  return { date: dated[0]?.date ?? null, last: dated.at(-1)?.date ?? null, detail: dated.map(({ date, pieces, order }) => `${forecastDay(date)}: ${boardPieces(pieces)} pç (${order.number})`).join(' · ') };
+}
+const forecastTip = 'Data prevista em que o lote fica pronto: hélice, entrada no estoque; bruto, polido no Estoque bruto. Usa a fila de cada etapa na ordem das prioridades, a capacidade informada e 21 dias úteis por mês (segunda a sexta, sem os feriados nacionais fixos). Lote que vai esperar no Estoque bruto ou no Estoque usinado só ganha data quando puder seguir.';
+function openCapacityModal({ stages, version }, names) {
+  openModal('Capacidade por etapa', 'ENTRADA PREVISTA', '<div class="capacity-fields"><span>Etapa</span><span>Peças por mês</span><span>Dias na etapa' + infoIcon('Dias que cada peça fica na etapa. Zero: sai no mesmo dia.', 'Dias na etapa') + '</span>'
+    + Object.entries(stages).map(([stage, { monthly, days }]) => `<strong>${escapeHtml(names[stage - 1])}</strong><input name="monthly-${stage}" type="number" min="1" max="1000000" step="1" required value="${monthly}" aria-label="${escapeHtml(names[stage - 1])}: peças por mês"><input name="days-${stage}" type="number" min="0" max="90" step="any" required value="${days}" aria-label="${escapeHtml(names[stage - 1])}: dias na etapa">`).join('')
+    + '</div><p id="capacity-status" role="alert"></p>', async form => {
+    const status = $('capacity-status');
+    status.textContent = '';
+    try {
+      if (!$('modal-form').reportValidity()) throw new Error('Confira os valores informados.');
+      const next = Object.fromEntries(Object.keys(stages).map(stage => [stage, { monthly: Number(form.get('monthly-' + stage)), days: Number(form.get('days-' + stage)) }]));
+      await request('/api/catalog/board/capacity', { method: 'PUT', body: JSON.stringify({ stages: next, version }) });
+    } catch (error) { status.textContent = error.message; throw error; }
+  });
+}
+
 function boardCard(card, heliceTargetMonths) {
   const urgency = boardUrgency(card, heliceTargetMonths);
   const brute = isBrutoCard(card);
@@ -46,6 +73,8 @@ function boardCard(card, heliceTargetMonths) {
     : `${card.stage === 9 ? '' : `<span class="pb-state">${escapeHtml(urgency.label)}</span>`}<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
   const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
   const flow = card.flow ? `<span class="pb-flag ${card.flow.send ? 'pb-flow--send' : 'pb-flow--hold'}">${escapeHtml(flowLabel(card.flow))}</span>` : '';
+  // Segurado na própria etapa: o aviso de fluxo já diz.
+  const eta = card.forecast?.status === 'hold' && card.forecast.stage === card.stage ? '' : forecastLabel(card.forecast, brute ? 'bruto' : 'helice');
   const target = card.kind === 'helice' ? 'orders-helices' : card.kind === 'bruto' ? 'orders-brutos' : null;
   const tag = target ? 'button' : 'div';
   const description = brute ? (card.used_by?.length ? 'Usado por ' + escapeHtml(card.used_by.join(', ')) : 'Bruto sem hélice vinculada') : escapeHtml(card.description);
@@ -55,7 +84,7 @@ function boardCard(card, heliceTargetMonths) {
       <span class="pb-line"><strong class="pb-sku">${escapeHtml(card.sku)}</strong><span class="pb-qty">${boardPieces(card.pieces)} pç</span></span>
       <span class="pb-desc">${description}</span>
       <span class="pb-meta">${brute ? '<span class="pb-kind">Bruto</span>' : ''}${meta}</span>
-      <span class="sr-only">${escapeHtml(urgency.label)}</span>${flow}${waiting}
+      <span class="sr-only">${escapeHtml(urgency.label)}</span>${eta ? `<span class="pb-eta">${escapeHtml(eta)}</span>` : ''}${flow}${waiting}
     </span>
   </${tag}>`;
 }
@@ -66,9 +95,10 @@ async function renderProductionBoard() {
   installInfoTips();
   const host = $('content');
   const actions = $('page-actions');
-  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="board-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="board-new-bruto">Nova OP de bruto</button><button class="secondary" id="board-reset">Cancelar OPs do sistema</button><button class="secondary" id="board-refresh">Atualizar</button>`;
+  actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="board-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}${data.capacity ? '<button class="secondary" id="board-capacity">Capacidade por etapa</button>' : ''}<button class="secondary" id="board-new-bruto">Nova OP de bruto</button><button class="secondary" id="board-reset">Cancelar OPs do sistema</button><button class="secondary" id="board-refresh">Atualizar</button>`;
   $('board-reset').onclick = () => renderProductionReset();
   $('board-refresh').onclick = () => render();
+  if (data.capacity) $('board-capacity').onclick = () => openCapacityModal(data.capacity, data.stages.map(stage => stage.name));
   $('board-new-bruto').onclick = () => openBrutoOrderModal().catch(error => notify(error.message, true));
   if ($('board-import')) $('board-import').onclick = () => renderProductionImport();
   if ($('board-convert')) $('board-convert').onclick = () => renderBrutoConversion();
@@ -93,7 +123,7 @@ async function renderProductionBoard() {
       <label>Mostrar<select id="pb-kind"><option value="">Hélices e brutos</option><option value="helice">Somente hélices</option><option value="bruto">Somente brutos</option></select></label>
       <span id="pb-count" role="status" aria-live="polite"></span>
     </div>
-    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Vendido acima do estoque</span><span><span class="pb-dot pb-warn"></span>Abaixo de ${boardMeta(data.heliceTargetMonths)} em estoque</span><span><span class="pb-dot pb-calm"></span>${boardMeta(data.heliceTargetMonths)} ou mais</span><span>· Brutos: vermelho se falta ou sobra menos de 1 mês depois das hélices; laranja abaixo de ${boardMeta(data.bruteTargetMonths)}</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
+    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Vendido acima do estoque</span><span><span class="pb-dot pb-warn"></span>Abaixo de ${boardMeta(data.heliceTargetMonths)} em estoque</span><span><span class="pb-dot pb-calm"></span>${boardMeta(data.heliceTargetMonths)} ou mais</span><span>· Brutos: vermelho se falta ou sobra menos de 1 mês depois das hélices; laranja abaixo de ${boardMeta(data.bruteTargetMonths)}</span><span class="pb-eta-legend">· Entra / Bruto pronto = data prevista${infoIcon(forecastTip, 'Data prevista')}</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
     <p class="pb-origin">${origin}${data.initialImport?.unmatched?.length ? ` ${data.initialImport.unmatched.length} lotes da planilha ficaram fora por SKU não cadastrado.` : ''}</p>
     </section>
     ${data.unmapped.length ? `<p class="card pb-warning">${data.unmapped.length} OP(s) com etapa fora das 9 etapas padrão não aparecem no quadro: ${data.unmapped.map(order => escapeHtml(order.number)).join(', ')}.</p>` : ''}
