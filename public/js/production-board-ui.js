@@ -260,8 +260,8 @@ function renderProductionReset() {
   const statuses = { open: 'Em aberto', waiting: 'Em espera', completed: 'Encerrada' };
   const show = (result, done = false) => {
     const nothing = !result.orders.length && !result.zero.length;
-    panel.innerHTML = `<div class="sync-review-head"><div><h3>${done ? 'Concluído' : 'Cancelar OPs abertas no sistema e zerar saldo dos brutos'}</h3>
-      <p>As OPs vindas da carga da planilha e as geradas dos lotes de bruto não são alteradas. As canceladas saem das telas e das contas, e ficam registradas na auditoria.</p></div>
+    panel.innerHTML = `<div class="sync-review-head"><div><h3>${done ? 'Concluído' : 'Cancelar OPs de hélice e bruto abertas no sistema e zerar saldo dos brutos'}</h3>
+      <p>As OPs de bucha, as vindas da carga da planilha e as geradas dos lotes de bruto não são alteradas. As canceladas saem das telas e das contas, e ficam registradas na auditoria.</p></div>
       <span class="badge ${done ? 'ok' : 'warn'}">${done ? 'Gravado' : 'Nada gravado ainda'}</span></div>
       <div class="sync-metrics">
         <div class="card sync-metric"><small>${done ? 'OPs canceladas' : 'OPs a cancelar'}</small><strong>${result.orders.length}</strong></div>

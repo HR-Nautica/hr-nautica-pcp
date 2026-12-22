@@ -528,7 +528,8 @@ async function planManualReset(client, lock = false) {
     .map(row => ({ key: row.key, rowVersion: Number(row.version), order: JSON.parse(row.value) }));
   const byId = new Map(rows.map(row => [row.order.id, row.order]));
   const rootOf = order => { let current = order; const seen = new Set(); while (current?.parent_id && byId.has(current.parent_id) && !seen.has(current.id)) { seen.add(current.id); current = byId.get(current.parent_id); } return current; };
-  const orders = rows.filter(row => row.order.status !== 'cancelled' && !rootOf(row.order).origin);
+  // Só hélices e brutos: OP de bucha (e seus lotes) tem quadro próprio e nunca é cancelada por aqui.
+  const orders = rows.filter(row => row.order.status !== 'cancelled' && !rootOf(row.order).origin && rootOf(row.order).kind !== 'bucha');
   const balances = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.source_metadata,i.tiny_import_enabled,s.physical_quantity,s.version,s.stock_authority
       FROM public.master_items i JOIN public.product_stock_balances s ON s.product_id=i.id
       WHERE i.item_type='Hélice bruta' AND s.physical_quantity IS NOT NULL AND s.physical_quantity<>0 ORDER BY i.primary_sku_normalized${lock ? ' FOR UPDATE OF s' : ''}`)).rows;

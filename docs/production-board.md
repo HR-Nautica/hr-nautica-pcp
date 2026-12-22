@@ -59,7 +59,7 @@ Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BR
 Pedido do responsável: remover as OPs geradas no sistema e manter as da planilha; zerar o saldo físico dos brutos; cancelar mantendo histórico.
 
 - Botão **Cancelar OPs do sistema** (Quadro de prioridades e Análise de Brutos), prévia e confirmação digitando CANCELAR.
-- Cancela toda OP cuja OP raiz não tem origem de planilha (abertas pela Análise de Hélices, Nova OP de bruto ou Abrir OP), em qualquer situação, incluindo lotes separados delas. Mantém as OPs da carga inicial e as geradas dos lotes de bruto (e os lotes separados delas).
+- Cancela toda OP de hélice ou bruto (nunca de bucha) cuja OP raiz não tem origem de planilha (abertas pela Análise de Hélices, Nova OP de bruto ou Abrir OP), em qualquer situação, incluindo lotes separados delas. Mantém as OPs da carga inicial e as geradas dos lotes de bruto (e os lotes separados delas).
 - Status `cancelled` com motivo, autor e data; auditoria `CANCEL_OP`. Não credita nem estorna estoque.
 - Zera o saldo físico de todo Hélice bruta controlado pelo ERP (auditoria `ZERO_BRUTO_STOCK` com saldo anterior). Brutos com físico pelo Tiny são listados e mantidos.
 - OP cancelada sai do quadro, das análises e da lista de OPs (visível pelo filtro Cancelada) e não aceita apontamento.
