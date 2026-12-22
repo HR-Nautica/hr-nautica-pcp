@@ -13,7 +13,9 @@ async function renderBuchaAnalysis() {
   installInfoTips();
   const host = $('content');
   const settings = data.parameters, months = settings.targetMonths;
-  $('page-actions').innerHTML = (data.missingModels ? '<button id="bu-register">Cadastrar buchas faltantes (' + data.missingModels + ')</button>' : '')
+  const lataoToBuy = data.latao.filter(row => row.bars > 0).length;
+  $('page-actions').innerHTML = (data.latao.length ? '<button id="bu-new-po">Gerar OC de latão' + (lataoToBuy ? ' (' + lataoToBuy + ')' : '') + '</button>' : '')
+    + (data.missingModels ? '<button class="secondary" id="bu-register">Cadastrar buchas faltantes (' + data.missingModels + ')</button>' : '')
     + (!data.initialImport && data.planilha ? '<button class="secondary" id="bu-import">Carga inicial das buchas</button>' : '')
     + '<details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
     + '<button type="button" role="menuitem" id="bu-planilha">' + (data.planilha ? 'Atualizar dados da planilha' : 'Carregar dados da planilha') + '</button>'
@@ -21,6 +23,7 @@ async function renderBuchaAnalysis() {
   const menu = $('page-actions').querySelector('.ba-menu');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
   $('bu-planilha').onclick = () => renderBuchaUpload('planilha');
+  if ($('bu-new-po')) $('bu-new-po').onclick = () => renderLataoOrderCreate();
   $('bu-sync').onclick = () => renderStockSync({ scope: 'buchas', returnPage: 'analysis-buchas' });
   if ($('bu-import')) $('bu-import').onclick = () => renderBuchaUpload('import');
   if ($('bu-register')) $('bu-register').onclick = () => registerMissingBuchas().catch(error => notify(error.message, true));
@@ -181,6 +184,101 @@ function lataoSectionMarkup(data) {
         + '<td>' + escapeHtml([item.reference, item.invoice ? 'NF ' + item.invoice : '', item.notes].filter(Boolean).join(' · ')) + '</td><td>' + escapeHtml(item.actor) + '</td></tr>').join('') + '</tbody></table></div></details>' : '');
 }
 
+// Metros fechados em barras inteiras, como o servidor grava na OC.
+function lataoBars(meters, barMeters) {
+  const bars = meters > 0 ? Math.ceil(Math.round(meters / barMeters * 1000) / 1000) : 0;
+  return { bars, total: Math.round(bars * barMeters * 1000) / 1000, note: bars + (bars === 1 ? ' barra' : ' barras') + ' de ' + barMeters.toLocaleString('pt-BR') + ' metros' };
+}
+
+// Uma OC com vários latões, no mesmo formato da OC dos brutos: sugestão ao lado e quantidade preenchida pelo responsável.
+async function renderLataoOrderCreate() {
+  const host = $('content');
+  installInfoTips();
+  $('page-actions').innerHTML = '<button class="secondary" id="po-back">Voltar</button>';
+  $('po-back').onclick = () => render();
+  host.innerHTML = '<section class="sync-shell po-create"><p id="pb-status" role="status" aria-live="polite">Calculando o que comprar…</p><div id="pb-preview"></div></section>';
+  const panel = $('pb-preview');
+  let status = $('pb-status'), data, suppliers;
+  try {
+    const [analysis, list] = await Promise.all([request('/api/catalog/analysis/buchas'), request('/api/catalog/suppliers')]);
+    data = analysis; suppliers = list.items.filter(item => item.status === 'active');
+  } catch (error) { status.textContent = error.message; return; }
+  if (!host.contains(panel)) return;
+  status.textContent = '';
+  const latao = data.latao ?? [], barMeters = data.parameters.barMeters, requestId = buRequestId();
+  if (!latao.length) { panel.innerHTML = '<p class="card op-panel">Carregue os dados das buchas da planilha (Análise de Buchas → Mais ações) para comprar latão.</p>'; return; }
+  const suggested = latao.filter(row => row.bars > 0).sort((a, b) => a.balance_m - b.balance_m), others = latao.filter(row => !(row.bars > 0));
+  const unknown = others.filter(row => row.status === 'INFORMAR'), byDiameter = new Map(latao.map(row => [row.diameter, row]));
+  const name = row => row.sku ?? 'Latão ' + row.diameter;
+  // Marca as buchas com OP aguardando ou em usinagem; sem nenhuma, todas as que usam o latão.
+  const picker = row => {
+    if (!row.buchas.length) return '—';
+    const withOrder = row.buchas.some(item => item.pieces > 0);
+    return `<details class="la-pick"><summary></summary>${row.buchas.map(item => `<label class="check"><input type="checkbox" value="${escapeHtml(item.code)}" ${!withOrder || item.pieces > 0 ? 'checked' : ''}> <span>${escapeHtml(item.code)}${item.pieces ? ' · OP de ' + buPieces(item.pieces) + ' pç' : ''}</span></label>`).join('')}</details>`;
+  };
+  const rowMarkup = row => {
+    const need = row.buchas.filter(item => item.pieces > 0).map(item => item.code + ': ' + buPieces(item.pieces) + ' pç × ' + item.per_piece_mm + ' mm = ' + buMeters(item.meters)).join(' · ');
+    return `<tr data-la-row="${escapeHtml(row.diameter)}"><td class="ba-name"><strong>${escapeHtml(name(row))}</strong><small>${escapeHtml(row.description)}</small></td>
+      <td class="stock-number">${row.stock_m === null ? '—' + infoIcon('Estoque não informado.', 'Estoque', 'warn') : buMeters(row.stock_m)}</td><td class="stock-number">${row.on_order_m ? buMeters(row.on_order_m) : '—'}</td>
+      <td class="stock-number">${row.need_m ? buMeters(row.need_m) : '—'}${infoIcon(need, 'Detalhe da necessidade')}</td>
+      <td class="stock-number"><strong>${row.bars ? buMeters(row.bars * barMeters) : '—'}</strong>${row.bars ? `<small>${row.bars} ${row.bars === 1 ? 'barra' : 'barras'}</small>` : ''}</td>
+      <td class="stock-number"><input class="po-qty" type="number" min="0" step="any" inputmode="decimal" aria-label="Metros na OC de ${escapeHtml(name(row))}"></td>
+      <td class="po-covers"></td><td class="la-pick-cell">${picker(row)}</td></tr>`;
+  };
+  panel.innerHTML = `<div class="sync-review-head"><div><h3>Nova ordem de compra · Latão</h3>
+      <p>Preencha os metros de cada latão. Todos os preenchidos vão na mesma OC, fechados em barras de ${barMeters.toLocaleString('pt-BR')} m; em branco fica de fora.</p></div>
+      ${suggested.length ? '<button type="button" class="secondary" id="po-fill">Usar todas as sugestões</button>' : ''}</div>
+    <div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th>Latão</th><th class="stock-number">Estoque</th><th class="stock-number">Em pedido</th><th class="stock-number">Necessidade</th>
+      <th class="stock-number"><span class="ba-th">Sugestão${infoIcon('Necessidade das OPs de bucha ainda não usinadas − estoque − em pedido, em barras inteiras.', 'Sugestão')}</span></th><th class="stock-number">Metros na OC</th><th>Barras</th><th>Para as buchas</th></tr></thead>
+      <tbody id="po-create-rows">${suggested.map(rowMarkup).join('') || '<tr id="po-no-lines"><td colspan="8">Nenhum latão com sugestão de compra agora. Você pode incluir um abaixo.</td></tr>'}</tbody></table></div>
+    ${unknown.length ? `<p class="analysis-hint">Sem sugestão porque o estoque não foi informado: ${escapeHtml(unknown.map(name).join(', '))}.</p>` : ''}
+    <div class="po-add po-add--two">${others.length ? `<label>Incluir outro latão (sem sugestão)<select id="po-add"><option value="">Escolha um latão…</option>${others.map(row => `<option value="${escapeHtml(row.diameter)}">${escapeHtml(name(row) + ' · ' + row.description)}</option>`).join('')}</select></label>` : ''}
+      <label>Fornecedor<select id="po-supplier"><option value="">A definir</option>${suppliers.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.trade_name || item.legal_name)}</option>`).join('')}</select></label></div>
+    <div class="card op-panel"><label>Observações para o fornecedor (opcional)<input id="po-notes" maxlength="500"></label></div>
+    <div class="sync-actions po-create-actions"><span id="po-create-status" role="alert"></span><strong id="po-total" role="status" aria-live="polite"></strong><button class="secondary" id="po-cancel">Cancelar</button><button id="po-confirm">Gerar OC</button></div>`;
+  status = $('po-create-status'); // mensagens ao lado do botão
+  const rows = $('po-create-rows');
+  const entries = () => [...rows.querySelectorAll('[data-la-row]')].map(element => ({ element, row: byDiameter.get(element.dataset.laRow), input: element.querySelector('.po-qty'),
+    buchas: [...element.querySelectorAll('.la-pick input:checked')].map(item => item.value) }));
+  const update = () => {
+    let count = 0, bars = 0, meters = 0;
+    for (const { element, input, buchas } of entries()) {
+      const closed = lataoBars(Number(input.value), barMeters), summary = element.querySelector('.la-pick summary');
+      element.querySelector('.po-covers').innerHTML = closed.bars ? `<strong>${closed.bars} ${closed.bars === 1 ? 'barra' : 'barras'}</strong><small>${closed.total !== Number(input.value) ? 'fecha em ' : ''}${buMeters(closed.total)}</small>` : '';
+      if (summary) summary.textContent = buchas.length > 1 ? buchas[0] + ' +' + (buchas.length - 1) : buchas[0] ?? 'Escolher buchas';
+      if (closed.bars) { count++; bars += closed.bars; meters += closed.total; }
+    }
+    $('po-total').textContent = count ? `${count} ${count === 1 ? 'latão' : 'latões'} · ${bars} ${bars === 1 ? 'barra' : 'barras'} · ${buMeters(meters)}` : 'Nenhum latão preenchido';
+    $('po-confirm').disabled = !count;
+  };
+  rows.oninput = () => { status.textContent = ''; update(); };
+  rows.onkeydown = event => {
+    if (event.key !== 'Enter' || !event.target.matches('.po-qty')) return;
+    event.preventDefault();
+    const all = entries().map(entry => entry.input);
+    (all[all.indexOf(event.target) + 1] ?? $('po-supplier')).focus();
+  };
+  if ($('po-fill')) $('po-fill').onclick = () => { for (const { row, input } of entries()) if (row.bars) input.value = lataoBars(row.bars * barMeters, barMeters).total; update(); };
+  if ($('po-add')) $('po-add').onchange = event => {
+    const row = byDiameter.get(event.target.value);
+    if (!row) return;
+    $('po-no-lines')?.remove();
+    rows.insertAdjacentHTML('beforeend', rowMarkup(row));
+    event.target.selectedOptions[0].remove(); event.target.value = '';
+    update(); entries().at(-1).input.focus();
+  };
+  $('po-cancel').onclick = () => render();
+  wirePurchaseConfirm({ path: '/api/catalog/purchase-orders/latao', status, panel, read: () => {
+    const list = entries();
+    if (list.some(({ input }) => input.validity.badInput || Number(input.value) < 0)) throw new Error('Informe os metros com números, zero ou mais.');
+    const filled = list.filter(({ input }) => Number(input.value) > 0), missing = filled.find(({ row, buchas }) => row.buchas.length && !buchas.length);
+    if (missing) throw new Error('Marque para quais buchas é o latão ' + name(missing.row) + '.');
+    return { requestId, lines: filled.map(({ row, input, buchas }) => ({ diameter: row.diameter, meters: Number(input.value), buchas })), supplierId: $('po-supplier').value || null, notes: $('po-notes').value };
+  } });
+  update();
+  entries()[0]?.input.focus({ preventScroll: true });
+}
+
 // Compra de um latão: metros (fechados em barras inteiras), observação das barras e buchas atendidas.
 async function openLataoPurchaseModal(row, barMeters) {
   const requestId = buRequestId();
@@ -204,8 +302,7 @@ async function openLataoPurchaseModal(row, barMeters) {
   const body = $('modal-body'), input = body.querySelector('input[name="meters"]');
   const update = () => {
     const meters = Number(input.value), valid = Number.isFinite(meters) && meters > 0;
-    const bars = valid ? Math.ceil(Math.round(meters / barMeters * 1000) / 1000) : 0, total = Math.round(bars * barMeters * 1000) / 1000;
-    const note = bars + (bars === 1 ? ' barra' : ' barras') + ' de ' + barMeters.toLocaleString('pt-BR') + ' metros';
+    const { total, note } = lataoBars(valid ? meters : 0, barMeters);
     const codes = [...body.querySelectorAll('input[name="bucha"]:checked')].map(item => item.value);
     $('la-bars').innerHTML = valid ? '<strong>' + note + '</strong><br><small>' + (total !== meters ? 'Fechado em barras inteiras: ' + buMeters(total) : 'Total: ' + buMeters(total)) + '</small>' : 'Informe os metros.';
     $('la-preview').innerHTML = '<tr><td><strong>' + escapeHtml(row.sku ?? '—') + '</strong></td><td>' + escapeHtml(row.description) + '</td><td class="stock-number">' + (valid ? buMeters(total) : '—') + '</td><td>' + (valid ? note : '—') + '</td><td>' + (escapeHtml(codes.join(', ')) || '—') + '</td></tr>';

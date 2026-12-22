@@ -75,7 +75,6 @@ async function renderPurchaseOrderCreate() {
   if (!canCreate) return;
   status = $('po-create-status'); // mensagens ao lado do botão
   const rows = $('po-create-rows'), inputs = () => [...rows.querySelectorAll('.po-qty')];
-  let posting = false, lastPayload = null;
   const update = () => {
     const filled = inputs().filter(input => Number(input.value) > 0);
     inputs().forEach(input => {
@@ -83,7 +82,7 @@ async function renderPurchaseOrderCreate() {
       cell.innerHTML = !(quantity > 0) ? '' : !line.monthly ? 'sem média' : `<strong>${poMonths(quantity / line.monthly)} meses</strong><small>cobertura vai a ${poMonths(((line.stock ?? 0) + (line.on_order ?? 0) + quantity) / line.monthly)}</small>`;
     });
     $('po-total').textContent = filled.length ? `${filled.length} ${filled.length === 1 ? 'item' : 'itens'} · ${poPieces(filled.reduce((sum, input) => sum + Number(input.value), 0))} pç` : 'Nenhum item preenchido';
-    $('po-confirm').disabled = posting || !filled.length;
+    $('po-confirm').disabled = !filled.length;
   };
   rows.oninput = () => { status.textContent = ''; update(); };
   // Enter passa para o próximo item; gerar a OC só pelo botão.
@@ -103,31 +102,39 @@ async function renderPurchaseOrderCreate() {
     update(); inputs().at(-1).focus();
   };
   $('po-cancel').onclick = () => render();
-  const lock = value => panel.querySelectorAll('input, select, #po-fill').forEach(field => { field.disabled = value; });
-  $('po-confirm').onclick = async () => {
-    if (posting) return;
+  wirePurchaseConfirm({ path: '/api/catalog/purchase-orders', status, panel, read: () => {
     const lines = inputs().map(input => ({ productId: input.dataset.product, quantity: input.validity.badInput ? NaN : Number(input.value) }));
-    if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) { status.textContent = 'Informe quantidades inteiras.'; return; }
-    const payload = lastPayload ?? { requestId, lines: lines.filter(line => line.quantity > 0), notes: $('po-notes').value };
-    lastPayload = payload;
-    posting = true; $('po-confirm').disabled = true; status.textContent = 'Gerando ordem de compra…';
+    if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) throw new Error('Informe quantidades inteiras.');
+    return { requestId, lines: lines.filter(line => line.quantity > 0), notes: $('po-notes').value };
+  } });
+  update();
+  inputs()[0]?.focus({ preventScroll: true });
+}
+
+// Botão Gerar OC das telas com vários itens (brutos e latão): grava uma vez, baixa o Excel e abre a lista.
+function wirePurchaseConfirm({ path, status, panel, read }) {
+  const button = $('po-confirm');
+  const lock = value => panel.querySelectorAll('input, select, #po-fill').forEach(field => { field.disabled = value; });
+  let posting = false, payload = null;
+  button.onclick = async () => {
+    if (posting) return;
+    try { payload ??= read(); } catch (error) { status.textContent = error.message; return; }
+    posting = true; button.disabled = true; status.textContent = 'Gerando ordem de compra…';
     lock(true);
     try {
-      const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify(payload) });
-      await downloadPurchaseOrder(result.order).catch(error => notify(error.message, true));
+      const { order } = await request(path, { method: 'POST', body: JSON.stringify(payload) });
+      await downloadPurchaseOrder(order).catch(error => notify(error.message, true));
       // A OC nova precisa aparecer na lista, qualquer que fosse o filtro anterior.
       Object.assign(poView, { status: 'open', kind: '', query: '', sort: 'number', desc: true });
       await navigateErpPage('purchase-orders');
-      notify(`${result.order.number} gerada para ${result.order.supplier.name}: ${result.order.lines.length} ${result.order.lines.length === 1 ? 'item' : 'itens'}.`);
+      notify(`${order.number} gerada para ${order.supplier.name}: ${order.lines.length} ${order.lines.length === 1 ? 'item' : 'itens'}.`);
     } catch (error) {
       status.textContent = error.message;
-      if (error.status && error.status < 500) { lastPayload = null; lock(false); }
+      if (error.status && error.status < 500) { payload = null; lock(false); }
       else status.textContent += ' Clique novamente para repetir sem duplicar a OC.';
-      if ($('po-confirm')) $('po-confirm').disabled = false;
+      button.disabled = false;
     } finally { posting = false; }
   };
-  update();
-  inputs()[0]?.focus({ preventScroll: true });
 }
 
 // Lista compacta: uma linha por OC, com filtro e busca; clicar na linha abre itens, entradas e cancelamento.
@@ -162,7 +169,7 @@ function poRowMarkup(order) {
   const [first] = order.lines, uses = [...new Set(order.lines.flatMap(line => poUses(order, line)))], last = poReceipts(order).at(-1);
   const percent = totals.ordered ? Math.min(100, Math.floor(totals.received / totals.ordered * 100)) : 0;
   const names = order.lines.map(line => line.sku).join(', ');
-  const detail = [order.lines.length > 1 ? order.lines.length + ' itens' : '', latao ? first.bar_note : uses.length ? 'Para ' + uses.join(', ') : ''].filter(Boolean).join(' · ');
+  const detail = [order.lines.length > 1 ? order.lines.length + ' itens' : '', latao ? order.lines.length > 1 ? order.lines.reduce((sum, line) => sum + line.bars, 0) + ' barras de ' + first.bar_meters.toLocaleString('pt-BR') + ' metros' : first.bar_note : uses.length ? 'Para ' + uses.join(', ') : ''].filter(Boolean).join(' · ');
   return `<tr class="po-row${expanded ? ' is-open' : ''}" data-po-row="${order.id}">
     <td class="po-number"><button type="button" class="po-toggle" data-po-toggle="${order.id}" aria-expanded="${expanded}" aria-label="Detalhes de ${escapeHtml(order.number)}"><span aria-hidden="true">${expanded ? '▾' : '▸'}</span> ${escapeHtml(order.number)}</button>
       <small>${poDate(order.created_at)}${open ? ' · ' + poAge(poDays(order.created_at)) : ''}</small></td>
@@ -179,7 +186,7 @@ function poDetailMarkup(order) {
   const latao = order.kind === 'latao', open = poIsOpen(order);
   const history = [`<li><strong>Gerada</strong> · ${poDate(order.created_at)} · ${escapeHtml(order.created_by)}</li>`,
     ...(order.events ?? []).map(event => event.action === 'receive'
-      ? `<li><strong>Entrada${event.invoice ? ' · NF ' + escapeHtml(event.invoice) : ''}</strong> · ${latao ? poMeters(event.meters)
+      ? `<li><strong>Entrada${event.invoice ? ' · NF ' + escapeHtml(event.invoice) : ''}</strong> · ${latao ? event.lines?.length > 1 ? escapeHtml(event.lines.map(line => line.sku + ': ' + poMeters(line.meters)).join(', ')) : poMeters(event.meters)
         : escapeHtml((event.credits ?? []).map(credit => credit.sku + ': ' + poPieces(credit.quantity) + ' pç').join(', '))} · ${poDate(event.at)} · ${escapeHtml(event.actor)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>`
       : event.action === 'cancel' ? `<li><strong>Cancelada</strong> · ${poDate(event.at)} · ${escapeHtml(event.actor)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>` : '')];
   return `<div class="po-detail-body"><table class="po-lines"><thead><tr><th>Item</th><th>${latao ? 'Para as buchas' : 'Hélices que usam'}</th><th>${latao ? 'Barras' : 'Quando foi comprado'}</th><th class="stock-number">Pedido</th><th class="stock-number">Recebido</th><th class="stock-number">Pendente</th></tr></thead><tbody>
@@ -197,11 +204,12 @@ async function renderPurchaseOrders() {
   if (document.querySelector('nav button.active')?.dataset.page !== 'purchase-orders') return;
   const host = $('content'), opened = items.filter(poIsOpen);
   const brandex = opened.filter(order => order.kind !== 'latao' && order.supplier.name.toLowerCase() === 'brandex');
-  $('page-actions').innerHTML = `<button class="secondary" id="po-open-list" ${brandex.length ? '' : 'disabled'}>Lista de OCs em aberto · Brandex (${brandex.length})</button><button id="po-new">Gerar ordem de compra</button>`;
+  $('page-actions').innerHTML = `<button class="secondary" id="po-open-list" ${brandex.length ? '' : 'disabled'}>Lista de OCs em aberto · Brandex (${brandex.length})</button><button id="po-new-latao">Gerar OC de latão</button><button id="po-new">Gerar OC de brutos</button>`;
+  $('po-new-latao').onclick = () => renderLataoOrderCreate();
   $('po-new').onclick = () => renderPurchaseOrderCreate();
   $('po-open-list').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify(`Lista com ${brandex.length} OCs em aberto baixada.`)).catch(error => notify(error.message, true));
   if (!items.length) {
-    host.innerHTML = '<div class="card op-panel"><strong>Nenhuma ordem de compra.</strong><p class="analysis-hint">Use Gerar ordem de compra para pedir os brutos de fornecedor (NR) abaixo da cobertura desejada.</p></div>';
+    host.innerHTML = '<div class="card op-panel"><strong>Nenhuma ordem de compra.</strong><p class="analysis-hint">Use Gerar OC de brutos para os NR ou Gerar OC de latão para as buchas.</p></div>';
     return;
   }
   const pendingOf = latao => opened.filter(order => (order.kind === 'latao') === latao);
@@ -319,16 +327,19 @@ function openPurchaseOrderModal(row, targetMonths) {
 const poMeters = value => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 }) + ' m';
 const poPending = line => Math.round((line.quantity - line.received_quantity) * 1000) / 1000;
 function openLataoReceive(order) {
-  const requestId = poRequestId(), line = order.lines[0], pending = poPending(line);
-  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<p><strong>${escapeHtml(line.sku)}</strong> — ${escapeHtml(line.description)}<br><small>Pendente: ${poMeters(pending)} · ${escapeHtml(line.bar_note)}</small></p>
-    <div class="grid"><label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
-    <label>Metros que chegaram<input name="meters" type="number" min="0" max="${pending}" step="any" required value="${pending}"></label></div>
-    <label>Observação (opcional)<input name="notes" maxlength="500"></label>
-    <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.</p>`, async form => {
-    const meters = Number(form.get('meters')), invoice = String(form.get('invoice') ?? '').trim();
+  const requestId = poRequestId(), pending = order.lines.filter(line => poPending(line) > 0);
+  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
+    <div class="table-wrap"><table class="ba-table la-list"><thead><tr><th>Latão</th><th class="stock-number">Pendente</th><th class="stock-number">Metros que chegaram</th></tr></thead><tbody>
+    ${pending.map((line, index) => `<tr><td><strong>${escapeHtml(line.sku)}</strong><small>${escapeHtml(line.description)} · ${escapeHtml(line.bar_note)}</small></td><td class="stock-number">${poMeters(poPending(line))}</td>
+      <td class="stock-number"><input class="po-qty" name="meters:${index}" type="number" min="0" max="${poPending(line)}" step="any" value="${poPending(line)}" aria-label="Metros que chegaram de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
+    </tbody></table></div><label>Observação (opcional)<input name="notes" maxlength="500"></label>
+    <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.${pending.length > 1 ? ' Use zero no latão que não veio nesta nota.' : ''}</p>`, async form => {
+    const invoice = String(form.get('invoice') ?? '').trim(), lines = pending.map((line, index) => ({ diameter: line.diameter, meters: Number(form.get('meters:' + index)) }));
     if (!invoice) throw new Error('Informe o número da nota fiscal.');
-    if (!Number.isFinite(meters) || meters <= 0 || meters > pending) throw new Error('Informe os metros que chegaram, até ' + poMeters(pending) + '.');
-    await request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, meters, invoice, notes: form.get('notes') }) });
+    const wrong = lines.findIndex((line, index) => !Number.isFinite(line.meters) || line.meters < 0 || line.meters > poPending(pending[index]));
+    if (wrong >= 0) throw new Error(pending[wrong].sku + ': informe os metros que chegaram, até ' + poMeters(poPending(pending[wrong])) + '.');
+    if (!lines.some(line => line.meters > 0)) throw new Error('Informe os metros que chegaram de ao menos um latão.');
+    await request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, lines: lines.filter(line => line.meters > 0), invoice, notes: form.get('notes') }) });
   });
   $('modal-save').textContent = 'Dar entrada';
   $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });

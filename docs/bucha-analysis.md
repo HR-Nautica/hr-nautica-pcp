@@ -43,7 +43,8 @@ Decisões do responsável: comprar por latão informando metros; OC com código,
 - **Necessidade** = peças das OPs de bucha **ainda não usinadas** (Aguardando matéria-prima + Usinagem) × (comprimento + sobremetal). Da Vulcanização em diante não há necessidade nem baixa.
 - **Saldo** = estoque + em pedido − necessidade. Falta comprar = barras inteiras para zerar o saldo negativo.
 - **OC de latão** (`kind: latao`, mesma numeração OC): metros fechados em barras inteiras; fornecedor opcional; fora da "Lista de OCs em aberto · Brandex".
-- **Dar entrada**: nota fiscal obrigatória, parcial ou total, até o pendente. Total → OC Recebida.
+- **Gerar OC de latão** (topo da Análise de Buchas e Ordens de Compra): uma OC com vários latões. Lista os que têm barras a comprar com a sugestão ao lado; o responsável preenche os metros (em branco fica de fora), confere barras e buchas, e pode incluir latão sem sugestão. **Comprar** na linha continua para um só.
+- **Dar entrada**: uma nota fiscal pode trazer vários latões da OC (metros por latão; zero = não veio). Se um passar do pendente, a nota inteira é recusada. Nota fiscal obrigatória, parcial ou total, até o pendente. Total → OC Recebida.
 - **Baixa**: em cada apontamento da Usinagem, peças cortadas (aprovadas + refugo + retrabalho; as em espera baixam quando forem apontadas) × consumo por peça, na mesma transação do apontamento. Pode ficar negativo ("Conferir estoque"): não impede a produção de ser apontada.
 - Corrigido: aspas dos diâmetros (3/4") cortavam os valores no HTML e o estoque digitado era salvo com chave errada; as chaves antigas são aproveitadas na leitura.
 

@@ -745,6 +745,38 @@ test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('LATAO_IN','LATAO_OUT','LATAO_ADJUST')")).rows[0].total,5);
 });
 
+test('latão: uma OC com vários diâmetros e nota fiscal dando entrada em cada um',async()=>{
+  await orderFixture('COQUILHA 02');
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await registerBuchaModels({preview:false},'pcp');
+  await adjustLataoStock({balances:{'3/4"':1,'7/8"':0},version:0},'pcp');
+  const lines=[{diameter:'3/4"',meters:7,buchas:['HR BH 001']},{diameter:'7/8"',meters:3,buchas:['HR BH 002']}],input={requestId:'1b'.repeat(16),lines};
+  await assert.rejects(createLataoOrder({...input,lines:[]},'compras'),/ao menos um latão/);
+  await assert.rejects(createLataoOrder({...input,lines:[lines[0],lines[0]]},'compras'),/repetido/);
+  await assert.rejects(createLataoOrder({...input,lines:[lines[0],{...lines[1],buchas:[]}]},'compras'),/para quais buchas/);
+  const {order}=await createLataoOrder(input,'compras');
+  assert.deepEqual(order.lines.map(line=>[line.sku,line.quantity,line.bars,line.buchas.map(item=>item.code)]),[['HR LR 007',9,3,['HR BH 001']],['HR LR 001',3,1,['HR BH 002']]]);
+  assert.equal((await createLataoOrder(input,'compras')).idempotent,true);
+  await assert.rejects(createLataoOrder({...input,lines:[lines[0]]},'compras'),{code:'PO_REQUEST_CONFLICT'});
+  const latao=async()=>(await getBuchaAnalysis()).latao.map(row=>[row.diameter,row.stock_m,row.on_order_m]);
+  assert.deepEqual(await latao(),[['3/4"',1,9],['7/8"',0,3]]);
+  const sheet=XLSX.utils.sheet_to_json(XLSX.read((await exportPurchaseOrder(order.id)).buffer).Sheets[order.number],{header:1});
+  assert.ok(sheet.some(row=>row.includes('Total')&&row.includes(12)&&row.includes('4 barras')));
+  const receive=(request,version,received,invoice='900')=>receiveLataoOrder(order.id,{requestId:request.repeat(16),version,invoice,lines:received},'estoque');
+  await assert.rejects(receiveLataoOrder(order.id,{requestId:'2b'.repeat(16),version:1,invoice:'900',meters:3},'estoque'),/cada latão/);
+  // Um latão acima do pendente recusa a nota inteira: nada entra no estoque.
+  await assert.rejects(receive('2b',1,[{diameter:'3/4"',meters:6},{diameter:'7/8"',meters:4}]),/maior que o pendente/);
+  await assert.rejects(receive('2b',1,[{diameter:'1"',meters:1}]),/não pertence/);
+  assert.deepEqual(await latao(),[['3/4"',1,9],['7/8"',0,3]]);
+  const first=[{diameter:'3/4"',meters:6},{diameter:'7/8"',meters:3}];
+  assert.deepEqual([(await receive('2b',1,first)).order.status,(await receive('2b',1,first)).idempotent],['partial',true]);
+  await assert.rejects(receive('2b',1,[first[0]]),{code:'PO_REQUEST_CONFLICT'});
+  assert.deepEqual(await latao(),[['3/4"',7,3],['7/8"',3,0]]);
+  const done=await receive('3b',2,[{diameter:'3/4"',meters:3}],'901');
+  assert.deepEqual([done.order.status,done.order.events.map(event=>[event.invoice,event.meters])],['received',[['900',9],['901',3]]]);
+  assert.deepEqual((await getBuchaAnalysis()).lataoMovements.filter(item=>item.type==='entrada').map(item=>[item.diameter,item.meters,item.invoice]).sort(),[['3/4"',3,'901'],['3/4"',6,'900'],['7/8"',3,'900']]);
+});
+
 import { getBuchaBoard } from '../../server/bucha-board.js';
 test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho à parte e OP no formato anterior',async()=>{
   await orderFixture('COQUILHA 02');
