@@ -283,7 +283,7 @@ function openPurchaseReceive(order) {
   openModal(`Receber ${order.number}`, 'COMPRAS', `<p>${escapeHtml(order.supplier.name)} · informe as peças que chegaram. Elas entram no estoque físico do bruto.</p>
     <div class="table-wrap"><table class="ba-table"><thead><tr><th>Bruto</th><th class="stock-number">Pendente</th><th class="stock-number">Recebido agora</th></tr></thead><tbody>
     ${pending.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong></td><td class="stock-number">${poPieces(line.quantity - line.received_quantity)}</td>
-      <td class="stock-number"><input type="number" name="qty:${escapeHtml(line.product_id)}" min="0" max="${line.quantity - line.received_quantity}" step="1" value="${line.quantity - line.received_quantity}" aria-label="Recebido de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
+      <td class="stock-number"><input class="po-qty" type="number" name="qty:${escapeHtml(line.product_id)}" min="0" max="${line.quantity - line.received_quantity}" step="1" value="${line.quantity - line.received_quantity}" aria-label="Recebido de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
     </tbody></table></div><label>Observação (nota fiscal, data de chegada)<input name="notes" maxlength="500"></label>`, async form => {
     const lines = pending.map(line => ({ productId: line.product_id, quantity: Number(form.get('qty:' + line.product_id)) }));
     if (lines.some((line, index) => !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > pending[index].quantity - pending[index].received_quantity)) {
