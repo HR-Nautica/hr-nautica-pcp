@@ -365,7 +365,7 @@ function planFlowStage(ranked, stage, productionMonths) {
 // mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
 // Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
 // que usam o bruto, como as colunas D/E da aba BRUTO; meta de 2 meses.
-export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, productionMonths, capacity = CAPACITY_DEFAULTS, now = new Date() }) {
+export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, productionMonths, capacity = CAPACITY_DEFAULTS, stop = null, now = new Date() }) {
   const byId = new Map(items.map(item => [item.id, item]));
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
@@ -414,7 +414,7 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
     ...active.filter(({ stage }) => stage < FINISHED_STAGE).map(({ order }) => [order.id, order.routing.slice(order.completed_stage_count).map(stageOfStep)]),
     ...brutoLots.map(lot => [lot.id, Array.from({ length: Math.max(0, BRUTO_LAST_STAGE - lot.stage + 1) }, (_, index) => lot.stage + index)])
   ]);
-  const forecasts = forecastLots({ cards: stages.slice(0, FINISHED_STAGE - 1).flatMap(({ cards }) => cards), paths, stages: capacity, productionMonths, now });
+  const forecasts = forecastLots({ cards: stages.slice(0, FINISHED_STAGE - 1).flatMap(({ cards }) => cards), paths, stages: capacity, stop, productionMonths, now });
   for (const { cards } of stages) for (const card of cards) card.forecast = forecasts.get(card.id) ?? null;
   return { stages, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
 }
@@ -564,7 +564,7 @@ export async function getProductionBoard() {
     const { parameters } = await readBrutoSettings(client), capacity = await readCapacity(client);
     // Médias, Colocar OP e vínculos hélice → bruto da mesma fonte da Análise e das OPs de bruto.
     const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
-    const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths, capacity: capacity.stages });
+    const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths, capacity: capacity.stages, stop: capacity.stop });
     return {
       ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, heliceTargetMonths: analysis.parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS, flowRule: FLOW_RULE, productionMonths: analysis.parameters.productionMonths,
       capacity, pendingBrutoLots: brutoLots.length,

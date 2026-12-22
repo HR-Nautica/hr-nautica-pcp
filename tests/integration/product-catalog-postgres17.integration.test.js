@@ -1048,10 +1048,15 @@ test('entrada prevista: usa a capacidade salva, com versão e auditoria, sem alt
   assert.deepEqual([first.status,first.pieces,first.hold],['dated',40,0]);
   assert.equal((await getProductionBoard()).capacity.version,0);
   const stages={...CAPACITY_DEFAULTS,4:{monthly:21,days:0}};
-  const saved=await saveCapacity({stages,version:0},'pcp');
+  assert.deepEqual((await getProductionBoard()).capacity.stop,{from:'2026-12-19',to:'2027-01-05'});
+  const saved=await saveCapacity({stages,stop:null,version:0},'pcp');
+  assert.equal((await getProductionBoard()).capacity.stop,null);
   assert.deepEqual([saved.version,saved.updatedBy,saved.stages[4].monthly],[1,'pcp',21]);
   await assert.rejects(saveCapacity({stages,version:0},'outro'),{code:'CAPACITY_CONFLICT'});
   assert.ok((await forecast()).date>first.date);
-  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.audit_log WHERE state_key='hrn_stage_capacity_v1'")).rows[0].n,1);
+  const away={from:'2026-01-01',to:'2026-12-31'};
+  await assert.rejects(saveCapacity({stages,stop:{from:'2026-12-31',to:'2026-01-01'},version:1},'pcp'),/parada/);
+  assert.deepEqual((await saveCapacity({stages:CAPACITY_DEFAULTS,stop:away,version:1},'pcp')).stop,away);
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.audit_log WHERE state_key='hrn_stage_capacity_v1'")).rows[0].n,2);
   assert.equal((await listHeliceOrders()).find(item=>item.id===order.id).version,order.version);
 });

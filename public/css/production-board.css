@@ -324,3 +324,6 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .capacity-fields { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; align-items: center; }
 .capacity-fields > span { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
 .capacity-fields input { width: 100%; margin: 0; }
+.capacity-stop { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px; margin: 18px 0 0; padding: 0; border: 0; }
+.capacity-stop legend { padding: 0 0 8px; font-weight: 700; }
+.capacity-stop label, .capacity-stop input { margin: 0; width: 100%; }
