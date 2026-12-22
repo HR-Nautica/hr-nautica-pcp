@@ -23,12 +23,13 @@
   function totals(items) {
     const sum = values => values.reduce((total, value) => total + value, 0);
     const known = key => items.map(item => number(item[key])).filter(value => value !== null);
-    const sold = known('expected_outgoing_quantity'), entry = known('target_stock_quantity');
+    const sold = known('expected_outgoing_quantity'), entry = known('target_stock_quantity'), suggested = known('suggested_op');
     return {
       production: sum(items.map(item => number(item.incoming_quantity) ?? 0)),
       waiting: sum(items.flatMap(item => item.open_orders ?? []).filter(order => order.status === 'waiting').map(order => number(order.remaining_quantity) ?? 0)),
       sold: sold.length ? sum(sold) : null, withoutSold: items.length - sold.length,
-      entry: entry.length ? sum(entry) : null, withoutEntry: items.length - entry.length
+      entry: entry.length ? sum(entry) : null, withoutEntry: items.length - entry.length,
+      suggested: suggested.length ? sum(suggested) : null, withoutSuggested: items.length - suggested.length, toOpen: suggested.filter(value => value > 0).length
     };
   }
   root.HeliceTableView = {stockStatus,totals,visibleColumns,essential};

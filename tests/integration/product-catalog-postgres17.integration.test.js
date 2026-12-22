@@ -26,7 +26,7 @@ before(async () => { admin = await connect(); });
 beforeEach(reset);
 after(async () => { await closeDatabase(); await admin.end(); });
 
-import {getHeliceAnalysis,getHeliceStructure,saveCoverageParameters,previewHeliceOrder,openHeliceOrder,listHeliceOrders} from '../../server/helice-analysis.js';
+import {getHeliceAnalysis,getHeliceStructure,saveCoverageParameters,previewHeliceOrder,openHeliceOrder,previewHeliceOrders,openHeliceOrders,getHeliceOrderSuggestions,listHeliceOrders} from '../../server/helice-analysis.js';
 import {addBomLine} from '../../server/product-catalog.js';
 
 // Média e saídas do período não são mais importadas: a posição anterior fica no último snapshot.
@@ -151,6 +151,67 @@ test('duas aberturas concorrentes não consomem o mesmo saldo',async()=>{
   const results=await Promise.allSettled(['d','e'].map(letter=>openHeliceOrder(product.id,{quantity:3,requestId:letter.repeat(32),expectedPlan:preview.planToken},letter)));
   assert.equal(results.filter(result=>result.status==='fulfilled').length,1);assert.equal((await listHeliceOrders()).length,1);
   assert.equal(Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity),4);
+});
+async function batchFixture(){
+  const {product:a,raw}=await orderFixture();
+  const make=sku=>createProduct({sku,description:'Hélice '+sku,itemType:'Hélice usinada',family:'helices',unit:'UN'},'test');
+  const b=await make('HF'),loose=await make('HG');
+  await addBomLine(b.id,{childProductId:raw.id,quantity:1,unit:'UN'},'test');
+  const balance=async()=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity);
+  return {a,b,loose,raw,balance};
+}
+test('Colocar OP em lote: soma o bruto compartilhado, abre tudo junto e repete sem duplicar',async()=>{
+  const {a,b,loose,raw,balance}=await batchFixture();
+  const line=(product,quantity)=>({productId:product.id,quantity});
+  // Sozinhas cabem (6 e 5 de 10); juntas pedem 11.
+  assert.equal((await previewHeliceOrder(a.id,3)).canOpen,true);assert.equal((await previewHeliceOrder(b.id,5)).canOpen,true);
+  const short=await previewHeliceOrders({lines:[line(a,3),line(b,5)]});
+  assert.equal(short.canOpen,false);assert.equal(short.issues.length,1);assert.match(short.issues[0],/BR: necessário 11 UN para HE, HF; saldo 10; falta 1/);
+  await assert.rejects(openHeliceOrders({lines:[line(a,3),line(b,5)],requestId:'a1'.repeat(16),expectedPlan:short.planToken},'pcp'),{code:'RAW_STOCK_UNAVAILABLE'});
+  const pending=await previewHeliceOrders({lines:[line(a,1),line(loose,1)]});assert.equal(pending.canOpen,false);assert.match(pending.issues[0],/^HG: Nenhum bruto/);
+  assert.equal((await listHeliceOrders()).length,0);assert.equal(await balance(),10);
+  const lines=[line(a,3),line(b,4)],plan=await previewHeliceOrders({lines});
+  assert.deepEqual([plan.canOpen,plan.count,plan.pieces,plan.raws[0].required],[true,2,7,10]);
+  const input={lines,requestId:'a2'.repeat(16),expectedPlan:plan.planToken},opened=await openHeliceOrders(input,'pcp');
+  assert.deepEqual(opened.orders.map(order=>[order.number,order.sku,order.quantity,Number(order.consumption[0].previous),Number(order.consumption[0].current)]),[['OPH-000001','HE',3,10,4],['OPH-000002','HF',4,4,0]]);
+  assert.equal(await balance(),0);
+  const again=await openHeliceOrders(input,'pcp');assert.equal(again.idempotent,true);assert.deepEqual(again.orders.map(order=>order.id),opened.orders.map(order=>order.id));
+  await assert.rejects(openHeliceOrders({...input,expectedPlan:'0'.repeat(64)},'pcp'),{code:'OP_REQUEST_CONFLICT'});
+  await assert.rejects(openHeliceOrders(input,'outro'),{code:'OP_REQUEST_CONFLICT'});
+  assert.equal((await listHeliceOrders()).length,2);assert.equal(await balance(),0);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='OPEN_OP'")).rows[0].total,2);
+  assert.equal((await getHeliceAnalysis()).items.find(item=>item.id===b.id).incoming_quantity,4);
+});
+test('Colocar OP em lote: prévia antiga, disputa do saldo, falha no meio e entrada inválida não abrem nada',async()=>{
+  const {a,b,raw,balance}=await batchFixture(),lines=[{productId:a.id,quantity:3},{productId:b.id,quantity:4}],plan=await previewHeliceOrders({lines});
+  for(const bad of [undefined,[],[{productId:'x',quantity:1}],[{productId:a.id,quantity:0}],[{productId:a.id,quantity:1.5}],[lines[0],{productId:a.id.toUpperCase(),quantity:1}]])await assert.rejects(previewHeliceOrders({lines:bad}),error=>error.status===400);
+  await assert.rejects(openHeliceOrders({lines,requestId:'curto',expectedPlan:plan.planToken},'pcp'),/Confira/);
+  await assert.rejects(openHeliceOrders({lines:[lines[0],{...lines[1],quantity:2}],requestId:'b0'.repeat(16),expectedPlan:plan.planToken},'pcp'),{code:'OP_PREVIEW_STALE'});
+  await admin.query("ALTER TABLE public.audit_log ADD CONSTRAINT reject_second CHECK(action<>'OPEN_OP' OR payload::text NOT LIKE '%OPH-000002%')");
+  await assert.rejects(openHeliceOrders({lines,requestId:'b1'.repeat(16),expectedPlan:plan.planToken},'pcp'));
+  assert.equal((await listHeliceOrders()).length,0);assert.equal(await balance(),10);
+  await admin.query('ALTER TABLE public.audit_log DROP CONSTRAINT reject_second');
+  const results=await Promise.allSettled(['b2','b3'].map(id=>openHeliceOrders({lines,requestId:id.repeat(16),expectedPlan:plan.planToken},'pcp')));
+  assert.equal(results.filter(result=>result.status==='fulfilled').length,1);assert.equal((await listHeliceOrders()).length,2);assert.equal(await balance(),0);
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=5,version=version+1 WHERE product_id=$1',[raw.id]);
+  const suggestion=await getHeliceOrderSuggestions(),find=sku=>suggestion.items.find(item=>item.sku===sku);
+  assert.deepEqual(find('HE').raws.map(item=>[item.sku,item.per_piece,item.available]),[['BR',2,5]]);assert.equal(find('HE').issue,null);assert.ok(find('HE').suggested_op>0);assert.match(find('HG').issue,/Nenhum bruto/);
+});
+test('rotas Colocar OP em lote não são confundidas com o ID de uma hélice',async()=>{
+  const {a}=await batchFixture();
+  const [{default:express},{default:router}]=await Promise.all([import('express'),import('../../server/routes/catalog.js')]);
+  const app=express();app.use(express.json());app.use((req,_res,next)=>{req.auth={username:'lucas',role:'admin'};next();});app.use(router);
+  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  try{
+    const base=`http://127.0.0.1:${server.address().port}/orders/helices`,lines=[{productId:a.id,quantity:2}];
+    const post=async(path,body)=>{const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return [response.status,await response.json()];};
+    assert.equal((await (await fetch(base+'/suggestion')).json()).items.length,3);
+    assert.equal((await post('/batch/preview',{lines:[]}))[0],400);
+    const [status,plan]=await post('/batch/preview',{lines});assert.deepEqual([status,plan.canOpen,plan.pieces],[200,true,2]);
+    const [created,result]=await post('/batch',{lines,requestId:'c1'.repeat(16),expectedPlan:plan.planToken});
+    assert.deepEqual([created,result.orders.length,result.orders[0].created_by],[201,1,'lucas']);
+    const single=await post('/'+a.id.toUpperCase()+'/preview',{quantity:1});assert.deepEqual([single[0],single[1].canOpen],[200,true]);
+  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 test('falha na auditoria reverte ordem, contador e baixa de bruto juntos',async()=>{
   const {product,raw}=await orderFixture(),preview=await previewHeliceOrder(product.id,3);

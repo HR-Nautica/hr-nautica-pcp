@@ -87,10 +87,12 @@ async function renderHeliceAnalysis() {
   const data = await request('/api/catalog/analysis/helices');
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-helice') return;
   installInfoTips();
-  $('page-actions').innerHTML = '<button id="analysis-sync">Atualizar PCP</button><details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
+  const totals = HeliceTableView.totals(data.items), source = data.averageSource;
+  $('page-actions').innerHTML = '<button id="helice-batch">Colocar OP' + (totals.toOpen ? ' (' + totals.toOpen + ')' : '') + '</button><button class="secondary" id="analysis-sync">Atualizar PCP</button><details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
     + '<button type="button" role="menuitem" id="helice-parameters">Parâmetros de cálculo</button><button type="button" role="menuitem" id="helice-reload">Recarregar análise</button></div></details>';
   const menu = $('page-actions').querySelector('.ba-menu');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
+  $('helice-batch').onclick = () => renderHeliceBatch();
   $('analysis-sync').onclick = () => openPcpUpdate();
   $('helice-parameters').onclick = () => openCoverageParameters(data);
   $('helice-reload').onclick = () => render();
@@ -122,14 +124,15 @@ async function renderHeliceAnalysis() {
   if (!labels.some(([, key]) => key === sort)) sort = 'general_priority';
   const quantity = value => value === null || value === undefined ? 'Não informado' : Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   for (const item of data.items) item.raw_code = [...new Set(item.raw_products.map(raw => raw.sku))].join(' / ');
-  const totals = HeliceTableView.totals(data.items), source = data.averageSource;
   const productionTip = 'Peças nas OPs de hélice em aberto: a mesma soma da coluna Em produção.' + (totals.waiting ? ' Não inclui ' + brutoPieces(totals.waiting) + ' pç em espera.' : '');
   const soldTip = 'Soma das peças vendidas da planilha de vendas.' + (totals.withoutSold ? ' ' + totals.withoutSold + ' hélice(s) sem essa informação ficam fora da soma.' : '');
   const entryTip = 'Soma da coluna Entrar estoque: em cada hélice, média × ' + goal + ' − Estoque 1 (físico − vendido), nunca menor que zero. Não desconta o que já está em produção.' + (totals.withoutEntry ? ' ' + totals.withoutEntry + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
+  const suggestedTip = 'Soma da coluna Colocar OP em ' + totals.toOpen + ' hélice(s): média × ' + months(data.parameters.productionMonths) + ' − estoque virtual, em dezenas. Já desconta o que está em produção.' + (totals.withoutSuggested ? ' ' + totals.withoutSuggested + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
   $('content').innerHTML = '<section class="pb-summary ba-summary helice-summary" aria-label="Resumo das hélices">'
     + '<div class="stock-stat"><small>Hélices em produção ' + infoIcon(productionTip, 'Hélices em produção') + '</small><strong id="helice-total-production">' + brutoPieces(totals.production) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Hélices vendidas <span id="pcp-position"></span></small><strong id="helice-total-sold">' + brutoPieces(totals.sold) + (totals.sold === null ? '' : ' pç') + '</strong></div>'
-    + '<div class="stock-stat"><small>Entrar estoque para ' + goal + ' ' + infoIcon(entryTip, 'Entrar estoque') + '</small><strong id="helice-total-entry">' + (totals.entry === null ? '—' : brutoPieces(Math.round(totals.entry)) + ' pç') + '</strong></div></section>'
+    + '<div class="stock-stat"><small>Entrar estoque para ' + goal + ' ' + infoIcon(entryTip, 'Entrar estoque') + '</small><strong id="helice-total-entry">' + (totals.entry === null ? '—' : brutoPieces(Math.round(totals.entry)) + ' pç') + '</strong></div>'
+    + '<div class="stock-stat"><small>Colocar OP ' + infoIcon(suggestedTip, 'Colocar OP') + '</small><strong id="helice-total-suggested">' + brutoPieces(totals.suggested) + (totals.suggested === null ? '' : ' pç') + '</strong></div></section>'
     + '<section class="query-toolbar ba-toolbar helice-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="helice-search" type="search" placeholder="Produto, SKU ou bruto" autocomplete="off"></label>'
     + '<div class="helice-average"><label>Média de venda<select id="average-source"><option value="planilha"' + (source.source === 'planilha' ? ' selected' : '') + '>Planilha</option><option value="tiny"' + (source.source === 'planilha' ? '' : ' selected') + '>Tiny</option></select></label>' + infoIcon(averageSourceTip(source), 'Média de venda') + '</div>'
     + '<details class="analysis-columns"><summary>Colunas <span id="analysis-column-count"></span></summary><div class="analysis-column-panel"><div class="analysis-view-presets"><button type="button" class="secondary" id="analysis-essential">Essenciais</button><button type="button" class="secondary" id="analysis-all">Todas</button></div>'
