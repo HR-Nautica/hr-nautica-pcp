@@ -823,4 +823,9 @@ test('prioridade das OPs de bruto: conta o que as hélices vão usar e não dupl
   const plan=await previewHeliceOrder(product.id,5);
   await openHeliceOrder(product.id,{quantity:5,requestId:'7b'.repeat(16),expectedPlan:plan.planToken},'pcp');
   assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,0,20,20,8]);
+  // O Quadro de prioridades mostra a mesma prioridade, também com médias e vínculos vindos da planilha.
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice da planilha',1,'HP','COQUILHA 02',40]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  const [row]=(await getBrutoPriorities()).rows,card=(await getProductionBoard()).stages[0].cards.find(item=>item.kind==='bruto');
+  assert.ok(row.used_by.includes('HP'));
+  assert.deepEqual([card.stage_priority,card.level,card.helice_demand,card.missing,card.monthly_average],[row.stage_priority,row.level,row.helice_demand,row.missing,row.monthly]);
 });

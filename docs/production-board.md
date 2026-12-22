@@ -73,7 +73,7 @@ Pedido do responsável: ver de forma simples quais brutos estão em OP, quanto e
 - **Estoque** = saldo físico + polimento em diante. **Hélices vão usar** = soma de Colocar OP das hélices que usam o bruto. OP de hélice já aberta não entra (baixou o bruto na abertura; os lotes da carga inicial já têm as próprias peças).
 - **Meses depois das hélices** = (estoque − hélices vão usar) ÷ média mensal, truncado em uma casa. **Alta**: falta peça ou menos de 1 mês; **Média**: abaixo da meta de cobertura; **Baixa**: na meta, ou média abaixo de 2/mês sem falta (como a Prio2 da planilha). Desempate: maior falta, depois maior média.
 - **Em falta e sem OP**: brutos de produção própria com prioridade Alta e nada em produção.
-- O Quadro de prioridades continua ordenando os brutos só por cobertura, sem a demanda das hélices.
+- O **Quadro de prioridades** usa a mesma regra (`brutoPriority`, `compareBrutos`) e a mesma fonte de médias e vínculos (`readBrutoDemand`) para os brutos; substitui a fila só por cobertura. As hélices não mudam.
 
 ## Ordens de compra dos brutos NR (21/12/2026)
 

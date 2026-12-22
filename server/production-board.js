@@ -6,6 +6,7 @@ import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
 import { readBrutoSettings } from './bruto-settings.js';
+import { readBrutoDemand } from './bruto-analysis.js';
 import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
 
 export { FINISHED_STAGE, PRODUCTION_STAGES, standardRouting, brutoRouting };
@@ -236,10 +237,30 @@ export async function importProductionLots(buffer, { actor, fileName, preview = 
   });
 }
 
+// Prioridade do bruto, única para as OPs de bruto e para o quadro (pedido do responsável em 22/12/2026):
+// estoque (saldo + polimento em diante) menos o que as hélices ainda vão consumir (Colocar OP), em meses de venda.
+// As OPs de hélice já abertas não entram: baixaram o bruto na abertura.
+const LOW_SALES = 2; // média abaixo de 2/mês não gera urgência, como na Prio2 da planilha
+export function brutoPriority(group, targetMonths) {
+  const demand = group.users.reduce((sum, item) => sum + Math.max(0, Number(item.suggested_op ?? 0) || 0), 0);
+  const balance = group.brute_stock - demand;
+  const monthsAfter = group.monthly ? Math.trunc(balance / group.monthly * 10) / 10 : null;
+  const lowSales = balance >= 0 && group.monthly !== null && group.monthly < LOW_SALES;
+  // Falta sem média de venda vale -1, como "em falta" na Prio2; quase sem venda nunca passa à frente da meta.
+  const value = lowSales ? Math.max(targetMonths, monthsAfter ?? 0) : monthsAfter ?? (balance < 0 ? -1 : null);
+  return { value, level: value === null ? 'sem_dados' : balance < 0 || value < 1 ? 'alta' : value < targetMonths ? 'media' : 'baixa',
+    helice_demand: demand, missing: Math.max(0, Math.ceil(-balance)), months_after: monthsAfter, low_sales: lowSales };
+}
+// Mesma ordem nas duas telas: menor sobra, maior falta, maior média.
+export const compareBrutos = (a, b) => (a.stage_priority ?? Infinity) - (b.stage_priority ?? Infinity) || b.missing - a.missing
+  || (b.monthly_average ?? 0) - (a.monthly_average ?? 0) || a.sku.localeCompare(b.sku, 'pt-BR', { numeric: true });
+
 function rankStage(cards) {
   return cards.sort((a, b) => {
     if ((a.stage_priority === null) !== (b.stage_priority === null)) return a.stage_priority === null ? 1 : -1;
+    const brutes = (a.kind !== 'helice') + (b.kind !== 'helice');
     return (a.stage_priority ?? 0) - (b.stage_priority ?? 0) ||
+      (brutes === 1 ? (a.kind === 'helice' ? -1 : 1) : brutes === 2 ? compareBrutos(a, b) : 0) ||
       (a.general_priority ?? Infinity) - (b.general_priority ?? Infinity) ||
       a.sku.localeCompare(b.sku, 'pt-BR') || a.number.localeCompare(b.number, 'pt-BR');
   }).map((card, index) => ({ ...card, stage_rank: index + 1 }));
@@ -321,7 +342,7 @@ export function groupBrutos({ items, orders = [], brutoLots = [], brutoProducts 
 // mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
 // Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
 // que usam o bruto, como as colunas D/E da aba BRUTO; meta de 2 meses.
-export function buildProductionBoard({ items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, now = new Date() }) {
+export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, now = new Date() }) {
   const byId = new Map(items.map(item => [item.id, item]));
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
@@ -352,12 +373,12 @@ export function buildProductionBoard({ items, orders, brutoLots = [], brutoProdu
     };
   });
 
-  const { entries, groups } = groupBrutos({ items, orders: active.filter(entry => entry.order.kind === 'bruto'), brutoLots, brutoProducts, bruteLinks, targetMonths });
+  const { entries, groups } = groupBrutos({ items: brutoItems, orders: active.filter(entry => entry.order.kind === 'bruto'), brutoLots, brutoProducts, bruteLinks, targetMonths });
   const brutos = entries.map(({ key, card }) => {
-    const group = groups.get(key);
-    return { ...card, ahead: 0, monthly_average: group.monthly, brute_stock: group.stock, physical_stock: group.physical,
+    const group = groups.get(key), { value, helice_demand, missing, level } = brutoPriority(group, targetMonths);
+    return { ...card, helice_demand, missing, level, ahead: 0, monthly_average: group.monthly, brute_stock: group.stock, physical_stock: group.physical,
       coverage_months: group.coverage, target_months: targetMonths, missing_for_target: group.need,
-      used_by: group.users.map(item => item.primary_sku), general_priority: null, stage_priority: group.coverage };
+      used_by: group.users.map(item => item.primary_sku), general_priority: null, stage_priority: value };
   });
 
   const stages = PRODUCTION_STAGES.map((name, index) => {
@@ -511,7 +532,9 @@ export async function getProductionBoard() {
     const brutoProducts = await readBrutoProducts(client);
     const record = await readImport(client);
     const { parameters } = await readBrutoSettings(client);
-    const board = buildProductionBoard({ items: analysis.items, orders, brutoLots, brutoProducts, bruteLinks: record?.brute_links ?? {}, targetMonths: parameters.targetMonths });
+    // Médias, Colocar OP e vínculos hélice → bruto da mesma fonte da Análise e das OPs de bruto.
+    const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
+    const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths });
     return {
       ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
       pendingBrutoLots: brutoLots.length,

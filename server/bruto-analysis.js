@@ -7,7 +7,7 @@ import { readHeliceOrders } from './helice-order-store.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { BRUTO_MODEL_CODES } from './production-stages.js';
 import {
-  BRUTO_LOT_PREFIX, boardStageOf, brutoStockIssue, groupBrutos, normalizeIdentifier,
+  BRUTO_LOT_PREFIX, boardStageOf, brutoPriority, brutoStockIssue, compareBrutos, groupBrutos, normalizeIdentifier,
   readBrutoProducts, readImport, readOpenBrutoLots, sumAverages
 } from './production-board.js';
 
@@ -253,27 +253,18 @@ async function readOnOrder(client) {
   return totals;
 }
 
-// Prioridade das OPs de bruto (pedido do responsável em 22/12/2026): estoque (saldo + polimento em diante) menos o que as
-// hélices ainda vão consumir (Colocar OP), em meses de venda. As OPs de hélice já abertas não entram: baixaram o bruto na abertura.
-const PRIORITY_ORDER = ['alta', 'media', 'baixa', 'sem_dados'];
-const LOW_SALES = 2; // média abaixo de 2/mês não gera urgência, como na Prio2 da planilha
+// Resumo das OPs de bruto por prioridade (regra em brutoPriority, a mesma do Quadro de prioridades).
 export function buildBrutoPriorities({ hiddenCodes = new Set(), ...context }) {
   const models = new Set(BRUTO_MODEL_CODES), months = context.targetMonths ?? 2;
   const { groups, entries } = groupBrutos({ ...context, codes: [...BRUTO_MODEL_CODES, ...(context.codes ?? [])] });
   const rows = [...groups.values()].map(group => {
-    const demand = group.users.reduce((sum, item) => sum + Math.max(0, Number(item.suggested_op ?? 0) || 0), 0);
-    const balance = group.brute_stock - demand, own = entries.filter(entry => entry.key === group.key);
-    const monthsAfter = group.monthly ? Math.trunc(balance / group.monthly * 10) / 10 : null;
-    const lowSales = balance >= 0 && group.monthly !== null && group.monthly < LOW_SALES;
-    const level = balance < 0 ? 'alta' : lowSales ? 'baixa' : monthsAfter === null ? 'sem_dados' : monthsAfter < 1 ? 'alta' : monthsAfter < months ? 'media' : 'baixa';
+    const own = entries.filter(entry => entry.key === group.key), { value, ...priority } = brutoPriority(group, months);
     return { key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
       in_production: group.inProduction, casting: group.casting, polishing: group.polishing, physical: group.physical, stock: group.brute_stock,
       lots_without_order: own.filter(entry => entry.card.kind === 'bruto_lot').reduce((sum, entry) => sum + entry.card.pieces, 0),
-      monthly: group.monthly, helice_demand: demand, missing: Math.max(0, Math.ceil(-balance)), missing_after_casting: Math.max(0, Math.ceil(-balance - group.casting)),
-      months_after: monthsAfter, low_sales: lowSales, level, used_by: group.users.map(item => item.primary_sku),
+      monthly: group.monthly, monthly_average: group.monthly, stage_priority: value, ...priority, missing_after_casting: Math.max(0, priority.missing - group.casting), used_by: group.users.map(item => item.primary_sku),
       helices: group.users.filter(item => Number(item.suggested_op ?? 0) > 0).map(item => ({ sku: item.primary_sku, quantity: Number(item.suggested_op) })) };
-  }).sort((a, b) => PRIORITY_ORDER.indexOf(a.level) - PRIORITY_ORDER.indexOf(b.level) || (a.months_after ?? Infinity) - (b.months_after ?? Infinity)
-    || b.missing - a.missing || (b.monthly ?? 0) - (a.monthly ?? 0) || a.sku.localeCompare(b.sku, 'pt-BR', { numeric: true }));
+  }).sort(compareBrutos);
   return {
     rows: rows.filter(row => row.in_production > 0).map((row, index) => ({ ...row, priority: index + 1 })),
     without_order: rows.filter(row => row.in_production === 0 && row.level === 'alta' && models.has(normalizeIdentifier(row.sku)) && (row.product_id || !hiddenCodes.has(normalizeIdentifier(row.sku))))
@@ -295,6 +286,13 @@ export async function getBrutoAnalysis() {
   };
 }
 
+// Hélices (com as médias da planilha onde faltar Tiny) e vínculos hélice → bruto usados em toda conta de demanda de bruto.
+export async function readBrutoDemand(client, analysisItems, initial) {
+  const planilha = await readPlanilha(client), { items, links } = mergePlanilhaAverages(analysisItems, planilha);
+  const bruteLinks = { ...(initial?.brute_links ?? {}) };
+  for (const [code, skus] of Object.entries(links)) bruteLinks[code] = [...new Set([...(bruteLinks[code] ?? []), ...skus])];
+  return { items, bruteLinks, planilha };
+}
 async function readBrutoContext() {
   const analysis = await getHeliceAnalysis();
   return withConnection(async client => {
@@ -303,10 +301,8 @@ async function readBrutoContext() {
       .map(order => ({ order, stage: boardStageOf(order), pieces: order.remaining_quantity })).filter(entry => entry.stage !== null);
     const brutoLots = await readOpenBrutoLots(client);
     const brutoProducts = await readBrutoProducts(client);
-    const initial = await readImport(client), opsImport = await readOpsImport(client), planilha = await readPlanilha(client);
-    const { items, links } = mergePlanilhaAverages(analysis.items, planilha);
-    const bruteLinks = { ...(initial?.brute_links ?? {}) };
-    for (const [code, skus] of Object.entries(links)) bruteLinks[code] = [...new Set([...(bruteLinks[code] ?? []), ...skus])];
+    const initial = await readImport(client), opsImport = await readOpsImport(client);
+    const { items, bruteLinks, planilha } = await readBrutoDemand(client, analysis.items, initial);
     const codes = [...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {}), ...(opsImport?.codes ?? [])];
     const onOrder = await readOnOrder(client);
     const hiddenCodes = new Set((await client.query("SELECT primary_sku_normalized FROM public.master_items WHERE status='inactive' AND item_type='Hélice bruta' AND source_metadata->>'hiddenWhenInactive'='true'")).rows.map(row => row.primary_sku_normalized));

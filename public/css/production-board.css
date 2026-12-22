@@ -167,3 +167,4 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .br-prio .ba-table th, .br-prio .ba-table td { padding: 9px 10px; }
 .br-prio .ba-table td.br-reason { min-width: 160px; }
 @media (max-width: 900px) { .br-prio .ba-table { min-width: 760px; } }
+.pb-short { color: var(--danger); }
