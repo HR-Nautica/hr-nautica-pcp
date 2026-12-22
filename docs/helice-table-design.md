@@ -1,5 +1,7 @@
 # Refinamento da tabela de análise — 06/11/2026
 
+> **22/12/2026 — sem botão por linha e lista de OPs compacta (pedido do responsável).** A tabela da análise não tem mais Abrir OP em cada linha: a abertura é pelo botão Colocar OP. Ordens de Produção (Hélices, Brutos e a lista de Buchas) mostra uma linha por OP, com os lotes só ao abrir; abre em "Em aberto". Os cartões antigos foram removidos.
+
 > **22/12/2026 — versão enxuta (pedido do responsável).** Topo com dois totais: hélices em produção (soma da coluna, OPs abertas; lotes em espera citados no ícone) e hélices vendidas (soma da planilha de vendas; ausente não vira zero). Terceiro total, também pedido em 22/12/2026: entrar estoque para a meta (soma da coluna Entrar estoque, sem descontar produção). Quarto total: colocar OP (soma da coluna), com o botão Colocar OP para abrir várias de uma vez (ver `helice-order-opening.md`). Uma barra com busca, fonte da média e colunas; filtros por cor. Textos explicativos, fórmulas e data das planilhas ficam em ícones de informação. Parâmetros de cálculo e Recarregar em "Mais ações". Títulos curtos na tabela (Em produção, Vendido, Máx. histórico, Cobertura, Entrar estoque), com o nome completo no ícone. Sem mudança de cálculo, API ou banco.
 
 Apresentação apenas: sem alteração de API, saldo, fórmulas, OP, autorização ou banco.

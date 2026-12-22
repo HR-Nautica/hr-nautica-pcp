@@ -1,5 +1,7 @@
 # Abertura de OP de Hélices — 06/11/2026
 
+> 22/12/2026: na tela, a abertura é só pelo botão Colocar OP (em lote, inclusive para uma hélice). A API individual continua disponível.
+
 ## Decisão e recorte
 
 Usuário aprovou: quantidade sugerida editável; consumir só o bruto da BOM na abertura; bloquear sem bruto/sem saldo ou com saldo insuficiente; bucha não é consumida. Implementar abertura e consulta, sem execução, aprovação, refugo, fracionamento, cancelamento ou crédito de hélice. A etapa inicial é “A iniciar”, não uma operação executada.

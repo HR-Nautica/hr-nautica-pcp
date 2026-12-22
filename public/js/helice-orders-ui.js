@@ -13,54 +13,6 @@ function heliceOrderSummary(orders=[]){
   if(!orders.length)return '<p class="bom-production-note">Sem OP aberta para este item.</p>';
   return `<div class="helice-order-links">${orders.map(order=>`<div><button class="secondary" data-structure-order="${order.id}">${escapeHtml(order.number)}</button><span>${order.remaining_quantity.toLocaleString('pt-BR')} peças</span><span>${escapeHtml(heliceOrderStage(order))}</span></div>`).join('')}</div>`;
 }
-function openHeliceOrderModal(item){
-  const suggested=item.suggested_op;
-  openModal('Abrir ordem de produção','HÉLICES',`<div id="helice-op-form"><p><strong>${escapeHtml(item.description)}</strong><br><small>${escapeHtml(item.primary_sku)}</small></p><p class="order-suggestion">Sugestão: <strong>${suggested==null?'não disponível':Number(suggested).toLocaleString('pt-BR')+' peças'}</strong></p><label>Quantidade a produzir<input id="helice-op-quantity" name="quantity" type="number" min="1" max="1000000000" step="1" required value="${suggested>0?suggested:''}"></label><p class="analysis-hint">A confirmação baixa somente os brutos da BOM. Buchas e estoque físico da hélice não serão alterados.</p><details id="helice-op-materials"><summary>Consultar BOM e estoque atual</summary><div id="helice-op-bom"></div></details><button type="button" class="secondary" id="helice-op-check">Conferir bruto</button><div id="helice-op-preview" role="status" aria-live="polite"></div></div>`,async()=>{});
-  const dialog=$('modal'),input=$('helice-op-quantity'),preview=$('helice-op-preview'),save=$('modal-save');
-  const materials = $('helice-op-materials'), bom = $('helice-op-bom');
-  materials.ontoggle = () => {
-    if (materials.open) loadHeliceOrderMaterials(bom, item.id);
-  };
-  let plan=null,timer,generation=0,posting=false,frozen=false,requestId=null;
-  const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
-  save.textContent='Abrir OP';save.disabled=true;
-  const check=async()=>{
-    clearTimeout(timer);
-    const current=++generation,quantity=Number(input.value);plan=null;save.disabled=true;
-    if(!Number.isInteger(quantity)||quantity<=0){preview.textContent='Informe uma quantidade inteira maior que zero.';return;}
-    preview.textContent='Conferindo estoque do bruto…';
-    try{
-      const result=await request(`/api/catalog/orders/helices/${item.id}/preview`,{method:'POST',body:JSON.stringify({quantity})});
-      if(current!==generation||!dialog.open||!preview.isConnected)return;
-      plan={...result,quantity};requestId=newId();
-      const amount=value=>value==null?'Não informado':Number(value).toLocaleString('pt-BR',{maximumFractionDigits:8});
-      preview.innerHTML=`<div class="table-wrap"><table class="order-raw-preview"><thead><tr><th>Bruto</th><th>Necessário</th><th>Em estoque</th></tr></thead><tbody>${result.raws.map(raw=>`<tr><td>${escapeHtml(raw.primary_sku)}</td><td>${amount(raw.required)} ${escapeHtml(raw.unit)}</td><td>${amount(raw.available)} ${raw.available==null?'':escapeHtml(raw.unit)}</td></tr>`).join('')}</tbody></table></div>${result.canOpen?'<p class="order-ready">Bruto disponível para abrir esta OP.</p>':`<ul class="order-blocked">${result.issues.map(issue=>`<li>${escapeHtml(issue)}</li>`).join('')}</ul>`}`;
-      save.disabled=!result.canOpen;
-    }catch(error){if(current===generation&&preview.isConnected)preview.textContent=error.message;}
-  };
-  $('helice-op-check').onclick=()=>check();
-  input.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();if(!save.disabled)save.click();}};
-  input.oninput=()=>{if(frozen)return;generation++;plan=null;save.disabled=true;clearTimeout(timer);timer=setTimeout(check,300);};
-  dialog.oncancel=event=>{if(posting||frozen)event.preventDefault();};
-  save.onclick=async event=>{
-    event.preventDefault();if(posting||!plan?.canOpen||Number(input.value)!==plan.quantity)return;
-    posting=true;input.disabled=true;dialog.querySelectorAll('button').forEach(button=>button.disabled=true);save.textContent='Registrando…';
-    try{
-      const result=await request(`/api/catalog/orders/helices/${item.id}`,{method:'POST',body:JSON.stringify({quantity:plan.quantity,requestId,expectedPlan:plan.planToken})});
-      frozen=false;dialog.close();await navigateErpPage('orders-helices');notify(`${result.order.number} registrada: ${result.order.quantity.toLocaleString('pt-BR')} peças.`);
-    }catch(error){
-      if(!error.status||error.status>=500){frozen=true;preview.textContent='Não foi possível confirmar a resposta. Use “Tentar novamente” para consultar a mesma abertura sem duplicar a OP.';}
-      else{frozen=false;plan=null;preview.textContent=error.message+' Altere ou confira a quantidade novamente.';}
-    }finally{
-      posting=false;input.disabled=frozen;dialog.querySelectorAll('button').forEach(button=>button.disabled=frozen);save.textContent=frozen?'Tentar novamente':'Abrir OP';save.disabled=!plan?.canOpen;
-      if(!frozen)dialog.oncancel=null;
-      if(!dialog.open){save.textContent='Salvar';save.disabled=false;}
-    }
-  };
-  // O modal compartilhado volta ao padrão ao fechar para não afetar outros cadastros.
-  dialog.addEventListener('close',()=>{clearTimeout(timer);generation++;save.textContent='Salvar';save.disabled=false;dialog.oncancel=null;},{once:true});
-  if(suggested>0)check();else preview.textContent='Informe a quantidade para conferir o bruto.';
-}
 const heliceOrderStatuses = { open: 'Em aberto', waiting: 'Em espera', completed: 'Encerrada', cancelled: 'Cancelada' };
 const helicePieces = value => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 8 });
 const heliceOrderDate = value => new Date(value).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
@@ -100,6 +52,33 @@ function heliceOrderTotals({ root, totals }) {
     `<div><dt>${label}</dt><dd class="${color}">${helicePieces(quantity)}</dd></div>`).join('')}</dl>`;
 }
 
+// Lista compacta: uma linha por OP; os lotes aparecem ao abrir. Busca e filtro ficam ao voltar do acompanhamento.
+const opViews = {};
+const opIsActive = lot => ['open', 'waiting'].includes(lot.status);
+const opLotPieces = lot => lot.status === 'completed' ? lot.finished_quantity ?? 0 : lot.remaining_quantity;
+const opLotStage = lot => lot.status === 'completed' ? 'Encerrado' : lot.status === 'cancelled' ? 'Cancelado' : heliceOrderStage(lot);
+const opStageStep = lot => opIsActive(lot) && lot.routing.length ? `Etapa ${lot.completed_stage_count + 1} de ${lot.routing.length}` : '';
+function opRowPieces({ lots }) {
+  const active = lots.filter(opIsActive);
+  return (active.length ? active : lots).reduce((sum, lot) => sum + opLotPieces(lot), 0);
+}
+function opRowMarkup(group, { expanded, rank }) {
+  const { root, lots, totals } = group, active = lots.filter(opIsActive), shown = active.length ? active : lots;
+  const pieces = opRowPieces(group), stages = [...new Set(shown.map(opLotStage))], several = lots.length > 1;
+  const extras = [['Peças a mais', totals.extra], ['Em espera', totals.waiting], ['Concluídas', totals.completed], ['Refugo', totals.scrap]].filter(([, value]) => value > 0);
+  const view = lot => `<button type="button" class="secondary" data-op-view="${lot.id}" aria-label="Acompanhar ${escapeHtml(lot.number)}">Acompanhar</button>`;
+  return `<tr class="po-row${expanded ? ' is-open' : ''}" data-op-row="${root.id}">
+    <td class="po-number"><strong>${escapeHtml(root.number)}</strong><small>${new Date(root.created_at).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}</small></td>
+    ${rank === undefined ? '' : `<td class="op-rank">${rank ? `<strong>${rank.priority}</strong><small>${brutoLevels[rank.level][0]}</small>` : '—'}</td>`}
+    <td class="po-items"><strong>${escapeHtml(root.sku)}</strong><small title="${escapeHtml(root.description)}">${escapeHtml(root.description)}</small></td>
+    <td class="stock-number"><strong>${helicePieces(pieces)} pç</strong>${pieces !== root.quantity ? `<small>OP de ${helicePieces(root.quantity)}</small>` : ''}</td>
+    <td title="${escapeHtml(stages.join(' · '))}">${escapeHtml(stages[0])}<small>${stages.length > 1 ? `e mais ${stages.length - 1} ${stages.length === 2 ? 'etapa' : 'etapas'}` : opStageStep(shown[0])}</small></td>
+    <td class="po-actions">${several ? `<button type="button" class="secondary" data-op-toggle="${root.id}" aria-expanded="${expanded}">${lots.length} lotes <span aria-hidden="true">${expanded ? '▾' : '▸'}</span></button>` : view(root)}</td>
+  </tr>${several && expanded ? `<tr class="po-detail"><td colspan="${rank === undefined ? 5 : 6}"><div class="po-detail-body"><table class="po-lines"><thead><tr><th>Lote</th><th>Etapa</th><th class="stock-number">Peças</th><th></th></tr></thead><tbody>
+    ${lots.map(lot => `<tr><td><strong>${escapeHtml(lot.number)}</strong></td><td>${escapeHtml(opLotStage(lot))}</td><td class="stock-number">${helicePieces(opLotPieces(lot))}</td><td class="po-actions">${view(lot)}</td></tr>`).join('')}</tbody></table>
+    <div class="po-detail-side">${[['Quantidade inicial', root.quantity], ...extras].map(([label, value]) => `<span>${label}: <strong>${helicePieces(value)}</strong></span>`).join('')}</div></div></td></tr>` : ''}`;
+}
+
 async function renderHeliceOrders(selectedId) {
   // Buchas abrem no quadro por etapa; a lista fica em "Ver em lista".
   const board = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas' && buchaOrdersView === 'board';
@@ -120,54 +99,60 @@ async function renderHeliceOrders(selectedId) {
   const position = group => isActive(group) ? rankOf.get(group.root.product_id)?.priority ?? 1e6 : 1e7;
   if (brute) { installInfoTips(); groups.sort((a, b) => position(a) - position(b)); }
   $('page-actions').innerHTML = bushing ? '<button class="secondary" id="orders-to-board">Ver quadro</button><button class="secondary" id="orders-to-analysis">Analisar buchas</button>' : brute ? '<button class="secondary" id="orders-to-analysis">Quadro de prioridades</button>'
-    : '<button class="secondary" id="orders-to-analysis">Analisar hélices</button>';
+    : '<button class="secondary" id="orders-to-priorities">Quadro de prioridades</button><button class="secondary" id="orders-to-analysis">Analisar hélices</button>';
+  if ($('orders-to-priorities')) $('orders-to-priorities').onclick = () => navigateErpPage('board-helices');
   $('orders-to-analysis').onclick = () => navigateErpPage(bushing ? 'analysis-buchas' : brute ? 'board-helices' : 'analysis-helice');
   if (bushing) $('orders-to-board').onclick = () => { buchaOrdersView = 'board'; render(); };
-  let search = '', status = '';
+  const view = opViews[page] ??= { search: '', status: 'active', sort: '', desc: false, expanded: new Set() };
+  const sorters = { number: ({ root }) => root.number, sku: ({ root }) => root.sku, pieces: opRowPieces };
   const showList = () => {
     if (board) return render();
-    host.innerHTML = `${brute ? priorities?.rows ? brutoPrioritiesMarkup(priorities) : `<p class="card pb-warning">Não foi possível calcular as prioridades: ${escapeHtml(priorities?.error ?? '')}</p>` : ''}<section class="query-toolbar op-filters"><div class="query-top">
-      <label>Buscar ordem<input id="op-search" type="search" placeholder="Número, produto ou SKU"></label>
-      <label>Situação do lote<select id="op-status"><option value="">Todas</option>${Object.entries(heliceOrderStatuses).map(([key, label]) =>
-        `<option value="${key}">${label}</option>`).join('')}</select></label><span id="op-count" role="status"></span></div></section>
-      <div id="op-rows" class="op-detail"></div>`;
+    host.innerHTML = `${brute ? priorities?.rows ? brutoPrioritiesMarkup(priorities) : `<p class="card pb-warning">Não foi possível calcular as prioridades: ${escapeHtml(priorities?.error ?? '')}</p>` : ''}<section class="card po-list op-list"><div class="po-toolbar">
+      <label class="po-search">Buscar<input id="op-search" type="search" placeholder="OP, SKU ou produto" autocomplete="off"></label>
+      <label>Situação<select id="op-status"><option value="active">Em aberto</option><option value="waiting">Em espera</option><option value="completed">Encerradas</option><option value="cancelled">Canceladas</option><option value="">Todas</option></select></label>
+      <span class="po-count" id="op-count" role="status" aria-live="polite"></span></div>
+      <div class="table-wrap ba-table-wrap"><table class="ba-table"><thead><tr id="op-head"></tr></thead><tbody id="op-rows"></tbody></table></div></section>`;
     if ($('br-analysis')) $('br-analysis').onclick = () => navigateErpPage('analysis-brutos');
     host.querySelectorAll('[data-bruto-filter]').forEach(button => {
-      button.onclick = () => { $('op-search').value = button.dataset.brutoFilter; $('op-status').value = ''; paint(); $('op-search').scrollIntoView({ block: 'start' }); $('op-search').focus({ preventScroll: true }); };
+      button.onclick = () => { $('op-search').value = view.search = button.dataset.brutoFilter; $('op-status').value = view.status = 'active'; paint(); $('op-search').scrollIntoView({ block: 'start' }); $('op-search').focus({ preventScroll: true }); };
     });
-    $('op-search').value = search;
-    $('op-status').value = status;
+    const matches = { '': () => true, active: opIsActive };
     const paint = () => {
-      search = $('op-search').value;
-      status = $('op-status').value;
-      const term = search.trim().toLocaleLowerCase('pt-BR');
-      // Canceladas só aparecem quando o filtro "Cancelada" é escolhido.
-      const filtered = groups.filter(({ lots }) => lots.some(lot =>
-        (status ? lot.status === status : lot.status !== 'cancelled') &&
-        [lot.number, lot.sku, lot.description].some(value => value.toLocaleLowerCase('pt-BR').includes(term))));
-      $('op-count').textContent = `${filtered.length} de ${groups.length} ordens`;
-      $('op-rows').innerHTML = filtered.map(group => {
-        const { root, lots } = group;
-        const rank = isActive(group) ? rankOf.get(root.product_id) : null;
-        return `<section class="card op-panel op-family">
-          <div class="op-family-heading"><div><small>${escapeHtml(root.number)} · ${escapeHtml(root.sku)}</small>
-          <h2>${escapeHtml(root.description)}</h2></div>${rank ? `<span class="badge ${rank.level === 'alta' ? 'warn' : ''}">Prioridade ${rank.priority} · ${brutoLevels[rank.level][0]}</span>` : ''}</div>
-          ${heliceOrderTotals(group)}
-          <details class="op-lots" open><summary>Lotes desta OP (${lots.length})</summary>
-          <ul>${lots.map(lot => `<li>
-            <div><strong>${escapeHtml(lot.number)}</strong><small>${lot.parent_number ? 'Separado de ' + escapeHtml(lot.parent_number) : 'Lote principal'}</small></div>
-            <div><strong>${helicePieces(lot.status === 'completed' ? lot.finished_quantity ?? 0 : lot.remaining_quantity)} peças</strong><small>${heliceOrderStatuses[lot.status]}</small></div>
-            <div><small>${['completed', 'cancelled'].includes(lot.status) ? 'Situação' : 'Etapa atual'}</small><strong>${escapeHtml(lot.status === 'completed' ? 'Lote encerrado' : lot.status === 'cancelled' ? 'Lote cancelado' : heliceOrderStage(lot))}</strong></div>
-            <button class="secondary" data-op-view="${lot.id}" aria-label="Acompanhar ${escapeHtml(lot.number)}">Acompanhar</button>
-          </li>`).join('')}</ul></details>
-        </section>`;
-      }).join('') || '<p class="card op-panel">Nenhuma ordem encontrada.</p>';
-      host.querySelectorAll('[data-op-view]').forEach(button => {
-        button.onclick = () => openOrder(button.dataset.opView);
-      });
+      const term = view.search.trim().toLocaleLowerCase('pt-BR'), fits = matches[view.status] ?? (lot => lot.status === view.status);
+      const filtered = groups.filter(({ lots }) => lots.some(lot => fits(lot) && [lot.number, lot.sku, lot.description].some(value => value.toLocaleLowerCase('pt-BR').includes(term))));
+      // Sem ordenação escolhida: as mais adiantadas primeiro (brutos: por prioridade).
+      const key = sorters[view.sort];
+      if (key) filtered.sort((a, b) => { const x = key(a), y = key(b); return (typeof x === 'number' ? x - y : x.localeCompare(y, 'pt-BR', { numeric: true })) * (view.desc ? -1 : 1); });
+      const producing = filtered.reduce((sum, { totals }) => sum + totals.open + totals.waiting, 0);
+      $('op-count').textContent = `${filtered.length} de ${groups.length} OPs${producing ? ' · ' + helicePieces(producing) + ' pç em produção' : ''}`;
+      $('op-head').innerHTML = [['OP', 'number'], ...(brute ? [['Prio.']] : []), [brute ? 'Bruto' : bushing ? 'Bucha' : 'Hélice', 'sku'], ['Peças', 'pieces', true], ['Etapa atual'], ['']].map(([label, sort, numeric]) => {
+        const active = sort && view.sort === sort;
+        return `<th class="${numeric ? 'stock-number' : ''}"${sort ? ` aria-sort="${active ? (view.desc ? 'descending' : 'ascending') : 'none'}"` : ''}>${sort ? `<button type="button" class="stock-sort" data-op-sort="${sort}"><span>${label}</span><span aria-hidden="true">${active ? (view.desc ? '↓' : '↑') : '↕'}</span></button>` : label || '<span class="sr-only">Ações</span>'}</th>`;
+      }).join('');
+      $('op-rows').innerHTML = filtered.map(group => opRowMarkup(group, { expanded: view.expanded.has(group.root.id), rank: brute ? (isActive(group) ? rankOf.get(group.root.product_id) : null) ?? null : undefined })).join('')
+        || `<tr><td colspan="${brute ? 6 : 5}" class="po-none">${groups.length ? 'Nenhuma OP com esses filtros.' : 'Nenhuma OP aberta ainda.'}</td></tr>`;
     };
-    $('op-search').oninput = paint;
-    $('op-status').onchange = paint;
+    $('op-search').value = view.search; $('op-status').value = view.status;
+    $('op-search').oninput = event => { view.search = event.target.value; paint(); };
+    $('op-status').onchange = event => { view.status = event.target.value; paint(); };
+    $('op-head').onclick = event => {
+      const sort = event.target.closest('[data-op-sort]')?.dataset.opSort;
+      if (!sort) return;
+      view.desc = view.sort === sort ? !view.desc : false; view.sort = sort;
+      paint();
+      $('op-head').querySelector(`[data-op-sort="${sort}"]`)?.focus();
+    };
+    // Clicar na linha abre a OP; com vários lotes, mostra os lotes.
+    $('op-rows').onclick = event => {
+      const button = event.target.closest('button');
+      if (button?.dataset.opView) return void openOrder(button.dataset.opView);
+      const id = button?.dataset.opToggle ?? event.target.closest('[data-op-row]')?.dataset.opRow;
+      if (!id || String(getSelection())) return;
+      if (groups.find(group => group.root.id === id).lots.length === 1) return void openOrder(id);
+      if (!view.expanded.delete(id)) view.expanded.add(id);
+      paint();
+      $('op-rows').querySelector(`[data-op-toggle="${id}"]`)?.focus({ preventScroll: true });
+    };
     paint();
   };
   const openOrder = id => {
@@ -281,11 +266,9 @@ async function loadHeliceOrderMaterials(bom, productId) {
     const detail = await request(`/api/catalog/analysis/helices/${productId}/structure`);
     if (!bom.isConnected) return;
     bom.innerHTML = analysisStructureMarkup(detail, helicePieces);
-    const inDialog = bom.closest('dialog');
     bom.querySelectorAll('[data-structure-product], [data-structure-order]').forEach(button => {
       button.type = 'button';
-      if (inDialog) button.hidden = true;
-      else button.onclick = () => {
+      button.onclick = () => {
         const action = button.dataset.structureOrder ?
           renderHeliceOrders(button.dataset.structureOrder) : showProductDetail(button.dataset.structureProduct);
         action.catch(error => notify(error.message, true));
