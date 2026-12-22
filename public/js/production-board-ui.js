@@ -12,8 +12,8 @@ function boardUrgency(card) {
   if (card.stage === 9) return { tone: 'done', label: 'Finalizado' };
   if (card.stage_priority === null || card.stage_priority === undefined) return { tone: 'none', label: 'Sem dados de estoque' };
   if (isBrutoCard(card)) {
-    return card.stage_priority < 1 ? { tone: 'danger', label: 'Bruto abaixo de 1 mês' }
-      : card.stage_priority < card.target_months ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
+    return card.level === 'alta' ? { tone: 'danger', label: card.missing > 0 ? `Faltam ${boardPieces(card.missing)} pç para as hélices` : 'Sobra menos de 1 mês depois das hélices' }
+      : card.level === 'media' ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
   }
   return card.stage_priority < 0 ? { tone: 'danger', label: 'Em falta (vendido maior que o estoque)' }
     : card.stage_priority < 1 ? { tone: 'warn', label: 'Menos de 1 mês de cobertura' } : { tone: 'calm', label: 'Cobertura de 1 mês ou mais' };
@@ -22,7 +22,7 @@ function boardUrgency(card) {
 function boardCard(card) {
   const urgency = boardUrgency(card);
   const brute = isBrutoCard(card);
-  const coverage = `<span>Cobertura ${boardMonths(card.coverage_months)} m de ${card.target_months}</span>`;
+  const coverage = `<span>Cobertura ${boardMonths(card.coverage_months)} m de ${card.target_months}</span>${card.missing > 0 ? `<span class="pb-short">Faltam ${boardPieces(card.missing)} pç para as hélices</span>` : card.helice_demand > 0 ? `<span>Hélices vão usar ${boardPieces(card.helice_demand)}</span>` : ''}`;
   const meta = card.kind === 'bruto_stock' ? `<span>Saldo em estoque</span>${coverage}`
     : card.kind === 'bruto_lot' ? `<span>${escapeHtml(card.number)} · lote sem OP</span>${coverage}`
     : card.kind === 'bruto' ? `<span>${escapeHtml(card.number)}</span>${coverage}`
@@ -74,7 +74,7 @@ async function renderProductionBoard() {
       <label>Mostrar<select id="pb-kind"><option value="">Hélices e brutos</option><option value="helice">Somente hélices</option><option value="bruto">Somente brutos</option></select></label>
       <span id="pb-count" role="status" aria-live="polite"></span>
     </div>
-    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Em falta</span><span><span class="pb-dot pb-warn"></span>Menos de 1 mês (brutos: abaixo de ${data.bruteTargetMonths} meses)</span><span><span class="pb-dot pb-calm"></span>Demais</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
+    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Em falta</span><span><span class="pb-dot pb-warn"></span>Menos de 1 mês (brutos: abaixo de ${data.bruteTargetMonths} meses depois do que as hélices vão usar)</span><span><span class="pb-dot pb-calm"></span>Demais</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
     <p class="pb-origin">${origin}${data.initialImport?.unmatched?.length ? ` ${data.initialImport.unmatched.length} lotes da planilha ficaram fora por SKU não cadastrado.` : ''}</p>
     </section>
     ${data.unmapped.length ? `<p class="card pb-warning">${data.unmapped.length} OP(s) com etapa fora das 9 etapas padrão não aparecem no quadro: ${data.unmapped.map(order => escapeHtml(order.number)).join(', ')}.</p>` : ''}

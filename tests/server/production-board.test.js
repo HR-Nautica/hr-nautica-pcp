@@ -124,3 +124,18 @@ test('roteiro de bruto termina no polimento', () => {
   assert.deepEqual(brutoRouting().map(step => [step.code, step.name]), [['PCP-01', 'Produzindo fundido'], ['PCP-02', 'Polimento']]);
   assert.equal(boardStageOf({ kind: 'bruto', status: 'completed', completed_stage_count: 2, routing: brutoRouting() }), null);
 });
+
+test('brutos no quadro: a demanda das hélices passa à frente mesmo com estoque; hélices mantêm a própria regra', () => {
+  const product = (id, physical) => ({ id, primary_sku: 'COQUILHA ' + id, description: id, physical_quantity: physical });
+  const op = (id, raw) => ({ id, kind: 'bruto', number: id, product_id: raw, sku: 'COQUILHA ' + raw, description: raw, status: 'open', completed_stage_count: 0, routing: brutoRouting(), remaining_quantity: 10 });
+  const helix = (id, raw, monthly, suggested) => ({ id, primary_sku: 'HR ' + id, description: id, stock_one_quantity: 50, monthly_average: monthly, suggested_op: suggested, raw_products: [{ id: raw }] });
+  const board = buildProductionBoard({
+    items: [helix('H1', '02', 100, 350), helix('H2', '03', 100, 0), helix('H3', '04', 0.2, 0), helix('H4', '05', 100, 0)],
+    brutoProducts: [product('02', '300'), product('03', '50'), product('04', '0'), product('05', '150')],
+    orders: [op('OPB-1', '05'), op('OPB-2', '04'), op('OPB-3', '03'), op('OPB-4', '02'),
+      { id: 'OH', number: 'OPH-1', product_id: 'H2', sku: 'HR H2', description: 'H2', status: 'open', completed_stage_count: 0, routing: standardRouting(), remaining_quantity: 5 }]
+  });
+  const cards = board.stages[0].cards;
+  assert.deepEqual(cards.map(card => [card.number, card.level ?? null, card.stage_priority]), [['OPB-4', 'alta', -0.5], ['OPH-1', null, 0.5], ['OPB-3', 'alta', 0.5], ['OPB-1', 'media', 1.5], ['OPB-2', 'baixa', 2]]);
+  assert.deepEqual([cards[0].helice_demand, cards[0].missing, cards[0].coverage_months], [350, 50, 3]);
+});
