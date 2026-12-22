@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { transaction } from './database.js';
 import { CatalogError, requireActiveProduct } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
+import { consumeLataoForOrder } from './latao-stock.js';
 
 function validateAction(input) {
   const { action, requestId, version } = input ?? {};
@@ -104,6 +105,11 @@ export async function executeHeliceOrder(orderId, input, actor) {
 
     order.version++;
     order.events = [...history, event];
+    // Finalizar o lote de bucha baixa o latão gasto nele (aprovadas + refugo), na mesma transação e uma única vez.
+    if (order.kind === 'bucha' && order.status === 'completed') {
+      const consumed = await consumeLataoForOrder(client, order, actor);
+      if (consumed.length) event.latao = consumed.map(({ diameter, sku, meters, previous, current }) => ({ diameter, sku, meters: -meters, previous, current }));
+    }
     const audit = async (key, action, version, payload) => client.query(
       'INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
       [key, action, version, JSON.stringify(payload), actor]

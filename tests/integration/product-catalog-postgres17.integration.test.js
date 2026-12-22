@@ -636,7 +636,7 @@ test('buchas: cadastro, carga inicial, análise como a planilha, OP com crédito
   // HE: média 5 (Tiny), Estoque 1 = -10 → Prio2 < 1 → crítica = 1 × (5 − (−10)) = 15.
   assert.deepEqual([b1.finalizada,b1.usinagem,b1.vulcanizacao,b1.retrabalho,b1.consumption,b1.coverage,b1.critical,b1.urgent,b1.need],[40,60,100,3,5,8,15,false,0]);
   const l34=analysis.latao.find(row=>row.diameter==='3/4"');
-  assert.deepEqual([l34.need_m,l34.status],[4.92,'COMPRAR']);
+  assert.deepEqual([l34.need_m,l34.status,l34.bars,l34.balance_m],[4.92,'INFORMAR',0,null]);
   await saveBuchaSettings({parameters:{targetMonths:50,barMeters:3,allowanceMm:4,latao:{'3/4"':10}},version:0},'pcp');
   analysis=await getBuchaAnalysis();b1=analysis.rows.find(row=>row.code==='HR BH 001');
   assert.deepEqual([b1.need,analysis.latao.find(row=>row.diameter==='3/4"').status],[50,'OK']);
@@ -676,4 +676,61 @@ test('média de venda pela planilha substitui a do Tiny em todas as análises e 
   await saveAverageSource({source:'tiny',version:1},'pcp');
   assert.equal((await getHeliceAnalysis()).items[0].monthly_average,5);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='AVERAGE_SOURCE'")).rows[0].total,2);
+});
+
+import { createLataoOrder, receiveLataoOrder } from '../../server/purchase-orders.js';
+import { adjustLataoStock } from '../../server/latao-stock.js';
+test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao finalizar a OP de bucha',async()=>{
+  await orderFixture('COQUILHA 02');
+  const file=buchaSheet();
+  await loadBuchaPlanilha(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await registerBuchaModels({preview:false},'pcp');
+  const start=await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm'});
+  await importBuchaStart(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:start.planToken});
+  const latao=async()=>(await getBuchaAnalysis()).latao.find(row=>row.diameter==='3/4"');
+  await saveBuchaSettings({parameters:{targetMonths:2,barMeters:3,allowanceMm:4,latao:{'3/4':7}},version:0},'pcp');
+  assert.equal((await latao()).stock_m,7);
+  await adjustLataoStock({balances:{'3/4"':2},version:0},'pcp');
+  await assert.rejects(adjustLataoStock({balances:{'3/4"':9},version:0},'outro'),{code:'LATAO_STOCK_CONFLICT'});
+  assert.deepEqual([(await latao()).balance_m,(await latao()).bars],[-2.92,1]);
+  const input={requestId:'a9'.repeat(16),diameter:'3/4"',meters:10,buchas:['HR BH 001'],notes:'Entregar pela manhã'};
+  await assert.rejects(createLataoOrder({...input,buchas:['HR BH 002']},'compras'),/não usa o latão/);
+  await assert.rejects(createLataoOrder({...input,buchas:[]},'compras'),/para quais buchas/);
+  const {order}=await createLataoOrder(input,'compras'),line=order.lines[0];
+  assert.deepEqual([order.number,line.sku,line.quantity,line.bars,line.bar_note,line.buchas.map(item=>item.code),order.supplier.name],['OC-000001','HR LR 007',12,4,'4 barras de 3 metros',['HR BH 001'],'Fornecedor a definir']);
+  assert.equal((await createLataoOrder(input,'compras')).idempotent,true);
+  assert.deepEqual([(await latao()).on_order_m,(await latao()).status],[12,'OK']);
+  const sheet=XLSX.utils.sheet_to_json(XLSX.read((await exportPurchaseOrder(order.id)).buffer).Sheets[order.number],{header:1});
+  assert.ok(sheet.some(row=>row.includes('HR LR 007')&&row.includes('4 barras de 3 metros')&&String(row[4]).includes('HR BH 001')));
+  await assert.rejects(exportOpenPurchaseOrders('Fornecedor a definir'),{code:'PO_NONE_OPEN'});
+  await assert.rejects(receiveLataoOrder(order.id,{requestId:'b9'.repeat(16),version:1,meters:6},'estoque'),/nota fiscal/);
+  const receipt={requestId:'b9'.repeat(16),version:1,meters:6,invoice:'12345'};
+  assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).order.status,'partial');
+  assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).idempotent,true);
+  assert.deepEqual([(await latao()).stock_m,(await latao()).on_order_m],[8,6]);
+  await assert.rejects(receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:7,invoice:'1'},'estoque'),/maior que o pendente/);
+  assert.equal((await receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:6,invoice:'12346'},'estoque')).order.status,'received');
+  assert.equal((await latao()).stock_m,14);
+  // OP nova de 100 pç: 10 refugadas na usinagem e 20 separadas em espera. Só baixa ao finalizar cada lote.
+  const b1=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001');
+  const opened=(await openBuchaOrder(b1.product_id,{quantity:100,requestId:'d9'.repeat(16)},'pcp')).order;
+  const report=(id,version,request,approved,scrap=0,waiting=0)=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap,waiting,location:waiting?'Mesa':''},'pcp');
+  const split=await report(opened.id,1,'e9',70,10,20);
+  await report(opened.id,2,'f9',70);
+  assert.equal((await latao()).stock_m,14);
+  const finished=await report(opened.id,3,'a8',70);
+  assert.deepEqual([finished.order.status,finished.order.events.at(-1).latao[0].meters,(await latao()).stock_m],['completed',6.56,7.44]);
+  await report(opened.id,3,'a8',70);
+  assert.equal((await latao()).stock_m,7.44);
+  await executeHeliceOrder(split.child.id,{action:'release',requestId:'b8'.repeat(16),version:1},'pcp');
+  await report(split.child.id,2,'c8',0,20);
+  assert.equal((await latao()).stock_m,5.8);
+  // Peças que a carga inicial trouxe já em vulcanização não baixam latão de novo.
+  const imported=(await listHeliceOrders()).find(item=>item.kind==='bucha'&&item.origin?.type==='planilha_estoque'&&item.quantity===3);
+  await report(imported.id,1,'d8',3);
+  const after=await getBuchaAnalysis();
+  assert.equal(after.latao.find(row=>row.diameter==='3/4"').stock_m,5.8);
+  assert.deepEqual(after.lataoMovements.map(item=>item.type),['baixa','baixa','entrada','entrada','ajuste']);
+  assert.equal(after.lataoMovements[2].invoice,'12346');
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('LATAO_IN','LATAO_OUT','LATAO_ADJUST')")).rows[0].total,5);
 });

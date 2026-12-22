@@ -124,3 +124,10 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .average-source-options { display: inline-flex; gap: 6px; }
 .average-source-options button { min-height: 34px; padding: 0 14px; }
 .average-source-detail { font-size: 12px; color: var(--muted); }
+.la-buchas { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0; display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
+.la-buchas .check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.ba-table.la-list { min-width: 0; }
+#bu-latao .sync-actions { align-items: center; padding: 0 12px 12px; }
+#bu-latao .ba-table { min-width: 0; }
+#bu-latao .ba-table th, #bu-latao .ba-table td { padding: 8px; }
+#bu-latao .po-qty { width: 84px; }

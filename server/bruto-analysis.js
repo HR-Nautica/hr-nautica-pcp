@@ -246,7 +246,7 @@ export const PURCHASE_ORDER_PREFIX = 'hrn_purchase_order_v1:';
 async function readOnOrder(client) {
   const rows = (await client.query(`SELECT value FROM public.app_state WHERE key LIKE '${PURCHASE_ORDER_PREFIX}%'`)).rows.map(row => JSON.parse(row.value));
   const totals = new Map();
-  for (const order of rows) if (['open', 'partial'].includes(order.status)) for (const line of order.lines ?? []) {
+  for (const order of rows) if (order.kind !== 'latao' && ['open', 'partial'].includes(order.status)) for (const line of order.lines ?? []) {
     const key = 'p:' + line.product_id;
     totals.set(key, (totals.get(key) ?? 0) + Math.max(0, line.quantity - (line.received_quantity ?? 0)));
   }
