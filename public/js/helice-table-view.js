@@ -22,11 +22,13 @@
   // Totais do topo. Produção soma o mesmo valor da coluna; dado ausente não vira zero.
   function totals(items) {
     const sum = values => values.reduce((total, value) => total + value, 0);
-    const sold = items.map(item => number(item.expected_outgoing_quantity)).filter(value => value !== null);
+    const known = key => items.map(item => number(item[key])).filter(value => value !== null);
+    const sold = known('expected_outgoing_quantity'), entry = known('target_stock_quantity');
     return {
       production: sum(items.map(item => number(item.incoming_quantity) ?? 0)),
       waiting: sum(items.flatMap(item => item.open_orders ?? []).filter(order => order.status === 'waiting').map(order => number(order.remaining_quantity) ?? 0)),
-      sold: sold.length ? sum(sold) : null, withoutSold: items.length - sold.length
+      sold: sold.length ? sum(sold) : null, withoutSold: items.length - sold.length,
+      entry: entry.length ? sum(entry) : null, withoutEntry: items.length - entry.length
     };
   }
   root.HeliceTableView = {stockStatus,totals,visibleColumns,essential};
