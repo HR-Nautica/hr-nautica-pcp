@@ -80,20 +80,18 @@ test('bucha sem hélice vinculada: consumo 0 e sugestão 0, como a planilha', ()
   assert.deepEqual([rows[0].consumption, rows[0].need, rows[0].coverage], [0, 0, null]);
 });
 
-test('latão: em branco não sugere compra; desconta o pedido; OP não finalizada continua na necessidade', () => {
+test('latão: em branco não sugere compra; desconta o pedido; só peças ainda não usinadas entram na necessidade', () => {
   const base = { buchas: [{ code: 'B1', description: 'Bucha 1' }], items: [], links: [], pieces: [{ bucha_code: 'B1', diameter: '1"', length_mm: 96 }], latao: [{ diameter: '1"', sku: 'HR LR 006', stock_m: null }],
     products: [{ id: 'P', primary_sku: 'B1', primary_sku_normalized: 'B1', status: 'active', item_type: 'Bucha', stock_authority: 'erp', physical_quantity: '0' }],
     settings: { targetMonths: 2, barMeters: 3, allowanceMm: 4, latao: {} } };
-  const lot = (id, extra) => ({ id, kind: 'bucha', product_id: 'P', status: 'open', completed_stage_count: 1, quantity: 100, remaining_quantity: 90, events: [], ...extra });
-  const run = extra => buildBuchaRows({ ...base, orders: [lot('a')], ...extra }).latao[0];
+  const lot = (id, stage, quantity, extra) => ({ id, kind: 'bucha', product_id: 'P', status: 'open', routing: stage === 3 ? withRework(buchaRouting(), 2) : buchaRouting(), completed_stage_count: stage, quantity, remaining_quantity: quantity, events: [], ...extra });
+  const run = extra => buildBuchaRows({ ...base, orders: [lot('a', 1, 100)], ...extra }).latao[0];
   assert.deepEqual([run({}).need_m, run({}).balance_m, run({}).bars, run({}).status], [10, null, 0, 'INFORMAR']);
   assert.deepEqual([run({ lataoStock: { '1"': 4 } }).balance_m, run({ lataoStock: { '1"': 4 } }).bars], [-6, 2]);
   const ordered = run({ lataoStock: { '1"': 4 }, onOrder: { '1"': 6 } });
   assert.deepEqual([ordered.balance_m, ordered.bars, ordered.status], [0, 0, 'OK']);
   assert.equal(run({ lataoStock: { '1"': -1 } }).status, 'NEGATIVO');
-  // Lote separado não é contado duas vezes; filho de peça já usinada na carga não entra.
-  const split = [lot('a', { events: [{ action: 'report', waiting: 30 }] }), lot('b', { parent_id: 'a', status: 'waiting', quantity: 30, remaining_quantity: 30 })];
-  assert.equal(run({ orders: split }).need_m, 10);
-  split[0].origin = { type: 'planilha_estoque' };
-  assert.deepEqual([run({ orders: split }).need_m, run({ orders: split }).status], [0, 'Sem OP']);
+  // Aguardando (50) + usinagem (100) + em espera na usinagem (30); vulcanização e retrabalho já consumiram.
+  assert.equal(run({ orders: [lot('a', 0, 50), lot('b', 1, 100), lot('c', 1, 30, { status: 'waiting' }), lot('d', 2, 500), lot('e', 3, 500)] }).need_m, 18);
+  assert.deepEqual([run({ orders: [lot('d', 2, 500)] }).need_m, run({ orders: [lot('d', 2, 500)] }).status], [0, 'Sem OP']);
 });

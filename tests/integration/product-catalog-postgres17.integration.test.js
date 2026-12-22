@@ -682,7 +682,7 @@ test('média de venda pela planilha substitui a do Tiny em todas as análises e 
 
 import { createLataoOrder, receiveLataoOrder } from '../../server/purchase-orders.js';
 import { adjustLataoStock } from '../../server/latao-stock.js';
-test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao finalizar a OP de bucha',async()=>{
+test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao apontar a usinagem da bucha',async()=>{
   await orderFixture('COQUILHA 02');
   const file=buchaSheet();
   await loadBuchaPlanilha(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false});
@@ -713,21 +713,23 @@ test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao
   await assert.rejects(receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:7,invoice:'1'},'estoque'),/maior que o pendente/);
   assert.equal((await receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:6,invoice:'12346'},'estoque')).order.status,'received');
   assert.equal((await latao()).stock_m,14);
-  // OP nova de 100 pç: 10 refugadas na usinagem e 20 separadas em espera. Só baixa ao finalizar cada lote.
+  // OP nova de 100 pç: 10 refugadas na usinagem e 20 separadas em espera. Só o apontamento da usinagem baixa, uma única vez.
   const b1=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001');
   const opened=(await openBuchaOrder(b1.product_id,{quantity:100,requestId:'d9'.repeat(16)},'pcp')).order;
   const report=(id,version,request,approved,scrap=0,waiting=0)=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap,waiting,location:waiting?'Mesa':''},'pcp');
   await executeHeliceOrder(opened.id,{action:'start',requestId:'e7'.repeat(16),version:1,quantity:100},'pcp');
-  const split=await report(opened.id,2,'e9',70,10,20);
   assert.equal((await latao()).stock_m,14);
+  const split=await report(opened.id,2,'e9',70,10,20);
+  assert.deepEqual([split.order.current_stage.name,split.order.events.at(-1).latao[0].meters,(await latao()).stock_m],['Vulcanização',6.56,7.44]);
+  await report(opened.id,2,'e9',70,10,20);
+  assert.equal((await latao()).stock_m,7.44);
   const finished=await report(opened.id,3,'a8',70);
-  assert.deepEqual([finished.order.status,finished.order.events.at(-1).latao[0].meters,(await latao()).stock_m],['completed',6.56,7.44]);
-  await report(opened.id,3,'a8',70);
+  assert.deepEqual([finished.order.status,finished.order.events.at(-1).latao],['completed',undefined]);
   assert.equal((await latao()).stock_m,7.44);
   await executeHeliceOrder(split.child.id,{action:'release',requestId:'b8'.repeat(16),version:1},'pcp');
   await report(split.child.id,2,'c8',0,20);
   assert.equal((await latao()).stock_m,5.8);
-  // Peças que a carga inicial trouxe já em vulcanização não baixam latão de novo.
+  // Peças que a carga inicial trouxe já usinadas não baixam latão.
   const imported=(await listHeliceOrders()).find(item=>item.kind==='bucha'&&item.origin?.type==='planilha_estoque'&&item.quantity===3);
   await report(imported.id,1,'d8',3);
   const after=await getBuchaAnalysis();
@@ -770,16 +772,21 @@ test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho 
   const report={action:'report',approved:30,scrap:2,waiting:3,location:'Mesa',rework:5};
   await assert.rejects(act(order.id,4,'3e',{...report,rework:4}),/retrabalho e espera/);
   const reported=await act(order.id,4,'3f',report);
+  // Baixa das 37 peças cortadas (30 + 2 de refugo + 5 de retrabalho); as 3 em espera ainda não.
+  assert.equal(reported.order.events.at(-1).latao[0].meters,3.034);
   const [waiting,rework]=reported.children;
   assert.deepEqual([waiting.number,waiting.status,rework.number,rework.status,rework.current_stage.name,rework.quantity,new Set([started.child.number,waiting.number,rework.number]).size],[order.number+'.2','waiting',order.number+'.3','open','Em retrabalho',5,3]);
   await assert.rejects(act(order.id,5,'4a',{action:'hold'}),/Só volta/);
   await assert.rejects(act(rework.id,1,'4b',{action:'report',approved:4,scrap:0,waiting:0,rework:1}),/só pode ser separado/);
   assert.equal((await act(rework.id,1,'4c',{action:'report',approved:5,scrap:0,waiting:0})).order.current_stage.name,'Vulcanização');
   const done=await act(order.id,5,'4d',{action:'report',approved:30,scrap:0,waiting:0});
-  // Baixa só das 32 peças deste lote (30 + 2 de refugo): 60 aguardando, 3 em espera e 5 em retrabalho baixam no próprio lote.
-  assert.deepEqual([done.order.status,done.order.events.at(-1).stock_credit.quantity,done.order.events.at(-1).latao[0].meters],['completed',30,2.624]);
+  // Vulcanização e retrabalho não consomem latão.
+  assert.deepEqual([done.order.status,done.order.events.at(-1).stock_credit.quantity,done.order.events.at(-1).latao],['completed',30,undefined]);
   const reworked=await act(rework.id,2,'4e',{action:'report',approved:5,scrap:0,waiting:0});
-  assert.deepEqual([reworked.order.status,reworked.order.events.at(-1).latao[0].meters],['completed',0.41]);
+  assert.deepEqual([reworked.order.status,reworked.order.events.some(event=>event.latao)],['completed',false]);
+  const metal=(await getBuchaAnalysis()).latao.find(row=>row.diameter==='3/4"');
+  // Restam 60 aguardando, 60 da planilha em usinagem e 3 em espera: 123 × 82 mm.
+  assert.deepEqual([metal.stock_m,metal.need_m],[4.966,10.086]);
   assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:100,estoque:75,retrabalho:3});
   // OP gravada no formato anterior (retrabalho obrigatório no fim): termina na vulcanização e pode voltar para aguardando.
   const imported=(await listHeliceOrders()).filter(item=>item.origin?.type?.startsWith('planilha'));

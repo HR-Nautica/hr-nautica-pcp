@@ -2,10 +2,10 @@ import { transaction } from './database.js';
 import { CatalogError } from './product-catalog.js';
 
 // Estoque de latão em metros, por diâmetro (decisões do responsável em 22/12/2026):
-// entrada pelo recebimento da OC com nota fiscal, baixa ao finalizar a OP de bucha, ajuste manual auditado.
+// entrada pelo recebimento da OC com nota fiscal, baixa ao apontar a Usinagem da bucha, ajuste manual auditado.
 // null = estoque não informado: nunca é tratado como zero para sugerir compra.
 export const LATAO_STOCK_KEY = 'hrn_latao_stock_v1';
-const PLANILHA_KEY = 'hrn_bucha_planilha_v1', SETTINGS_KEY = 'hrn_bucha_settings_v1', ORDER_PREFIX = 'hrn_helice_order_v1:';
+const PLANILHA_KEY = 'hrn_bucha_planilha_v1', SETTINGS_KEY = 'hrn_bucha_settings_v1';
 const LOCK = "SELECT pg_advisory_xact_lock(hashtext('latao-stock-v1'))";
 const MAX_MOVEMENTS = 300;
 export const roundMeters = value => Math.round(Number(value) * 1000) / 1000;
@@ -71,26 +71,10 @@ export async function adjustLataoStock(input, actor) {
   });
 }
 
-// Peças do lote que gastaram latão: tudo o que entrou menos o que foi separado em outros lotes (que baixam o seu). Refugo conta.
-export const lotPieces = order => Math.max(0, (order.quantity ?? order.remaining_quantity ?? 0)
-  - (order.events ?? []).reduce((sum, event) => sum + (event.waiting ?? 0) + (event.rework ?? 0) + (event.held ?? 0), 0));
-// Peças que já estavam usinadas na carga inicial (Para vulcanizar / Retrabalho): o latão saiu antes de o sistema controlar.
-export const alreadyMachined = root => root?.origin?.type === 'planilha_estoque';
-export function rootOrder(order, byId) {
-  let current = order;
-  for (const seen = new Set(); current.parent_id && byId.has(current.parent_id) && !seen.has(current.id);) { seen.add(current.id); current = byId.get(current.parent_id); }
-  return current;
-}
-
-export async function consumeLataoForOrder(client, order, actor) {
-  let root = order;
-  for (let depth = 0; root.parent_id && depth < 50; depth++) {
-    const row = (await client.query(`SELECT value FROM public.app_state WHERE key LIKE '${ORDER_PREFIX}%' AND value::jsonb->>'id'=$1`, [root.parent_id])).rows[0];
-    if (!row) break;
-    root = JSON.parse(row.value);
-  }
-  const pieces = lotPieces(order);
-  if (alreadyMachined(root) || !pieces) return [];
+// Única baixa de latão do processo (decisão do responsável em 22/12/2026): o apontamento da Usinagem.
+// pieces = peças que passaram pelo corte (aprovadas, refugo e retrabalho); as em espera baixam quando forem apontadas.
+export async function consumeLatao(client, order, pieces, actor) {
+  if (!pieces) return [];
   await client.query(LOCK);
   const stock = await readLataoStock(client);
   const code = String(order.sku ?? '').trim().toUpperCase(), changes = new Map();

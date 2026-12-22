@@ -16,7 +16,7 @@ Menu: **Análise de Produção → Buchas** e **Ordens de Produção → Buchas*
 - **Cobertura** = Finalizada ÷ consumo; **cobertura virtual** = (Finalizada + em produção) ÷ consumo.
 - **Necessidade crítica** (coluna L) = Σ hélices com Prio2 < 1 de buchas × max(0, média − Estoque 1). **Urgente** (coluna M) quando Finalizada + Vulcanização + Em retrabalho < necessidade crítica.
 - **Prioridade**: urgentes primeiro, depois menor cobertura (Finalizada), maior consumo. Diferença consciente da planilha, que usa o Total (com Para vulcanizar) na cobertura.
-- **OP de bucha** (`OPBU-xxxxxx`, `OPEN_BUCHA_OP`): começa em Aguardando matéria-prima; o latão é baixado ao finalizar o lote. Apontar a **última etapa** credita as aprovadas na Finalizada (`CREDIT_BUCHA`), na mesma transação. Bucha com físico pelo Tiny bloqueia.
+- **OP de bucha** (`OPBU-xxxxxx`, `OPEN_BUCHA_OP`): começa em Aguardando matéria-prima; o latão é baixado ao apontar a **Usinagem**. Apontar a **última etapa** credita as aprovadas na Finalizada (`CREDIT_BUCHA`), na mesma transação. Bucha com físico pelo Tiny bloqueia.
 - **Latão**: ver "Latão" abaixo (regra de 22/12/2026).
 - **Dados da planilha** (`hrn_bucha_planilha_v1`, atualizável, `BUCHA_PLANILHA`): buchas, hélice → bucha, peças de latão, SKU de latão por diâmetro, estoque de latão.
 - **Carga inicial** (única, `hrn_bucha_import_v1`): OPs com ENTREGUE vazio → OP em Usinagem; Para Vulcanizar → OP em Vulcanização; Retrabalho → OP em Em retrabalho (`IMPORT_BUCHA_OP`); **Finalizada → saldo inicial só se a bucha não tem saldo** (`INIT_BUCHA_STOCK`) — nunca sobrescreve estoque. Exige todas as buchas cadastradas; repetir o mesmo arquivo é idempotente; outro arquivo é recusado.
@@ -28,7 +28,7 @@ Pedido do responsável: OPs de bucha em quadro igual ao de prioridades, com 1. A
 
 - Tela: Ordens de Produção → Buchas (`GET /board/buchas`, `server/bucha-board.js`, `public/js/bucha-board-ui.js`), somente leitura. A lista anterior fica em "Ver em lista".
 - **Fila de cada etapa** (automática, como no quadro de hélices): urgentes primeiro (estoque + peças à frente < necessidade crítica), depois menor cobertura = (estoque + peças em etapas mais adiante) ÷ consumo mensal, depois a prioridade geral da bucha.
-- **Aguardando matéria-prima**: OCs de latão com metros a receber e as OPs à espera. Latão livre = estoque − o que as OPs já iniciadas ainda vão baixar; distribuído na ordem da fila, depois os metros em pedido. Situação: Latão disponível, Comprado a chegar, Falta comprar, Informar estoque. É aviso: não bloqueia o início.
+- **Aguardando matéria-prima**: OCs de latão com metros a receber e as OPs à espera. Latão livre = estoque − o que as OPs em Usinagem ainda vão baixar; distribuído na ordem da fila, depois os metros em pedido. Situação: Latão disponível, Comprado a chegar, Falta comprar, Informar estoque. É aviso: não bloqueia o início.
 - **Iniciar usinagem** (`start`, `START_BUCHA_OP`): tudo ou parte; o restante continua aguardando em outro lote. **Voltar para aguardando** (`hold`, `HOLD_BUCHA_OP`): só em Usinagem e antes de qualquer apontamento.
 - **Retrabalho** não é etapa obrigatória: no apontamento da Usinagem ou da Vulcanização, as peças com problema viram um lote em Em retrabalho; aprovadas, seguem para a etapa seguinte àquela em que o problema apareceu.
 - **Estoque**: saldo físico (Finalizada) de cada bucha.
@@ -36,16 +36,18 @@ Pedido do responsável: OPs de bucha em quadro igual ao de prioridades, com 1. A
 
 ## Latão — 22/12/2026
 
-Decisões do responsável: comprar por latão informando metros; OC com código, descrição, quantidade, barras de 3 m e buchas atendidas; entrada com número da nota fiscal; baixa do consumo ao finalizar a OP de bucha.
+Decisões do responsável: comprar por latão informando metros; OC com código, descrição, quantidade, barras de 3 m e buchas atendidas; entrada com número da nota fiscal; baixa do consumo **só ao apontar a Usinagem** (peça indo para a vulcanização); nenhuma outra etapa consome latão.
 
 - **Estoque** em metros por diâmetro (`hrn_latao_stock_v1`, `server/latao-stock.js`), com movimentações e auditoria: `LATAO_IN` (entrada), `LATAO_OUT` (baixa), `LATAO_ADJUST` (ajuste manual). Antes da primeira movimentação vale o digitado na tela ou o da planilha.
 - **Em branco = não informado**, nunca zero: não gera saldo nem sugestão de compra (situação "Informar estoque").
-- **Necessidade** = peças das OPs de bucha **não finalizadas** × (comprimento + sobremetal). Peças que a carga inicial trouxe já usinadas não entram e não baixam latão.
+- **Necessidade** = peças das OPs de bucha **ainda não usinadas** (Aguardando matéria-prima + Usinagem) × (comprimento + sobremetal). Da Vulcanização em diante não há necessidade nem baixa.
 - **Saldo** = estoque + em pedido − necessidade. Falta comprar = barras inteiras para zerar o saldo negativo.
 - **OC de latão** (`kind: latao`, mesma numeração OC): metros fechados em barras inteiras; fornecedor opcional; fora da "Lista de OCs em aberto · Brandex".
 - **Dar entrada**: nota fiscal obrigatória, parcial ou total, até o pendente. Total → OC Recebida.
-- **Baixa**: ao finalizar cada lote, peças do lote (aprovadas + refugo, sem as separadas em espera, que baixam no próprio lote) × consumo por peça, na mesma transação do apontamento. Pode ficar negativo ("Conferir estoque"): não impede a produção de ser apontada.
+- **Baixa**: em cada apontamento da Usinagem, peças cortadas (aprovadas + refugo + retrabalho; as em espera baixam quando forem apontadas) × consumo por peça, na mesma transação do apontamento. Pode ficar negativo ("Conferir estoque"): não impede a produção de ser apontada.
 - Corrigido: aspas dos diâmetros (3/4") cortavam os valores no HTML e o estoque digitado era salvo com chave errada; as chaves antigas são aproveitadas na leitura.
+
+- Transição: até a versão anterior (22/12/2026) a baixa era ao finalizar a OP. OPs abertas no sistema que já tinham passado da Usinagem sem finalizar não tiveram baixa e não terão: conferir pelo ajuste de estoque.
 
 ## Conferência com PCP_18.12.26
 

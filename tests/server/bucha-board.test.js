@@ -32,10 +32,10 @@ test('matéria-prima: distribui latão livre e comprado na ordem da fila', () =>
   const status = (stock, order, extra = []) => column(buildBuchaBoard({ rows, latao: latao(stock, order), orders: [...waiting, ...extra] }), 'aguardando').cards.map(card => [card.sku, card.materials[0].status, card.materials[0].missing_m]);
   assert.deepEqual(status(12, 9), [['A', 'DISPONIVEL', 0], ['B', 'COMPRADO', 8], ['C', 'COMPRAR', 9]]);
   assert.deepEqual(status(null, 10), [['A', 'COMPRADO', 10], ['B', 'INFORMAR', 0], ['C', 'INFORMAR', 0]]);
-  // O que já está em usinagem ainda vai baixar 10 m; peças já usinadas na carga inicial, não.
+  // O que está em usinagem ainda vai baixar 10 m; o que já está na vulcanização, não.
   assert.equal(status(12, 0, [op('4', 'A', 1, 100)])[0][1], 'COMPRAR');
-  assert.equal(status(12, 0, [op('4', 'A', 2, 100, { origin: { type: 'planilha_estoque' } })])[0][1], 'DISPONIVEL');
-  // Falta das OPs iniciadas consome primeiro o que está em pedido (15 − 10); com 100 pç à frente, A cede a vez a B.
+  assert.equal(status(12, 0, [op('4', 'A', 2, 100)])[0][1], 'DISPONIVEL');
+  // Falta das OPs em usinagem consome primeiro o que está em pedido (15 − 10); com 100 pç à frente, A cede a vez a B.
   assert.deepEqual(status(0, 15, [op('4', 'A', 1, 100)])[0], ['B', 'COMPRAR', 5]);
 });
 
