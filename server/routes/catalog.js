@@ -13,7 +13,7 @@ import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProd
 
 const router=Router();
 import {setProductStatus, setProductVisibility} from '../product-catalog.js';
-import { getHeliceAnalysis, getHeliceStructure, saveAverageSource, saveCoverageParameters, previewHeliceOrder, openHeliceOrder, listHeliceOrders } from '../helice-analysis.js';
+import { getHeliceAnalysis, getHeliceStructure, saveAverageSource, saveCoverageParameters, previewHeliceOrder, openHeliceOrder, previewHeliceOrders, openHeliceOrders, getHeliceOrderSuggestions, listHeliceOrders } from '../helice-analysis.js';
 const actor=req=>String(req.auth?.username||"").slice(0,100);
 const admin=(req,res,next)=>req.auth?.role==="admin"?next():res.status(403).json({ok:false,error:"Permissão de administrador obrigatória."});
 const reply=(error,res,next)=>error instanceof CatalogError?res.status(error.status).json({ok:false,code:error.code,error:error.message}):next(error);
@@ -151,6 +151,10 @@ for (const preview of [true, false]) {
   });
 }
 router.get('/orders/helices',async(_req,res,next)=>{try{res.json({ok:true,items:await listHeliceOrders()});}catch(error){reply(error,res,next);}});
+// Antes das rotas com :id, para "batch" não ser lido como produto.
+router.get('/orders/helices/suggestion',async(_req,res,next)=>{try{res.json({ok:true,...await getHeliceOrderSuggestions()});}catch(error){reply(error,res,next);}});
+router.post('/orders/helices/batch/preview',async(req,res,next)=>{try{res.json({ok:true,...await previewHeliceOrders(req.body)});}catch(error){reply(error,res,next);}});
+router.post('/orders/helices/batch',async(req,res,next)=>{try{res.status(201).json({ok:true,...await openHeliceOrders(req.body,actor(req))});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/:id/execution', async (req, res, next) => {
   try {
     res.json({ ok: true, ...await executeHeliceOrder(req.params.id, req.body, actor(req)) });

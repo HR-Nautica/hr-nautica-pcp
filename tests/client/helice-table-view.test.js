@@ -36,7 +36,15 @@ assert.deepEqual(['alta','media','baixa'].map(level=>b.boardUrgency({...bruto,le
 assert.equal(b.boardUrgency({...bruto,stage_priority:null},2).tone,'none');
 });
 test('totais do topo: produção e entrada somam as colunas, espera à parte e ausente não vira zero',()=>{
-const items=[{target_stock_quantity:88.5,incoming_quantity:30,expected_outgoing_quantity:'18.000',open_orders:[{status:'open',remaining_quantity:30},{status:'waiting',remaining_quantity:5}]},{target_stock_quantity:0,incoming_quantity:null,expected_outgoing_quantity:0},{incoming_quantity:12,expected_outgoing_quantity:null,open_orders:[{status:'open',remaining_quantity:12}]}];
-assert.deepEqual({...view.totals(items)},{production:42,waiting:5,sold:18,withoutSold:1,entry:88.5,withoutEntry:1});
-assert.deepEqual({...view.totals([{}])},{production:0,waiting:0,sold:null,withoutSold:1,entry:null,withoutEntry:1});
+const items=[{suggested_op:120,target_stock_quantity:88.5,incoming_quantity:30,expected_outgoing_quantity:'18.000',open_orders:[{status:'open',remaining_quantity:30},{status:'waiting',remaining_quantity:5}]},{suggested_op:0,target_stock_quantity:0,incoming_quantity:null,expected_outgoing_quantity:0},{incoming_quantity:12,expected_outgoing_quantity:null,open_orders:[{status:'open',remaining_quantity:12}]}];
+assert.deepEqual({...view.totals(items)},{production:42,waiting:5,sold:18,withoutSold:1,entry:88.5,withoutEntry:1,suggested:120,withoutSuggested:1,toOpen:1});
+assert.deepEqual({...view.totals([{}])},{production:0,waiting:0,sold:null,withoutSold:1,entry:null,withoutEntry:1,suggested:null,withoutSuggested:1,toOpen:0});
+});
+test('Colocar OP em lote: bruto livre soma as hélices e a sugestão vai até onde o bruto alcança, por prioridade',()=>{
+const c=vm.createContext({});vm.runInContext(readFileSync('public/js/helice-batch-ui.js','utf8'),c);
+const raw=(id,available,per_piece=1)=>({id,available,per_piece});
+const items=[{id:'A',suggested_op:60,raws:[raw('X',100)]},{id:'B',suggested_op:60,raws:[raw('X',100)]},{id:'C',suggested_op:30,raws:[raw('Y',25,2)]},{id:'D',suggested_op:10,issue:'sem bruto',raws:[]},{id:'E',suggested_op:0,raws:[raw('X',100)]},{id:'F',suggested_op:20,raws:[raw('Z',-3)]},{id:'G',suggested_op:5,raws:[raw('X',100)]}];
+const plain=map=>JSON.parse(JSON.stringify([...map]));
+assert.deepEqual(plain(c.heliceBatchFill(items)),[['A',60],['B',40],['C',12]]);
+assert.deepEqual(plain(c.heliceBatchBalance(items,new Map([['A',60],['B',60],['C',NaN]]))),[['X',-20],['Y',25],['Z',-3]]);
 });
