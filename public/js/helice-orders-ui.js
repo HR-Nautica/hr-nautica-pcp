@@ -76,11 +76,11 @@ function groupHeliceOrders(items) {
   return items.filter(item => !ids.has(item.parent_id)).map(root => {
     const lots = [root];
     for (const lot of lots) lots.push(...(children.get(lot.id) ?? []));
-    const totals = { open: 0, waiting: 0, completed: 0, cancelled: 0, scrap: 0 };
+    const totals = { open: 0, waiting: 0, completed: 0, cancelled: 0, scrap: 0, extra: 0 };
     for (const lot of lots) {
       totals[lot.status] += lot.status === 'completed' ? (lot.finished_quantity ?? 0) : lot.remaining_quantity;
       for (const event of lot.events ?? []) {
-        if (event.action === 'report') totals.scrap += event.scrap;
+        if (event.action === 'report') { totals.scrap += event.scrap; totals.extra += event.extra ?? 0; }
       }
     }
     return { root, lots, totals };
@@ -90,6 +90,7 @@ function groupHeliceOrders(items) {
 function heliceOrderTotals({ root, totals }) {
   const metrics = [
     ['Quantidade inicial da OP', root.quantity, ''],
+    ...(totals.extra ? [['Peças a mais', totals.extra, 'op-approved']] : []),
     ['Em produção', totals.open, ''],
     ['Em espera', totals.waiting, 'op-waiting'],
     ['Concluídas', totals.completed, 'op-approved'],
@@ -222,6 +223,7 @@ function showHeliceOrder(order, group, showList, openOrder) {
           ${event ? `<p class="op-stage-counts">
             <span class="op-approved">${helicePieces(event.approved)} aprovadas</span>
             <span class="op-scrap">${helicePieces(event.scrap)} em refugo</span>
+            ${event.extra ? `<span class="op-approved">${helicePieces(event.extra)} a mais que o lote</span>` : ''}
             ${event.rework ? `<span class="op-waiting">${helicePieces(event.rework)} em retrabalho</span>` : ''}
             <span class="op-waiting">${helicePieces(event.waiting)} em espera</span>
           </p><p class="op-stage-audit">${event.approved ? 'Aprovado por' : 'Apontado por'} <strong>${escapeHtml(event.actor)}</strong>
@@ -297,6 +299,8 @@ async function loadHeliceOrderMaterials(bom, productId) {
 
 // Só peças com problema na Usinagem ou na Vulcanização da bucha vão para Em retrabalho.
 const canRework = order => order.kind === 'bucha' && order.status === 'open' && ['BUC-01', 'BUC-02'].includes(order.routing[order.completed_stage_count]?.code);
+// A contagem real pode passar da OP em bruto e bucha; na hélice, cada peça a mais usaria um bruto não baixado.
+const canExceed = order => ['bruto', 'bucha'].includes(order.kind) && order.status === 'open';
 function heliceExecutionForm(order, stage) {
   const waiting = order.status === 'waiting';
   const rework = canRework(order);
@@ -316,7 +320,8 @@ function heliceExecutionForm(order, stage) {
       <label class="op-scrap">Refugo<input type="number" name="scrap" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
       ${rework ? `<label class="op-waiting">Retrabalho<input type="number" name="rework" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
       <label class="op-waiting">Em espera<input type="number" name="waiting" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
-    </div><label id="op-location" hidden>Local do estoque temporário<input name="location" maxlength="100"></label>
+    </div>${canExceed(order) ? `<label class="op-extra">Peças a mais que as ${helicePieces(order.remaining_quantity)} do lote<input type="number" name="extra" min="0" step="1" value="0" required></label>` : ''}
+    <label id="op-location" hidden>Local do estoque temporário<input name="location" maxlength="100"></label>
     <p class="analysis-hint" id="op-allocation" role="status"></p>`}
     <label>Observação (opcional)<input name="notes" maxlength="500"></label>
     <p id="op-execution-status" role="status"></p>
@@ -340,8 +345,10 @@ function bindHeliceExecution(order) {
   const update = () => {
     if (waiting) return;
     const [, scrap, pending, rework] = counts();
-    const remainder = order.remaining_quantity - scrap - pending - rework;
-    const valid = [scrap, pending, rework].every(value => Number.isSafeInteger(value) && value >= 0) && remainder >= 0;
+    const extra = form.elements.namedItem('extra')?.valueAsNumber ?? 0, counted = order.remaining_quantity + (extra > 0 ? extra : 0);
+    const remainder = counted - scrap - pending - rework;
+    for (const key of ['scrap', 'waiting', 'rework']) if (form.elements.namedItem(key)) form.elements.namedItem(key).max = counted;
+    const valid = [scrap, pending, rework, extra].every(value => Number.isSafeInteger(value) && value >= 0) && remainder >= 0;
     form.elements.namedItem('approved').value = valid ? remainder : '';
     const location = form.elements.namedItem('location');
     $('op-location').hidden = !(pending > 0);
@@ -350,8 +357,8 @@ function bindHeliceExecution(order) {
     const allocation = $('op-allocation');
     allocation.classList.toggle('op-scrap', !valid);
     allocation.textContent = valid
-      ? `${helicePieces(order.remaining_quantity)} peças distribuídas.`
-      : `Informe quantidades inteiras. ${canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(order.remaining_quantity)} peças.`;
+      ? extra ? `${helicePieces(counted)} peças distribuídas: ${helicePieces(order.remaining_quantity)} do lote + ${helicePieces(extra)} a mais.` : `${helicePieces(counted)} peças distribuídas.`
+      : `Informe quantidades inteiras. ${canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(counted)} peças.`;
   };
   form.oninput = update;
   update();
@@ -363,8 +370,8 @@ function bindHeliceExecution(order) {
       const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       draft = { action: waiting ? 'release' : 'report', requestId, version: order.version, notes: values.get('notes') };
       if (!waiting) {
-        const [approved, scrap, pending, rework] = counts();
-        Object.assign(draft, { approved, scrap, waiting: pending, ...(rework ? { rework } : {}), location: values.get('location') });
+        const [approved, scrap, pending, rework] = counts(), extra = form.elements.namedItem('extra')?.valueAsNumber ?? 0;
+        Object.assign(draft, { approved, scrap, waiting: pending, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location: values.get('location') });
       }
     }
     busy = button.disabled = true;

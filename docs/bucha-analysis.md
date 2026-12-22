@@ -31,6 +31,7 @@ Pedido do responsável: OPs de bucha em quadro igual ao de prioridades, com 1. A
 - **Aguardando matéria-prima**: OCs de latão com metros a receber e as OPs à espera. Latão livre = estoque − o que as OPs em Usinagem ainda vão baixar; distribuído na ordem da fila, depois os metros em pedido. Situação: Latão disponível, Comprado a chegar, Falta comprar, Informar estoque. É aviso: não bloqueia o início.
 - **Iniciar usinagem** (`start`, `START_BUCHA_OP`): tudo ou parte; o restante continua aguardando em outro lote. **Voltar para aguardando** (`hold`, `HOLD_BUCHA_OP`): só em Usinagem e antes de qualquer apontamento.
 - **Retrabalho** não é etapa obrigatória: no apontamento da Usinagem ou da Vulcanização, as peças com problema viram um lote em Em retrabalho; aprovadas, seguem para a etapa seguinte àquela em que o problema apareceu.
+- **Peças a mais** (22/12/2026): em bruto e bucha, qualquer etapa aceita mais peças do que o lote tinha (`extra`); aprovadas + refugo + retrabalho + espera = peças do lote + a mais. A quantidade inicial da OP não muda; o excedente aparece no apontamento e no total da OP. Na Usinagem, as peças a mais cortadas também baixam latão; na Vulcanização e no retrabalho, não.
 - **Estoque**: saldo físico (Finalizada) de cada bucha.
 - **OPs anteriores** (roteiro terminando em Em retrabalho) são ajustadas na leitura (`currentBuchaOrder`), sem migration: quem está em Usinagem ou Vulcanização passa a terminar na Vulcanização; quem já está em retrabalho continua. A carga inicial segue colocando "OP em aberto" em Usinagem.
 
