@@ -23,16 +23,17 @@ function boardUrgency(card, heliceTargetMonths) {
     : card.level === 'media' ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
 }
 
-// Estoque usinado → Pintura: o servidor calcula quanto de cada lote pode seguir (server/paint-rule.js).
-function paintLabel(card) {
-  const plan = card.paint;
-  if (!plan) return '';
-  if (!plan.send) return `Segurar · ${plan.coverage === null ? 'sem venda média' : boardMonths(plan.coverage) + ' meses de cobertura'}`;
-  return plan.hold ? `Pintura: enviar ${boardPieces(plan.send)} · segurar ${boardPieces(plan.hold)}` : 'Enviar para pintura';
+// Estoque bruto → Usinagem e Estoque usinado → Pintura: o servidor calcula quanto pode seguir (server/stage-flow.js).
+const flowNext = { 3: 'Usinagem', 5: 'Pintura' };
+function flowLabel({ stage, send, hold, coverage }) {
+  if (!send) return 'Segurar' + (coverage === undefined ? ' · hélices completas' : ' · ' + (coverage === null ? 'sem venda média' : boardMonths(coverage) + ' meses de cobertura'));
+  return hold ? `${flowNext[stage]}: enviar ${boardPieces(send)} · segurar ${boardPieces(hold)}` : 'Enviar para ' + flowNext[stage].toLowerCase();
 }
-function paintRuleTip(rule) {
-  const line = ({ send, fill, ceiling }) => `envia com ${boardMeta(send)} ou menos e repõe até ${boardMeta(fill)}; o lote vai inteiro se não passar de ${boardMeta(ceiling)}`;
-  return `Cobertura = (físico − vendido + peças da Pintura à Gravação) ÷ média mensal. Média de ${rule.lowTurnover} pç/mês ou mais: ${line(rule.normal)}. Abaixo de ${rule.lowTurnover} pç/mês: ${line(rule.low)}, porque a venda é irregular e envios pequenos custam caro. Quantidades em dezenas.`;
+function flowRuleTip(stage, { lowTurnover, normal, low }, productionMonths) {
+  const lowTotal = Math.max(low.total, productionMonths), of = `Média de ${lowTurnover} pç/mês ou mais: `, under = ` Abaixo de ${lowTurnover} pç/mês: `;
+  return stage === 3
+    ? `O bruto polido espera aqui e só vai para a Usinagem para completar o total de meses, somando estoque livre e peças da usinagem em diante. ${of}${boardMeta(productionMonths)} no total (${boardMeta(normal.paint)} prontos, o restante no Estoque usinado).${under}${boardMeta(lowTotal)}. Saldo de bruto: enviar = Colocar OP das hélices que o usam.`
+    : `Cobertura = (físico − vendido + peças da Pintura à Gravação) ÷ média mensal. ${of}pinta com ${boardMeta(normal.paint)} ou menos e repõe até ${boardMeta(normal.total)}; o lote vai inteiro se não passar de ${boardMeta(normal.ceiling)}.${under}pinta com ${boardMeta(low.paint)} ou menos e repõe até ${boardMeta(low.total)}; inteiro até ${boardMeta(low.ceiling)}. O que não é pintado fica no Estoque usinado.`;
 }
 
 function boardCard(card, heliceTargetMonths) {
@@ -44,7 +45,7 @@ function boardCard(card, heliceTargetMonths) {
     : card.kind === 'bruto' ? `<span>${escapeHtml(card.number)}</span>${coverage}`
     : `${card.stage === 9 ? '' : `<span class="pb-state">${escapeHtml(urgency.label)}</span>`}<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
   const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
-  const paint = card.paint ? `<span class="pb-flag pb-paint ${card.paint.send ? 'pb-paint--send' : 'pb-paint--hold'}">${escapeHtml(paintLabel(card))}</span>` : '';
+  const flow = card.flow ? `<span class="pb-flag ${card.flow.send ? 'pb-flow--send' : 'pb-flow--hold'}">${escapeHtml(flowLabel(card.flow))}</span>` : '';
   const target = card.kind === 'helice' ? 'orders-helices' : card.kind === 'bruto' ? 'orders-brutos' : null;
   const tag = target ? 'button' : 'div';
   const description = brute ? (card.used_by?.length ? 'Usado por ' + escapeHtml(card.used_by.join(', ')) : 'Bruto sem hélice vinculada') : escapeHtml(card.description);
@@ -54,7 +55,7 @@ function boardCard(card, heliceTargetMonths) {
       <span class="pb-line"><strong class="pb-sku">${escapeHtml(card.sku)}</strong><span class="pb-qty">${boardPieces(card.pieces)} pç</span></span>
       <span class="pb-desc">${description}</span>
       <span class="pb-meta">${brute ? '<span class="pb-kind">Bruto</span>' : ''}${meta}</span>
-      <span class="sr-only">${escapeHtml(urgency.label)}</span>${paint}${waiting}
+      <span class="sr-only">${escapeHtml(urgency.label)}</span>${flow}${waiting}
     </span>
   </${tag}>`;
 }
@@ -106,10 +107,10 @@ async function renderProductionBoard() {
         (!needle || [card.sku, card.description, card.number].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
       shown += cards.length;
       const pieces = cards.reduce((sum, card) => sum + card.pieces, 0);
-      const planned = cards.filter(card => card.paint), send = planned.reduce((sum, card) => sum + card.paint.send, 0), hold = planned.reduce((sum, card) => sum + card.paint.hold, 0);
+      const planned = cards.filter(card => card.flow), send = planned.reduce((sum, card) => sum + card.flow.send, 0), hold = planned.reduce((sum, card) => sum + card.flow.hold, 0);
       return `<section class="pb-column" aria-label="Etapa ${stage.stage}: ${escapeHtml(stage.name)}">
         <div class="pb-col-head"><span class="pb-stage">${stage.stage}</span><div><h3>${escapeHtml(stage.name)}</h3>
-        <small>${cards.length} lote${cards.length === 1 ? '' : 's'} · ${boardPieces(pieces)} pç${stage.stage === 9 ? ` · últimos ${data.completedVisibleDays} dias` : ''}</small>${stage.stage === 5 && data.paintRule ? `<small class="pb-paint-total">Pintura: enviar ${boardPieces(send)} · segurar ${boardPieces(hold)}${infoIcon(paintRuleTip(data.paintRule), 'Regra de envio para a Pintura')}</small>` : ''}</div></div>
+        <small>${cards.length} lote${cards.length === 1 ? '' : 's'} · ${boardPieces(pieces)} pç${stage.stage === 9 ? ` · últimos ${data.completedVisibleDays} dias` : ''}</small>${flowNext[stage.stage] && data.flowRule ? `<small class="pb-flow-total">${flowNext[stage.stage]}: enviar ${boardPieces(send)} · segurar ${boardPieces(hold)}${infoIcon(flowRuleTip(stage.stage, data.flowRule, data.productionMonths), 'Regra de envio para a ' + flowNext[stage.stage])}</small>` : ''}</div></div>
         <div class="pb-cards">${cards.map(card => boardCard(card, data.heliceTargetMonths)).join('') || '<p class="pb-empty">Sem lotes</p>'}</div>
       </section>`;
     }).join('');

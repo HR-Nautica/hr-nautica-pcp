@@ -274,7 +274,9 @@ export async function readHeliceCoverage(client, productId) {
   const items = (await client.query('SELECT * FROM public.master_items WHERE id=$1', [productId])).rows;
   await attachTinyStockMetrics(client, items);
   await applyAverageSource(client, items);
-  return items.length ? calculateHeliceCoverage(items[0], (await readSettings(client)).parameters) : null;
+  if (!items.length) return null;
+  const { parameters } = await readSettings(client);
+  return { ...calculateHeliceCoverage(items[0], parameters), parameters };
 }
 // Tela Colocar OP: sugestão de cada hélice, com o saldo do bruto e o consumo por peça.
 export async function getHeliceOrderSuggestions(){
@@ -283,7 +285,7 @@ export async function getHeliceOrderSuggestions(){
   return {parameters:analysis.parameters,items:analysis.items.map((item,index)=>({
     id:item.id,sku:item.primary_sku,description:item.description,priority:item.general_priority,incoming_quantity:item.incoming_quantity,
     stock_one_quantity:item.stock_one_quantity,open_orders:(item.open_orders??[]).map(order=>({number:order.number,status:order.status})),
-    virtual_quantity:item.virtual_quantity,monthly_average:item.monthly_average,coverage_months:item.coverage_months,suggested_op:item.suggested_op,
+    virtual_quantity:item.virtual_quantity,monthly_average:item.monthly_average,coverage_months:item.coverage_months,suggested_op:item.suggested_op,production_months:item.production_months,
     raws:plans[index].raws.map(raw=>({id:raw.id,sku:raw.primary_sku,per_piece:raw.required==null?null:Number(raw.required),available:raw.available==null?null:Number(raw.available)})),
     issue:plans[index].blocks.join(' ')||null}))};
 }

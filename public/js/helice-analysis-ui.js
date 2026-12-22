@@ -56,7 +56,7 @@ function analysisStructureMarkup(payload,quantity) {
 const coverageFields = [
   { name: 'targetMonths', label: 'Meta de estoque', unit: 'meses', max: 120, help: 'Define a cobertura desejada, as cores e o cálculo de Entrar estoque.' },
   { name: 'averageFactor', label: 'Fator da média', unit: '×', max: 100, help: 'Multiplica a média mensal de venda.' },
-  { name: 'productionMonths', label: 'Horizonte de produção', unit: 'meses', max: 120, help: 'Período usado para sugerir a quantidade da OP.' }
+  { name: 'productionMonths', label: 'Horizonte de produção', unit: 'meses', max: 120, help: 'Total de meses, somando estoque e produção, usado para sugerir a quantidade da OP. Hélices com média abaixo de 50 pç/mês usam no mínimo 5 meses.' }
 ];
 const coverageNumber = value => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 20 });
 
@@ -98,6 +98,8 @@ async function renderHeliceAnalysis() {
   $('helice-reload').onclick = () => render();
   const months = value => coverageNumber(value) + (value < 2 ? ' mês' : ' meses');
   const goal = months(data.parameters.targetMonths);
+  // Giro baixo repõe por mais meses (server/stage-flow.js); o servidor informa o horizonte de cada hélice.
+  const horizon = heliceHorizon(data);
   // Título curto na tabela; a explicação completa fica no ícone ao lado.
   const labels = [
     ['Prio.', 'general_priority', 'Prioridade geral: menor Prio2 primeiro; empate pelo SKU.'],
@@ -112,7 +114,7 @@ async function renderHeliceAnalysis() {
     ['Média mensal', 'monthly_average', 'Média de venda × fator da média (' + coverageNumber(data.parameters.averageFactor) + ').'],
     ['Prio2', 'prio2', 'Estoque 1 negativo: −1 menos a falta ÷ 100 (maior falta primeiro). Média menor que 2: 5. Demais: Estoque 1 ÷ média, com uma casa. Descrição com “max.”: 0.'],
     ['Cobertura', 'coverage_months', 'Estoque virtual ÷ média mensal, em meses. Média zero: 6, conforme a planilha.'],
-    ['Colocar OP', 'suggested_op', 'Sugestão: média × ' + months(data.parameters.productionMonths) + ' − estoque virtual, arredondada para cima em dezenas. Para abrir, use o botão Colocar OP no topo.'],
+    ['Colocar OP', 'suggested_op', 'Sugestão: média × ' + horizon + ' − estoque virtual, arredondada para cima em dezenas. Para abrir, use o botão Colocar OP no topo.'],
     ['Entrar estoque', 'target_stock_quantity', 'Média × ' + goal + ' − Estoque 1; nunca menor que zero.']
   ];
   const params = new URLSearchParams(location.search);
@@ -130,7 +132,7 @@ async function renderHeliceAnalysis() {
   const productionTip = 'Peças nas OPs de hélice em aberto: a mesma soma da coluna Em produção.' + (totals.waiting ? ' Não inclui ' + brutoPieces(totals.waiting) + ' pç em espera.' : '');
   const soldTip = 'Soma das peças vendidas da planilha de vendas.' + (totals.withoutSold ? ' ' + totals.withoutSold + ' hélice(s) sem essa informação ficam fora da soma.' : '');
   const entryTip = 'Soma da coluna Entrar estoque: em cada hélice, média × ' + goal + ' − Estoque 1 (físico − vendido), nunca menor que zero. Não desconta o que já está em produção.' + (totals.withoutEntry ? ' ' + totals.withoutEntry + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
-  const suggestedTip = 'Soma da coluna Colocar OP em ' + totals.toOpen + ' hélice(s): média × ' + months(data.parameters.productionMonths) + ' − estoque virtual, em dezenas. Já desconta o que está em produção.' + (totals.withoutSuggested ? ' ' + totals.withoutSuggested + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
+  const suggestedTip = 'Soma da coluna Colocar OP em ' + totals.toOpen + ' hélice(s): média × ' + horizon + ' − estoque virtual, em dezenas. Já desconta o que está em produção.' + (totals.withoutSuggested ? ' ' + totals.withoutSuggested + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
   $('content').innerHTML = '<section class="pb-summary ba-summary helice-summary" aria-label="Resumo das hélices">'
     + '<div class="stock-stat"><small>Hélices em produção ' + infoIcon(productionTip, 'Hélices em produção') + '</small><strong id="helice-total-production">' + brutoPieces(totals.production) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Hélices vendidas <span id="pcp-position"></span></small><strong id="helice-total-sold">' + brutoPieces(totals.sold) + (totals.sold === null ? '' : ' pç') + '</strong></div>'

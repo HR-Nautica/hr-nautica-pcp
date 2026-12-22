@@ -504,7 +504,7 @@ test('análise de brutos: meses salvos, OPs de fundição da planilha e necessid
   let analysis=await getBrutoAnalysis();
   assert.deepEqual([analysis.parameters.targetMonths,analysis.version],[2,0]);
   let row=analysis.rows.find(item=>item.product_id===raw.id);
-  assert.deepEqual([row.physical,row.in_production,row.monthly,row.coverage,row.helice_op,row.need,row.used_by],[10,0,5,2,30,100,['HE']]);
+  assert.deepEqual([row.physical,row.in_production,row.monthly,row.coverage,row.helice_op,row.need,row.used_by],[10,0,5,2,40,100,['HE']]);
   const saved=await saveBrutoSettings({parameters:{targetMonths:6},version:0},'pcp');
   assert.equal(saved.version,1);
   await assert.rejects(saveBrutoSettings({parameters:{targetMonths:3},version:0},'outro'),{code:'BRUTO_SETTINGS_CONFLICT'});
@@ -997,12 +997,12 @@ test('prioridade das OPs de bruto: conta o que as hélices vão usar e não dupl
   assert.ok((await getBrutoPriorities()).without_order.some(row=>row.sku==='COQUILHA 02'));
   await openBrutoOrder(raw.id,{quantity:12,requestId:'7a'.repeat(16)},'pcp');
   const view=async()=>{const row=(await getBrutoPriorities()).rows[0];return [row.sku,row.priority,row.level,row.in_production,row.stock,row.helice_demand,row.missing,row.missing_after_casting];};
-  // Estoque 10; a hélice precisa abrir 30: faltam 20 e a fundição de 12 ainda deixa 8 em falta.
-  assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,10,30,20,8]);
-  // OP de 5 hélices (2 brutos cada no cadastro de teste) baixa os 10 do estoque e reduz o que falta abrir: a falta continua 20, sem contar duas vezes.
+  // Estoque 10; a hélice precisa abrir 40 (média 5 × 5 meses + 10 em falta): faltam 30 e a fundição de 12 ainda deixa 18.
+  assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,10,40,30,18]);
+  // OP de 5 hélices (2 brutos cada no cadastro de teste) baixa os 10 do estoque e reduz o que falta abrir: a falta continua 30, sem contar duas vezes.
   const plan=await previewHeliceOrder(product.id,5);
   await openHeliceOrder(product.id,{quantity:5,requestId:'7b'.repeat(16),expectedPlan:plan.planToken},'pcp');
-  assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,0,20,20,8]);
+  assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,0,30,30,18]);
   // O Quadro de prioridades mostra a mesma prioridade, também com médias e vínculos vindos da planilha.
   await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice da planilha',1,'HP','COQUILHA 02',40]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
   const [row]=(await getBrutoPriorities()).rows,card=(await getProductionBoard()).stages[0].cards.find(item=>item.kind==='bruto');
@@ -1010,7 +1010,7 @@ test('prioridade das OPs de bruto: conta o que as hélices vão usar e não dupl
   assert.deepEqual([card.stage_priority,card.level,card.helice_demand,card.missing,card.monthly_average],[row.stage_priority,row.level,row.helice_demand,row.missing,row.monthly]);
 });
 
-import { getPaintPlan } from '../../server/helice-order-execution.js';
+import { getFlowPlan } from '../../server/helice-order-execution.js';
 test('Estoque usinado: só vai para a Pintura o que a cobertura pede; o resto fica na etapa e segue previsto',async()=>{
   const {product,raw}=await orderFixture();
   await admin.query('UPDATE public.product_stock_balances SET physical_quantity=400 WHERE product_id=$1',[raw.id]);
@@ -1018,21 +1018,21 @@ test('Estoque usinado: só vai para a Pintura o que a cobertura pede; o resto fi
   const {order}=await openHeliceOrder(product.id,{quantity:100,requestId:'8a'.repeat(16),expectedPlan:plan.planToken},'pcp');
   const send=(id,version,request,approved,fields={})=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...fields},'operador');
   await assert.rejects(send(order.id,1,'8b',90,{held:10}),/Estoque usinado/);
-  assert.equal(await getPaintPlan(order.id),null);
+  assert.equal(await getFlowPlan(order.id),null);
   await send(order.id,1,'8b',100);
   // Físico 6 − vendido 16 = −10; média 5: repõe até 5 meses, em dezenas.
-  assert.deepEqual((({send,hold,coverage,ahead})=>[send,hold,coverage,ahead])(await getPaintPlan(order.id)),[40,60,-2,0]);
-  assert.equal((await getProductionBoard()).stages[4].cards[0].paint.send,40);
-  await assert.rejects(send(order.id,2,'8c',100),{code:'PAINT_LIMIT'});
+  assert.deepEqual((({send,hold,coverage,ahead})=>[send,hold,coverage,ahead])(await getFlowPlan(order.id)),[40,60,-2,0]);
+  assert.equal((await getProductionBoard()).stages[4].cards[0].flow.send,40);
+  await assert.rejects(send(order.id,2,'8c',100),{code:'STAGE_LIMIT'});
   await assert.rejects(send(order.id,2,'8c',0,{held:100}),/não há o que registrar/);
   await assert.rejects(send(order.id,2,'8c',40,{held:50}),/Distribua/);
   const sent=await send(order.id,2,'8d',40,{held:60}),[rest]=sent.children;
   assert.deepEqual([sent.order.current_stage.name,sent.order.remaining_quantity,rest.status,rest.current_stage.name,rest.remaining_quantity],['Pintura',40,'open','Estoque usinado',60]);
   assert.equal((await getHeliceAnalysis()).items.find(item=>item.id===product.id).incoming_quantity,100);
   // −10 + 40 na Pintura = 6 meses: segura, a não ser com motivo registrado.
-  assert.deepEqual((({send,coverage,ahead})=>[send,coverage,ahead])(await getPaintPlan(rest.id)),[0,6,40]);
-  await assert.rejects(send(rest.id,1,'8e',60),{code:'PAINT_LIMIT'});
-  const forced=(await send(rest.id,1,'8f',20,{held:40,paintReason:'Pedido novo'})).order.events.at(-1);
-  assert.deepEqual([forced.paint.limit,forced.paint.reason,forced.held],[0,'Pedido novo',40]);
+  assert.deepEqual((({send,coverage,ahead})=>[send,coverage,ahead])(await getFlowPlan(rest.id)),[0,6,40]);
+  await assert.rejects(send(rest.id,1,'8e',60),{code:'STAGE_LIMIT'});
+  const forced=(await send(rest.id,1,'8f',20,{held:40,limitReason:'Pedido novo'})).order.events.at(-1);
+  assert.deepEqual([forced.flow.limit,forced.flow.reason,forced.held],[0,'Pedido novo',40]);
   assert.equal((await listHeliceOrders()).filter(item=>item.product_id===product.id).reduce((sum,item)=>sum+item.remaining_quantity,0),100);
 });

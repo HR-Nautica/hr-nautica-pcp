@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { executeHeliceOrder, getPaintPlan } from '../helice-order-execution.js';
+import { executeHeliceOrder, getFlowPlan } from '../helice-order-execution.js';
 import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
 import { getBrutoAnalysis, getBrutoPriorities, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
@@ -153,7 +153,7 @@ for (const preview of [true, false]) {
 router.get('/orders/helices',async(_req,res,next)=>{try{res.json({ok:true,items:await listHeliceOrders()});}catch(error){reply(error,res,next);}});
 // Antes das rotas com :id, para "batch" não ser lido como produto.
 router.get('/orders/helices/suggestion',async(_req,res,next)=>{try{res.json({ok:true,...await getHeliceOrderSuggestions()});}catch(error){reply(error,res,next);}});
-router.get('/orders/helices/:id/paint',async(req,res,next)=>{try{res.json({ok:true,plan:await getPaintPlan(req.params.id)});}catch(error){reply(error,res,next);}});
+router.get('/orders/helices/:id/flow',async(req,res,next)=>{try{res.json({ok:true,plan:await getFlowPlan(req.params.id)});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/batch/preview',async(req,res,next)=>{try{res.json({ok:true,...await previewHeliceOrders(req.body)});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/batch',async(req,res,next)=>{try{res.status(201).json({ok:true,...await openHeliceOrders(req.body,actor(req))});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/:id/execution', async (req, res, next) => {
