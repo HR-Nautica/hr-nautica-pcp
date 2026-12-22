@@ -22,15 +22,15 @@ function validateAction(input) {
     if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0 || input.quantity > 1e9) throw new CatalogError('Informe quantas peças vão para a usinagem.');
     return { ...command, quantity: input.quantity };
   }
-  const { approved, scrap, waiting, rework = 0 } = input;
-  if (![approved, scrap, waiting, rework].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 1e9)) {
+  const { approved, scrap, waiting, rework = 0, extra = 0 } = input;
+  if (![approved, scrap, waiting, rework, extra].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 1e9)) {
     throw new CatalogError('Informe quantidades inteiras e não negativas.');
   }
   const location = String(input.location ?? '').trim();
   if (location.length > 100 || (waiting > 0 && !location)) {
     throw new CatalogError('Informe o local do estoque temporário com até 100 caracteres.');
   }
-  return { ...command, approved, scrap, waiting, ...(rework ? { rework } : {}), location: waiting ? location : '' };
+  return { ...command, approved, scrap, waiting, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location: waiting ? location : '' };
 }
 
 export async function executeHeliceOrder(orderId, input, actor) {
@@ -103,12 +103,16 @@ export async function executeHeliceOrder(orderId, input, actor) {
       const step = order.routing[stageIndex];
       if (order.status !== 'open' || !step) throw new CatalogError('A OP precisa estar em produção e ter uma etapa pendente.');
       if (buchaStage === 'aguardando') throw new CatalogError('Esta OP aguarda matéria-prima. Use Iniciar usinagem.');
-      const { approved, scrap, waiting, rework = 0, location } = command;
+      const { approved, scrap, waiting, rework = 0, extra = 0, location } = command;
       if (rework && !['usinagem', 'vulcanizacao'].includes(buchaStage)) throw new CatalogError('Retrabalho só pode ser separado na Usinagem ou na Vulcanização da bucha.');
-      if (approved + scrap + waiting + rework !== order.remaining_quantity) {
-        throw new CatalogError(`Distribua as ${order.remaining_quantity} peças entre aprovadas, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
+      // Peças a mais (decisão do responsável em 22/12/2026): a contagem real pode passar da OP em bruto e bucha. Na hélice usinada
+      // não: cada peça a mais usaria um bruto que não foi baixado na abertura.
+      if (extra && !['bruto', 'bucha'].includes(order.kind)) throw new CatalogError('Peças a mais só podem ser apontadas em OP de bruto ou de bucha.');
+      const counted = order.remaining_quantity + extra;
+      if (approved + scrap + waiting + rework !== counted) {
+        throw new CatalogError(`Distribua as ${counted} peças entre aprovadas, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
       }
-      Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, ...(rework ? { rework } : {}), location });
+      Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location });
       if (waiting) {
         const child = splitLot({ quantity: waiting, status: 'waiting', waiting_location: location });
         Object.assign(event, { child_id: child.id, child_number: child.number });
@@ -132,7 +136,8 @@ export async function executeHeliceOrder(orderId, input, actor) {
       // OP de bruto: concluir o polimento credita o estoque físico do bruto (invariante 6), uma única vez
       // por apontamento, dentro desta transação. Hélice usinada continua sem crédito (invariante 5).
       if (['bruto', 'bucha'].includes(order.kind) && routingDone && approved > 0) {
-        const credited = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=physical_quantity+$2::numeric,
+        // Produto que nunca teve saldo começa vazio (NULL): conta como zero, senão o crédito se perderia.
+        const credited = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=COALESCE(physical_quantity,0)+$2::numeric,
           version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
           WHERE product_id=$1 AND stock_authority='erp' RETURNING physical_quantity,version`, [order.product_id, approved, actor]);
         if (!credited.rowCount) {

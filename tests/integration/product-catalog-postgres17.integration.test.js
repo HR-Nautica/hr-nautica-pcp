@@ -782,6 +782,39 @@ test('latão: uma OC com vários diâmetros e nota fiscal dando entrada em cada 
   assert.deepEqual((await getBuchaAnalysis()).lataoMovements.filter(item=>item.type==='entrada').map(item=>[item.diameter,item.meters,item.invoice]).sort(),[['3/4"',3,'901'],['3/4"',6,'900'],['7/8"',3,'900']]);
 });
 
+test('peças a mais que a OP: bucha e bruto seguem e entram no estoque; hélice recusa',async()=>{
+  const {product,raw}=await orderFixture('COQUILHA 02');
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await registerBuchaModels({preview:false},'pcp');
+  await adjustLataoStock({balances:{'3/4"':20},version:0},'pcp');
+  const act=(id,version,request,input)=>executeHeliceOrder(id,{requestId:request.repeat(16),version,location:'',...input},'pcp');
+  const report=(id,version,request,approved,rest={})=>act(id,version,request,{action:'report',approved,scrap:0,waiting:0,...rest});
+  const stock=async id=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[id])).rows[0].physical_quantity);
+  const bucha=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001'),before=await stock(bucha.product_id);
+  const {order}=await openBuchaOrder(bucha.product_id,{quantity:100,requestId:'1c'.repeat(16)},'pcp');
+  await act(order.id,1,'2c',{action:'start',quantity:100});
+  await assert.rejects(report(order.id,2,'3c',110),/Distribua as 100 peças/);
+  await assert.rejects(report(order.id,2,'3c',110,{extra:9}),/Distribua as 109 peças/);
+  await assert.rejects(report(order.id,2,'3c',99,{extra:-1}),/não negativas/);
+  // Usinagem: 110 peças contadas (10 a mais), 2 em refugo. O latão baixa das 110.
+  const cut=await report(order.id,2,'4c',108,{scrap:2,extra:10});
+  assert.deepEqual([cut.order.quantity,cut.order.remaining_quantity,cut.order.events.at(-1).extra,cut.order.events.at(-1).latao[0].meters],[100,108,10,9.02]);
+  assert.equal((await report(order.id,2,'4c',108,{scrap:2,extra:10})).idempotent,true);
+  await assert.rejects(report(order.id,2,'4c',109,{scrap:2,extra:11}),{code:'ORDER_REQUEST_CONFLICT'});
+  // Vulcanização: mais 3, sem baixar latão; as aprovadas entram no estoque uma vez, mesmo em produto que nunca teve saldo (NULL).
+  assert.equal((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[bucha.product_id])).rows[0].physical_quantity,null);
+  const done=await report(order.id,3,'5c',111,{extra:3});
+  assert.deepEqual([done.order.status,done.order.finished_quantity,done.order.events.at(-1).latao,done.order.events.at(-1).stock_credit.previous,done.order.events.at(-1).stock_credit.current,await stock(bucha.product_id)-before],['completed',111,undefined,0,111,111]);
+  assert.equal(JSON.parse((await admin.query("SELECT payload::text FROM public.audit_log WHERE action='REPORT_OP_STAGE' ORDER BY id DESC LIMIT 1")).rows[0].payload).extra,3);
+  const casting=(await openBrutoOrder(raw.id,{quantity:12,requestId:'6c'.repeat(16)},'pcp')).order,initial=await stock(raw.id);
+  const cast=await report(casting.id,1,'7c',10,{waiting:5,location:'Mesa',extra:3});
+  assert.deepEqual([cast.order.remaining_quantity,cast.child.quantity],[10,5]);
+  await report(casting.id,2,'8c',11,{extra:1});
+  assert.equal(await stock(raw.id)-initial,11);
+  const plan=await previewHeliceOrder(product.id,5),helice=(await openHeliceOrder(product.id,{quantity:5,requestId:'9c'.repeat(16),expectedPlan:plan.planToken},'pcp')).order;
+  await assert.rejects(report(helice.id,1,'ac',6,{extra:1}),/bruto ou de bucha/);
+});
+
 import { getBuchaBoard } from '../../server/bucha-board.js';
 test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho à parte e OP no formato anterior',async()=>{
   await orderFixture('COQUILHA 02');
