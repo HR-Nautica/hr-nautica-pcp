@@ -15,6 +15,7 @@ Menu: **Ordens de Produção → Quadro de prioridades** (admin). Quadro com as 
 - **Prio2** (aba Cobertura, coluna L): Estoque 1 = físico − vendido. Se negativo: `−1 + Estoque 1 / 100` (maior falta, mais urgente). Senão: Estoque 1 ÷ média, truncado em uma casa; média < 2 → 5; descrição com `max.` → 0. A versão anterior usava −1 fixo para todos os itens em falta; a Análise de Hélices passa a usar o desempate da planilha atual.
 - **Prioridade na etapa (hélices):** Prio2 recalculada somando ao Estoque 1 as peças do mesmo item em etapas mais avançadas (exceto Finalizado). Ordem crescente; empate pela Prioridade geral, SKU e número. Sem dados do Tiny → sem prioridade, ao final da coluna.
 - **Brutos (coquilhas):** cobertura = peças do código em lotes de bruto ÷ soma da média mensal das hélices que usam o bruto (vínculo da aba Cobertura, coluna Código Bruto), truncada em uma casa. Equivale às colunas D/E da aba BRUTO. Cores: < 1 mês vermelho, < 2 meses amarelo.
+- **Cores das hélices (22/12/2026)**: as mesmas da Análise de Hélices, pela mesma função (`HeliceTableView.stockStatus`): vermelho = vendido acima do estoque; laranja = estoque livre abaixo da meta (2 meses); verde = na meta ou acima. A cor é do item e não conta peças em produção; a **posição na fila** continua contando as peças à frente, por isso um lote laranja pode vir depois de outros. Antes: amarelo < 1 mês, contando as peças à frente. Brutos mantêm a regra de Prioridade das OPs de bruto.
 - Finalizado mostra os lotes concluídos nos últimos 7 dias.
 
 ## Carga inicial

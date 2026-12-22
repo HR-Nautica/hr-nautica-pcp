@@ -56,7 +56,7 @@ test('prioridade na etapa considera as peças do mesmo item nas etapas mais avan
   const order = (id, product, stage, pieces, extra = {}) => ({ id, number: id, product_id: product, sku: product, description: product,
     status: 'open', completed_stage_count: stage - 1, routing, remaining_quantity: pieces, ...extra });
   const items = [
-    { id: 'A', primary_sku: 'HR A', description: 'A', stock_one_quantity: 73, monthly_average: 829.2, general_priority: 2, prio2: 0 },
+    { id: 'A', primary_sku: 'HR A', description: 'A', physical_quantity: 85, stock_one_quantity: 73, monthly_average: 829.2, general_priority: 2, prio2: 0 },
     { id: 'B', primary_sku: 'HR B', description: 'B', stock_one_quantity: -18, monthly_average: 20.8, general_priority: 1, prio2: -1.18 }
   ];
   const now = new Date('2026-12-21T12:00:00Z');
@@ -73,6 +73,7 @@ test('prioridade na etapa considera as peças do mesmo item nas etapas mais avan
   assert.deepEqual(polishing.map(card => [card.number, card.stage_rank]), [['B2', 1], ['LB-0001', 2], ['A2', 3]]);
   const late = polishing.find(card => card.number === 'A2');
   assert.equal(late.ahead, 220 + 348 + 10);
+  assert.deepEqual([late.physical_quantity, late.stock_one_quantity, late.monthly_average], [85, 73, 829.2]);
   assert.equal(late.stage_priority, prio2FromStock(73 + 578, 829.2, 'A'));
   const brute = polishing.find(card => card.kind === 'bruto_lot');
   assert.equal(brute.coverage_months, 0.3);
