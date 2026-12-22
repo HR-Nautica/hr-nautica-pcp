@@ -141,6 +141,7 @@ async function renderHeliceBatch() {
     try {
       const { orders } = await request('/api/catalog/orders/helices/batch', { method: 'POST', body: JSON.stringify(payload) });
       const pieces = orders.reduce((sum, order) => sum + order.quantity, 0);
+      delete opViews['orders-helices']; // as OPs novas aparecem, qualquer que fosse o filtro
       await navigateErpPage('orders-helices');
       notify((orders.length === 1 ? orders[0].number + ' aberta' : orders.length + ' OPs abertas (' + orders[0].number + ' a ' + orders.at(-1).number + ')') + ': ' + poPieces(pieces) + ' peças.');
     } catch (error) {

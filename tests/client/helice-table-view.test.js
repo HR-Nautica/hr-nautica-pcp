@@ -48,3 +48,17 @@ const plain=map=>JSON.parse(JSON.stringify([...map]));
 assert.deepEqual(plain(c.heliceBatchFill(items)),[['A',60],['B',40],['C',12]]);
 assert.deepEqual(plain(c.heliceBatchBalance(items,new Map([['A',60],['B',60],['C',NaN]]))),[['X',-20],['Y',25],['Z',-3]]);
 });
+test('Ordens de Produção: uma linha por OP; lotes só quando a OP foi dividida e aberta',()=>{
+const c=vm.createContext({escapeHtml:String,brutoLevels:{alta:['Alta','pb-danger']}});vm.runInContext(readFileSync('public/js/helice-orders-ui.js','utf8'),c);
+const routing=['Usinagem','Tratamento','Polimento'].map(name=>({name}));
+const lot=(id,status,remaining,stage,extra={})=>({id,number:id,sku:'HR A',description:'Hélice A',status,quantity:100,remaining_quantity:remaining,completed_stage_count:stage,current_stage:routing[stage]??null,routing,created_at:'2026-12-22T12:00:00Z',...extra});
+const [simple]=c.groupHeliceOrders([lot('OPH-1','open',100,1)]);
+const row=c.opRowMarkup(simple,{expanded:false});
+assert.match(row,/100 pç/);assert.match(row,/Tratamento<small>Etapa 2 de 3/);assert.match(row,/data-op-view="OPH-1"/);assert.doesNotMatch(row,/lotes|OP de|po-detail/);
+const [split]=c.groupHeliceOrders([lot('OPH-2','open',60,1),lot('OPH-2.1','waiting',30,0,{parent_id:'OPH-2'}),lot('OPH-2.2','completed',0,3,{parent_id:'OPH-2',finished_quantity:8})]);
+assert.equal(c.opRowPieces(split),90);
+const closed=c.opRowMarkup(split,{expanded:false}),open=c.opRowMarkup(split,{expanded:true});
+assert.match(closed,/90 pç<\/strong><small>OP de 100/);assert.match(closed,/e mais 1 etapa/);assert.match(closed,/3 lotes/);assert.doesNotMatch(closed,/data-op-view/);
+assert.equal(open.match(/data-op-view/g).length,3);assert.match(open,/Em espera: <strong>30/);assert.match(open,/Concluídas: <strong>8/);
+assert.match(c.opRowMarkup(simple,{expanded:false,rank:{priority:2,level:'alta'}}),/op-rank"><strong>2<\/strong><small>Alta/);assert.match(c.opRowMarkup(simple,{expanded:false,rank:null}),/op-rank">—/);
+});

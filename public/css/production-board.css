@@ -297,3 +297,10 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .hb-raw > span { display: block; white-space: nowrap; }
 .hb-raw strong { display: block; font-variant-numeric: tabular-nums; }
 .hb-raw .hb-short { color: #ffb2b8; }
+/* Ordens de Produção: uma linha por OP, lotes ao abrir */
+.op-list .po-number small { padding-left: 0; }
+.op-list .po-row .po-items { width: 45%; }
+.op-list .po-detail-side strong { color: var(--text); }
+.op-rank small { display: block; }
+.br-prio + .op-list { margin-top: 16px; }
+@media (max-width: 900px) { .op-list .ba-table:not(.po-lines) { min-width: 640px; } }
