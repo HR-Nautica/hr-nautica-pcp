@@ -218,3 +218,10 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .la-pick summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .la-pick .check { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 13px; }
 .po-create .ba-name small { white-space: nowrap; }
+
+/* Tabelas dentro de janelas: cabem na largura da janela, sem rolagem lateral. */
+#modal-body .ba-table { min-width: 0; }
+#modal-body .ba-table th, #modal-body .ba-table td { padding: 8px 10px; white-space: normal; }
+#modal-body .ba-table .stock-number { white-space: nowrap; }
+#modal-body .ba-table th.stock-number { white-space: normal; }
+@media (max-width: 600px) { #modal-body .ba-table th, #modal-body .ba-table td { padding: 8px 6px; } #modal-body .po-qty { width: 84px; } }
