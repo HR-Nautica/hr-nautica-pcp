@@ -5,67 +5,149 @@ import { CatalogError } from './product-catalog.js';
 import { TINY_STOCK_METRICS, attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { tinyImportFields } from './tiny-import-policy.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
-export function parseTinyStock(buffer) {
+
+// Atualizar PCP (decisão do responsável em 22/12/2026): duas planilhas, sempre juntas.
+//  - Tiny (Necessidade de compra): só Código (SKU) e Estoque físico; as demais colunas são ignoradas.
+//  - Relatório de vendas: Código (SKU) e Quantidade = peças vendidas (saídas previstas). Item ausente = zero vendido.
+const headerKey = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const skuKey = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
+const blank = value => value === null || value === undefined || String(value).trim() === '';
+const SKU_HEADER = 'codigo (sku)', LAYOUTS = { stock: 'estoque fisico', sales: 'quantidade' };
+
+function readTables(buffer) {
   let workbook;
-  try { workbook=XLSX.read(buffer,{type:'buffer'}); } catch { throw new CatalogError('Planilha inválida.'); }
-  const sheets=workbook.SheetNames.map(name=>XLSX.utils.sheet_to_json(workbook.Sheets[name],{header:1,defval:null}));
-  const candidates=sheets.filter(rows=>rows[0]?.[1]==='Código (SKU)'&&rows[0]?.[8]==='Estoque físico');
-  if(candidates.length!==1)throw new CatalogError('Formato inválido: esperado SKU na coluna B e Estoque físico na coluna I.');
-  const seen=new Set();const items=[];
-  const metricColumns=TINY_STOCK_METRICS.map(([key,header])=>[key,candidates[0][0].indexOf(header)]).filter(([,column])=>column>=0);
-  for(const [index,row] of candidates[0].entries()){
-    if(!index||row.every(value=>value===null||value===''))continue;
-    const sku=String(row[1]??'').trim();const quantity=row[8];
-    const key=sku.replace(/[a-z]/g,letter=>letter.toUpperCase());
-    if(!sku||seen.has(key)||typeof quantity!=='number'||!Number.isFinite(quantity)||Math.abs(quantity)>=1e12)throw new CatalogError(`Linha ${index+1}: SKU ausente/duplicado ou estoque inválido. Nenhum saldo foi alterado.`);
-    const metrics={};
-    for(const [field,column]of metricColumns){const value=row[column];if(value!==null&&value!==''&&(typeof value!=='number'||!Number.isFinite(value)||Math.abs(value)>=1e12))throw new CatalogError(`Linha ${index+1}: informação de planejamento inválida. Nenhum saldo foi alterado.`);metrics[field]=value===null||value===''?null:(field==='period_outgoing_quantity'?value/3:value);if(field==='period_outgoing_quantity'){metrics.period_outgoing_rule='tiny_minimum_div3';metrics.period_minimum_source=value===null||value===''?null:value;}}
-    seen.add(key);items.push({sku,quantity,...(metricColumns.length?{metrics}:{})});
+  try { workbook = XLSX.read(buffer, { type: 'buffer' }); } catch { throw new CatalogError('Planilha inválida.'); }
+  const tables = [];
+  for (const name of workbook.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, defval: null, blankrows: true });
+    const headers = (rows[0] ?? []).map(headerKey), sku = headers.indexOf(SKU_HEADER);
+    if (sku < 0) continue;
+    // O relatório do Tiny tem "Estoque físico"; o de vendas tem "Quantidade" e não tem estoque.
+    const kind = headers.includes(LAYOUTS.stock) ? 'stock' : headers.includes(LAYOUTS.sales) ? 'sales' : null;
+    if (kind) tables.push({ kind, rows, sku, value: headers.indexOf(LAYOUTS[kind]), product: headers.indexOf('produto') });
   }
-  if(!items.length)throw new CatalogError('Planilha sem itens.');
+  return tables;
+}
+function onlyTable(buffer, kind, message) {
+  const tables = readTables(buffer).filter(table => table.kind === kind);
+  if (tables.length !== 1) throw new CatalogError(message);
+  return tables[0];
+}
+const validQuantity = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e12;
+
+export function parseTinyStock(buffer) {
+  const { rows, sku: skuColumn, value } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.');
+  const seen = new Set(), items = [];
+  for (const [index, row] of rows.entries()) {
+    if (!index || row.every(blank)) continue;
+    const sku = String(row[skuColumn] ?? '').trim(), quantity = row[value], key = skuKey(sku);
+    if (!sku || seen.has(key) || !validQuantity(quantity)) throw new CatalogError(`Planilha do Tiny, linha ${index + 1}: SKU ausente/duplicado ou estoque inválido. Nada foi alterado.`);
+    seen.add(key); items.push({ sku, quantity });
+  }
+  if (!items.length) throw new CatalogError('Planilha do Tiny sem itens.');
   return items;
 }
-export async function getLastTinyStockUpdate(){
-  return withConnection(async client=>(await client.query(`SELECT imported_by AS username,imported_at AS "updatedAt",source_name AS "fileName",item_count AS count FROM public.product_catalog_imports WHERE source_schema='tiny_stock_v1' AND status='completed' AND item_count>0 ORDER BY imported_at DESC,id DESC LIMIT 1`)).rows[0]||null);
+
+// Uma linha por produto; se o SKU se repetir, as quantidades são somadas.
+export function parseSales(buffer) {
+  const { rows, sku: skuColumn, value, product } = onlyTable(buffer, 'sales', 'Planilha de vendidos: não encontrei as colunas Código (SKU) e Quantidade.');
+  const items = new Map(), withoutSku = [];
+  for (const [index, row] of rows.entries()) {
+    if (!index || row.every(blank)) continue;
+    const sku = String(row[skuColumn] ?? '').trim(), quantity = row[value], description = product < 0 ? '' : String(row[product] ?? '').trim();
+    // Linha de total no fim do relatório.
+    if (!sku && (!description || /^tota(l|is)\b/i.test(description))) continue;
+    if (!validQuantity(quantity) || quantity < 0) throw new CatalogError(`Planilha de vendidos, linha ${index + 1}: quantidade inválida. Nada foi alterado.`);
+    if (!sku) { withoutSku.push({ sku: '', description, quantity }); continue; }
+    const key = skuKey(sku), item = items.get(key) ?? { sku, description, quantity: 0 };
+    item.quantity = Math.round((item.quantity + quantity) * 1e8) / 1e8;
+    items.set(key, item);
+  }
+  return { items: [...items.values()], withoutSku };
 }
-export async function syncTinyStock(buffer,{actor,fileName,requestId,preview=false,expectedPlan,scope='all'}){
-  if(!TINY_SCOPES.includes(scope))throw new CatalogError('Família de sincronização inválida.');
-  if(!/^[0-9a-f]{32}$/i.test(String(requestId||'')))throw new CatalogError('Identificador de sincronização inválido.');
-  const items=parseTinyStock(buffer);const fileChecksum=createHash('sha256').update(buffer).digest('hex');
-  const checksum=createHash('sha256').update(requestId+fileChecksum+(scope==='all'?'':':'+scope)).digest('hex');
-  return transaction(async client=>{
+
+// Aceita os dois arquivos em qualquer ordem: quem diz qual é qual são as colunas, não o campo usado na tela.
+export function identifyPcpFiles(files) {
+  if (!Array.isArray(files) || files.length !== 2) throw new CatalogError('Envie as duas planilhas: estoque do Tiny e peças vendidas.');
+  const found = {};
+  for (const file of files) {
+    const kinds = [...new Set(readTables(file.buffer).map(table => table.kind))];
+    if (kinds.length !== 1) throw new CatalogError(`${file.name}: não reconheci o formato. Esperado o estoque do Tiny (Código (SKU) e Estoque físico) ou o relatório de vendas (Código (SKU) e Quantidade).`);
+    if (found[kinds[0]]) throw new CatalogError(kinds[0] === 'stock' ? 'As duas planilhas são de estoque. Falta a de peças vendidas.' : 'As duas planilhas são de peças vendidas. Falta a de estoque do Tiny.');
+    found[kinds[0]] = file;
+  }
+  return found;
+}
+
+export async function getLastTinyStockUpdate(scope = 'all') {
+  if (!TINY_SCOPES.includes(scope)) throw new CatalogError('Família de sincronização inválida.');
+  return withConnection(async client => (await client.query(`SELECT imported_by AS username,imported_at AS "updatedAt",source_name AS "fileName",result->>'salesFileName' AS "salesFileName",item_count AS count
+    FROM public.product_catalog_imports WHERE source_schema='tiny_stock_v1' AND status='completed' AND item_count>0
+      AND ($1='all' OR COALESCE(result->>'scope','all') IN ('all',$1)) ORDER BY imported_at DESC,id DESC LIMIT 1`, [scope])).rows[0] || null);
+}
+
+// Sem `sales`, o vendido anterior é preservado; a tela sempre envia as duas planilhas.
+export async function syncTinyStock(buffer, { actor, fileName, requestId, preview = false, expectedPlan, scope = 'all', sales = null, salesFileName = null }) {
+  if (!TINY_SCOPES.includes(scope)) throw new CatalogError('Família de sincronização inválida.');
+  if (!/^[0-9a-f]{32}$/i.test(String(requestId || ''))) throw new CatalogError('Identificador de sincronização inválido.');
+  const stockItems = parseTinyStock(buffer), sold = sales ? parseSales(sales) : null;
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const fileChecksum = hash(buffer), salesChecksum = sales ? hash(sales) : null;
+  const checksum = hash(requestId + fileChecksum + (salesChecksum ?? '') + (scope === 'all' ? '' : ':' + scope));
+  const stockBySku = new Map(stockItems.map(item => [skuKey(item.sku), item]));
+  const soldBySku = new Map((sold?.items ?? []).map(item => [skuKey(item.sku), item]));
+  const stockName = String(fileName || 'estoque-tiny.xlsx').slice(0, 300), soldName = sales ? String(salesFileName || 'vendas.xls').slice(0, 300) : null;
+  return transaction(async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('tiny-stock-sync'))");
     await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
-    const previous=(await client.query('SELECT result,imported_by,imported_at,source_name,item_count FROM public.product_catalog_imports WHERE checksum=$1',[checksum])).rows[0];
-    if(previous)return {...previous.result,idempotent:true,lastUpdate:{username:previous.imported_by,updatedAt:previous.imported_at,fileName:previous.source_name,count:previous.item_count}};
-    const result={updated:0,disabled:0,inactive:0,unknown:[],changes:[],disabledItems:[],inactiveItems:[],checksum,fileChecksum,requestId,...(scope==='all'?{}:{scope,outOfScope:0})};
-    const catalog=(await client.query('SELECT id,primary_sku_normalized,description,version,tiny_import_enabled,source_metadata,status,item_type,family FROM public.master_items WHERE primary_sku_normalized=ANY($1::text[]) ORDER BY id FOR UPDATE',[items.map(item=>item.sku.replace(/[a-z]/g,letter=>letter.toUpperCase()))])).rows;
-    await attachTinyStockMetrics(client,catalog);
-    const bySku=new Map(catalog.map(product=>[product.primary_sku_normalized,product]));
-    for(const item of items){
-      const product=bySku.get(item.sku.replace(/[a-z]/g,letter=>letter.toUpperCase()));
-      if(!product){result.unknown.push(item.sku);continue;}
-      if(!productInTinyScope(product,scope)){result.outOfScope++;continue;}
-      const detail={sku:item.sku,description:product.description};
-      if(product.status!=='active'){result.inactive++;result.inactiveItems.push(detail);continue;}
-      const fields=tinyImportFields(product);
-      if(!fields.length){result.disabled++;result.disabledItems.push(detail);continue;}
-      const old=(await client.query('SELECT physical_quantity,version FROM public.product_stock_balances WHERE product_id=$1 FOR UPDATE',[product.id])).rows[0];
-      const metrics=Object.fromEntries(TINY_STOCK_METRICS.map(([key])=>[key,fields.includes(key)?(item.metrics?.[key]??null):(product[key]??null)]));
-      metrics.period_outgoing_rule=fields.includes('period_outgoing_quantity')?(item.metrics?.period_outgoing_rule??null):(product.period_outgoing_rule??null);
-      if(fields.includes('period_outgoing_quantity'))metrics.period_minimum_source=item.metrics?.period_minimum_source??null;
-      if(Array.isArray(product.source_metadata?.tinyImportFields))for(const field of fields){if(field!=='physical_quantity'&&item.metrics?.[field]==null)throw new CatalogError(`SKU ${item.sku}: coluna Tiny selecionada ausente ou vazia (${field}). Nenhum dado foi alterado.`);}
-      result.changes.push({productId:product.id,sku:item.sku,description:product.description,productVersion:product.version,stockVersion:old?.version??null,previous:old?.physical_quantity??null,current:fields.includes('physical_quantity')?item.quantity:(old?.physical_quantity??null),fields,previousMetrics:Object.fromEntries(TINY_STOCK_METRICS.map(([key])=>[key,product[key]??null])),metrics});result.updated++;
+    const previous = (await client.query('SELECT result,imported_by,imported_at,source_name,item_count FROM public.product_catalog_imports WHERE checksum=$1', [checksum])).rows[0];
+    if (previous) return { ...previous.result, idempotent: true, lastUpdate: { username: previous.imported_by, updatedAt: previous.imported_at, fileName: previous.source_name, salesFileName: previous.result.salesFileName ?? null, count: previous.item_count } };
+    const result = { updated: 0, disabled: 0, inactive: 0, unknown: [], changes: [], disabledItems: [], inactiveItems: [], checksum, fileChecksum, requestId,
+      ...(sales ? { fileName: stockName, salesFileName: soldName, salesChecksum, unknownSales: sold.withoutSku, ignoredSales: [], missingStock: [] } : {}), ...(scope === 'all' ? {} : { scope, outOfScope: 0 }) };
+    // Com a planilha de vendidos, todo o cadastro é conferido: quem não vendeu volta a zero.
+    const catalog = (await client.query(`SELECT id,primary_sku,primary_sku_normalized,description,version,tiny_import_enabled,source_metadata,status,item_type,family
+      FROM public.master_items WHERE $2 OR primary_sku_normalized=ANY($1::text[]) ORDER BY id FOR UPDATE`, [[...stockBySku.keys()], Boolean(sales)])).rows;
+    await attachTinyStockMetrics(client, catalog);
+    const bySku = new Map(catalog.map(product => [product.primary_sku_normalized, product]));
+    for (const key of new Set([...stockBySku.keys(), ...soldBySku.keys(), ...(sales ? bySku.keys() : [])])) {
+      const stock = stockBySku.get(key), sale = soldBySku.get(key), product = bySku.get(key), listed = Boolean(stock || sale);
+      if (!product) {
+        if (stock) result.unknown.push(stock.sku);
+        if (sale) result.unknownSales.push({ sku: sale.sku, description: sale.description, quantity: sale.quantity });
+        continue;
+      }
+      if (!productInTinyScope(product, scope)) { if (listed) result.outOfScope++; continue; }
+      const detail = { sku: stock?.sku ?? sale?.sku ?? product.primary_sku, description: product.description, ...(sale ? { quantity: sale.quantity } : {}) };
+      const ignoreSale = reason => { if (sale) result.ignoredSales.push({ ...detail, reason }); };
+      if (product.status !== 'active') { ignoreSale('Produto inativo'); if (listed) { result.inactive++; result.inactiveItems.push(detail); } continue; }
+      const allowed = tinyImportFields(product);
+      if (!allowed.includes('expected_outgoing_quantity')) ignoreSale('Peças vendidas desmarcadas no cadastro do produto');
+      const fields = allowed.filter(field => field === 'physical_quantity' ? Boolean(stock) : Boolean(sales));
+      if (!fields.length) {
+        if (listed) { result.disabled++; result.disabledItems.push(detail); }
+        else if (allowed.length) result.missingStock?.push(detail);
+        continue;
+      }
+      if (!stock && allowed.includes('physical_quantity')) result.missingStock.push(detail);
+      const previousMetrics = Object.fromEntries(TINY_STOCK_METRICS.map(([metric]) => [metric, product[metric] ?? null]));
+      const metrics = { ...previousMetrics, period_outgoing_rule: product.period_outgoing_rule ?? null };
+      if (fields.includes('expected_outgoing_quantity')) metrics.expected_outgoing_quantity = sale?.quantity ?? 0;
+      // Fora das duas planilhas: só interessa se havia vendido a zerar.
+      if (!listed && !Number(previousMetrics.expected_outgoing_quantity ?? 0)) continue;
+      const old = (await client.query('SELECT physical_quantity,version FROM public.product_stock_balances WHERE product_id=$1 FOR UPDATE', [product.id])).rows[0];
+      result.changes.push({ productId: product.id, sku: detail.sku, description: product.description, itemType: product.item_type, productVersion: product.version, stockVersion: old?.version ?? null,
+        previous: old?.physical_quantity ?? null, current: fields.includes('physical_quantity') ? stock.quantity : (old?.physical_quantity ?? null), fields, previousMetrics, metrics });
+      result.updated++;
     }
-    result.planChecksum=createHash('sha256').update(JSON.stringify(result)).digest('hex');
-    if(preview)return {...result,preview:true};
-    if(expectedPlan&&expectedPlan!==result.planChecksum)throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.','TINY_PREVIEW_STALE',409);
-    for(const item of result.changes){
-      if(!item.fields.includes('physical_quantity'))continue;
-      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) VALUES($1,$2,'tiny_import',clock_timestamp(),$3) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`,[item.productId,item.current,actor]);
+    result.planChecksum = hash(JSON.stringify(result));
+    if (preview) return { ...result, preview: true };
+    if (expectedPlan && expectedPlan !== result.planChecksum) throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.', 'TINY_PREVIEW_STALE', 409);
+    for (const item of result.changes) {
+      if (!item.fields.includes('physical_quantity')) continue;
+      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) VALUES($1,$2,'tiny_import',clock_timestamp(),$3) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [item.productId, item.current, actor]);
     }
-    const saved=await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`,[checksum,String(fileName||'estoque-tiny.xlsx').slice(0,300),result.updated,actor,JSON.stringify(result)]);
-    if(result.updated>0)result.lastUpdate={username:actor,updatedAt:saved.rows[0].imported_at,fileName:String(fileName||'estoque-tiny.xlsx').slice(0,300),count:result.updated};
+    const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify(result)]);
+    if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated };
     return result;
   });
 }

@@ -1,13 +1,17 @@
 /* Usa o contrato central do catálogo; parâmetros só são confirmados no servidor. */
-function installAnalysisSync(page) {
-  const scopes = { 'analysis-helice': 'helices', 'analysis-brutos': 'brutos', 'analysis-buchas': 'buchas', 'analysis-componentes': 'componentes' };
-  $('page-actions').innerHTML = '<button class="secondary" id="analysis-sync">Sincronizar Tiny</button>';
-  $('analysis-sync').onclick = () => {
-    if(page!=='analysis-helice')return renderStockSync({scope:scopes[page],returnPage:page});
-    document.querySelectorAll('nav button[data-page]').forEach(button=>button.classList.toggle('active',button.dataset.page==='sync'));
-    document.querySelectorAll('.nav-category').forEach(category=>{const open=category.getAttribute('aria-controls')==='nav-suprimentos';category.setAttribute('aria-expanded',String(open));$(category.getAttribute('aria-controls')).hidden=!open;});
-    render();
-  };
+function installAnalysisSync() {
+  $('page-actions').innerHTML = '<button id="analysis-sync">Atualizar PCP</button>';
+  $('analysis-sync').onclick = openPcpUpdate;
+}
+// Data das planilhas em uso: estoque e vendidos entram sempre juntos.
+async function showPcpPosition() {
+  const host = $('pcp-position');
+  try {
+    const { lastUpdate } = await request('/api/catalog/stock/last-update?scope=helices');
+    if (!host.isConnected) return;
+    host.textContent = !lastUpdate ? 'Estoque e vendidos ainda não foram enviados. Use Atualizar PCP.'
+      : `Estoque${lastUpdate.salesFileName ? ' e vendidos' : ''} de ${pcpDateTime(lastUpdate.updatedAt)}, por ${lastUpdate.username}.`;
+  } catch { if (host.isConnected) host.textContent = ''; }
 }
 
 const analysisChevron = "<svg class=\"analysis-chevron\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" aria-hidden=\"true\" focusable=\"false\"><path d=\"m6 4 4 4-4 4\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
@@ -94,12 +98,12 @@ function averageSourceMarkup(setting) {
   const date = value => value ? new Date(value.length === 10 ? value + 'T12:00:00' : value).toLocaleDateString('pt-BR') : '';
   const detail = planilha
     ? 'Média da planilha' + (setting.planilha ? ' ' + escapeHtml(setting.planilha.fileName) : '') + (setting.reviewAt ? ' · revisar em ' + date(setting.reviewAt) : '') + (setting.changedBy ? ' · escolhida por ' + escapeHtml(setting.changedBy) + ' em ' + date(setting.changedAt) : '')
-    : 'Média do Tiny' + (setting.changedBy ? ' · escolhida por ' + escapeHtml(setting.changedBy) + ' em ' + date(setting.changedAt) : '');
+    : 'Última média importada do Tiny (não é mais atualizada)' + (setting.changedBy ? ' · escolhida por ' + escapeHtml(setting.changedBy) + ' em ' + date(setting.changedAt) : '');
   return '<section class="card average-source" aria-label="Fonte da média de venda"><span class="average-source-label">Média de venda</span>'
     + '<div class="average-source-options" role="radiogroup" aria-label="Fonte da média de venda">'
     + '<button type="button" role="radio" aria-checked="' + planilha + '" class="' + (planilha ? '' : 'secondary') + '" data-average-source="planilha"' + (setting.planilha ? '' : ' title="Carregue as médias na Análise de Brutos"') + '>Planilha</button>'
     + '<button type="button" role="radio" aria-checked="' + !planilha + '" class="' + (planilha ? 'secondary' : '') + '" data-average-source="tiny">Tiny</button></div>'
-    + '<span class="average-source-detail" id="average-source-status" role="status" aria-live="polite">' + detail + '. Estoque físico e vendido continuam do Tiny. Vale para Hélices, Quadro, Brutos e Buchas.</span></section>';
+    + '<span class="average-source-detail" id="average-source-status" role="status" aria-live="polite">' + detail + '. Vale para Hélices, Quadro, Brutos e Buchas.</span><span class="average-source-detail" id="pcp-position" role="status"></span></section>';
 }
 
 async function renderHeliceAnalysis() {
@@ -125,6 +129,7 @@ async function renderHeliceAnalysis() {
   const quantity = value => value === null || value === undefined ? 'Não informado' : Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   for (const item of data.items) item.raw_code = [...new Set(item.raw_products.map(raw => raw.sku))].join(' / ');
   $('content').innerHTML = `${averageSourceMarkup(data.averageSource)}${coverageSettingsMarkup(data.parameters)}<section class="card analysis-controls"><div class="analysis-search"><label><span>Buscar hélices</span><input id="helice-search" type="search" placeholder="Produto, SKU ou código bruto"></label><span id="helice-count" role="status"></span></div></section><details class="analysis-formulas"><summary>Como os cálculos funcionam</summary><p>A prioridade começa pelo menor Prio2 e usa o SKU como desempate.</p><p>Estoque 1 = físico − vendido. Virtual = Estoque 1 + produção em aberto. Média = média ${data.averageSource.source === 'planilha' ? 'da planilha (aba Cobertura; Tiny para hélice fora da planilha)' : 'Tiny'} × fator. Cobertura = virtual ÷ média (média zero: 6, conforme a planilha). Colocar OP sugere a falta para o horizonte de produção, arredondada para cima em dezenas. Entrar estoque = máximo entre zero e (média × meses de estoque − Estoque 1).</p><p>Cores: vermelho = vendido acima do físico; laranja = Estoque 1 ÷ média abaixo da meta de estoque; verde = na meta ou acima; cinza = sem venda média ou sem dados. As OPs em aberto aparecem só na Cobertura Est. Virtual.</p><p>Prio2: Estoque 1 negativo → −1 menos a falta ÷ 100 (maior falta primeiro); senão, média menor que 2 → 5; demais → Estoque 1 ÷ média, truncado em uma casa. A exceção de descrição “max.” da planilha retorna zero. Dados ausentes não são convertidos em saldo zero.</p></details><p class="analysis-hint">${data.ordersAvailable ? 'Entradas previstas somam as OPs abertas. A abertura consome somente os brutos da BOM.' : 'Entradas previstas aguardam as novas OPs de hélices. Até lá, a projeção considera produção zero.'} “Colocar OP” é uma sugestão. Use “Abrir OP” para conferir o bruto e confirmar a quantidade.</p><div class="card table-wrap helice-analysis-wrap" tabindex="0" role="region" aria-label="Análise de Hélices; role horizontalmente para ver todas as colunas"><table class="stock-table helice-analysis-table"><thead><tr></tr></thead><tbody></tbody></table></div>`;
+  showPcpPosition();
   const table = $('content').querySelector('.helice-analysis-table');
   const goal=`${Number(data.parameters.targetMonths).toLocaleString('pt-BR')} ${data.parameters.targetMonths<2?'mês':'meses'}`;
   const tools=document.createElement('section');tools.className='analysis-table-tools';

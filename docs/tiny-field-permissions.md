@@ -1,5 +1,7 @@
 # Permissões de importação Tiny por produto e coluna
 
+> Alterado em 22/12/2026: só Estoque físico (Tiny) e Peças vendidas (relatório de vendas) são importados. Ver `atualizar-pcp.md`.
+
 Definição vigente do usuário em 05/11/2026: o cadastro contém uma seção Tiny com quatro seleções independentes: Saídas previstas (vendido), Estoque físico, Saídas do período e Média mensal.
 
 Entradas previstas (em Produção) é exclusiva das OPs. Estoque 1 e Estoque virtual são calculados no ERP. Essas três colunas não são importáveis. Os valores de Entradas e Estoque virtual existentes em planilhas ou snapshots antigos do Tiny são ignorados.

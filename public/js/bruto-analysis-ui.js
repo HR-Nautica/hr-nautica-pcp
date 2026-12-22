@@ -46,7 +46,7 @@ async function renderBrutoAnalysis() {
     ['bruto-planilha', 'Atualizar médias pela planilha'],
     ...(data.opsImport ? [] : [['bruto-import-ops', 'Importar OPs de fundição']]),
     ['bruto-open-po', 'Lista de OCs em aberto · Brandex'],
-    ['analysis-sync', 'Sincronizar Tiny'],
+    ['analysis-sync', 'Atualizar PCP'],
     ['bruto-reset', 'Cancelar OPs do sistema']
   ];
   $('page-actions').innerHTML = '<button id="bruto-new-po">Gerar OC' + (toBuy.length ? ' (' + toBuy.length + ')' : '') + '</button>'
@@ -59,7 +59,7 @@ async function renderBrutoAnalysis() {
   $('bruto-new-po').onclick = () => renderPurchaseOrderCreate();
   $('bruto-reset').onclick = () => renderProductionReset();
   $('bruto-open-po').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify('Lista de OCs em aberto baixada.')).catch(error => notify(error.message, true));
-  $('analysis-sync').onclick = () => renderStockSync({ scope: 'brutos', returnPage: 'analysis-brutos' });
+  $('analysis-sync').onclick = () => openPcpUpdate();
   $('bruto-planilha').onclick = () => renderBrutoPlanilha();
   if ($('bruto-import-ops')) $('bruto-import-ops').onclick = () => renderBrutoOpsImport();
   if ($('bruto-convert')) $('bruto-convert').onclick = () => renderBrutoConversion();
