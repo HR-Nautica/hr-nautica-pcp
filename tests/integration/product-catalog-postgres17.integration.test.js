@@ -809,3 +809,18 @@ test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho 
   await resetManualProduction({preview:false,expectedPlan:reset.planToken},'admin');
   assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:0,estoque:178,retrabalho:0});
 });
+
+import { getBrutoPriorities } from '../../server/bruto-analysis.js';
+test('prioridade das OPs de bruto: conta o que as hélices vão usar e não duplica a OP de hélice já aberta',async()=>{
+  const {product,raw}=await orderFixture('COQUILHA 02');
+  assert.deepEqual((await getBrutoPriorities()).rows,[]);
+  assert.ok((await getBrutoPriorities()).without_order.some(row=>row.sku==='COQUILHA 02'));
+  await openBrutoOrder(raw.id,{quantity:12,requestId:'7a'.repeat(16)},'pcp');
+  const view=async()=>{const row=(await getBrutoPriorities()).rows[0];return [row.sku,row.priority,row.level,row.in_production,row.stock,row.helice_demand,row.missing,row.missing_after_casting];};
+  // Estoque 10; a hélice precisa abrir 30: faltam 20 e a fundição de 12 ainda deixa 8 em falta.
+  assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,10,30,20,8]);
+  // OP de 5 hélices (2 brutos cada no cadastro de teste) baixa os 10 do estoque e reduz o que falta abrir: a falta continua 20, sem contar duas vezes.
+  const plan=await previewHeliceOrder(product.id,5);
+  await openHeliceOrder(product.id,{quantity:5,requestId:'7b'.repeat(16),expectedPlan:plan.planToken},'pcp');
+  assert.deepEqual(await view(),['COQUILHA 02',1,'alta',12,0,20,20,8]);
+});

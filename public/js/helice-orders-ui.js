@@ -103,7 +103,10 @@ async function renderHeliceOrders(selectedId) {
   // Buchas abrem no quadro por etapa; a lista fica em "Ver em lista".
   const board = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas' && buchaOrdersView === 'board';
   if (board && !selectedId) return renderBuchaBoard();
-  const { items } = await request('/api/catalog/orders/helices');
+  const forBrutos = document.querySelector('nav button.active')?.dataset.page === 'orders-brutos';
+  // Sem as prioridades a lista de OPs continua funcionando.
+  const [{ items }, priorities] = await Promise.all([request('/api/catalog/orders/helices'),
+    forBrutos ? request('/api/catalog/board/brutos/priorities').catch(error => ({ error: error.message })) : null]);
   const page = document.querySelector('nav button.active')?.dataset.page;
   if (!['orders-helices', 'orders-brutos', 'orders-buchas'].includes(page)) return;
   // Mesma estrutura de OP para hélices e brutos (coquilhas); cada página mostra só o seu tipo.
@@ -111,6 +114,10 @@ async function renderHeliceOrders(selectedId) {
   const kindOf = item => item.kind === 'bruto' || item.kind === 'bucha' ? item.kind : 'helice';
   const host = $('content');
   const groups = groupHeliceOrders(items.filter(item => kindOf(item) === (brute ? 'bruto' : bushing ? 'bucha' : 'helice')));
+  const rankOf = new Map((brute && priorities?.rows || []).map(row => [row.product_id, row]));
+  const isActive = group => group.lots.some(lot => ['open', 'waiting'].includes(lot.status));
+  const position = group => isActive(group) ? rankOf.get(group.root.product_id)?.priority ?? 1e6 : 1e7;
+  if (brute) { installInfoTips(); groups.sort((a, b) => position(a) - position(b)); }
   $('page-actions').innerHTML = bushing ? '<button class="secondary" id="orders-to-board">Ver quadro</button><button class="secondary" id="orders-to-analysis">Analisar buchas</button>' : brute ? '<button class="secondary" id="orders-to-analysis">Quadro de prioridades</button>'
     : '<button class="secondary" id="orders-to-analysis">Analisar hélices</button>';
   $('orders-to-analysis').onclick = () => navigateErpPage(bushing ? 'analysis-buchas' : brute ? 'board-helices' : 'analysis-helice');
@@ -118,11 +125,15 @@ async function renderHeliceOrders(selectedId) {
   let search = '', status = '';
   const showList = () => {
     if (board) return render();
-    host.innerHTML = `<section class="query-toolbar op-filters"><div class="query-top">
+    host.innerHTML = `${brute ? priorities?.rows ? brutoPrioritiesMarkup(priorities) : `<p class="card pb-warning">Não foi possível calcular as prioridades: ${escapeHtml(priorities?.error ?? '')}</p>` : ''}<section class="query-toolbar op-filters"><div class="query-top">
       <label>Buscar ordem<input id="op-search" type="search" placeholder="Número, produto ou SKU"></label>
       <label>Situação do lote<select id="op-status"><option value="">Todas</option>${Object.entries(heliceOrderStatuses).map(([key, label]) =>
         `<option value="${key}">${label}</option>`).join('')}</select></label><span id="op-count" role="status"></span></div></section>
       <div id="op-rows" class="op-detail"></div>`;
+    if ($('br-analysis')) $('br-analysis').onclick = () => navigateErpPage('analysis-brutos');
+    host.querySelectorAll('[data-bruto-filter]').forEach(button => {
+      button.onclick = () => { $('op-search').value = button.dataset.brutoFilter; $('op-status').value = ''; paint(); $('op-search').scrollIntoView({ block: 'start' }); $('op-search').focus({ preventScroll: true }); };
+    });
     $('op-search').value = search;
     $('op-status').value = status;
     const paint = () => {
@@ -136,9 +147,10 @@ async function renderHeliceOrders(selectedId) {
       $('op-count').textContent = `${filtered.length} de ${groups.length} ordens`;
       $('op-rows').innerHTML = filtered.map(group => {
         const { root, lots } = group;
+        const rank = isActive(group) ? rankOf.get(root.product_id) : null;
         return `<section class="card op-panel op-family">
           <div class="op-family-heading"><div><small>${escapeHtml(root.number)} · ${escapeHtml(root.sku)}</small>
-          <h2>${escapeHtml(root.description)}</h2></div></div>
+          <h2>${escapeHtml(root.description)}</h2></div>${rank ? `<span class="badge ${rank.level === 'alta' ? 'warn' : ''}">Prioridade ${rank.priority} · ${brutoLevels[rank.level][0]}</span>` : ''}</div>
           ${heliceOrderTotals(group)}
           <details class="op-lots" open><summary>Lotes desta OP (${lots.length})</summary>
           <ul>${lots.map(lot => `<li>
