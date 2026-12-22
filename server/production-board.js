@@ -367,7 +367,7 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
     return {
       kind: 'helice', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku,
       description: order.description, stage, pieces, status: order.status, waiting_location: order.waiting_location ?? null,
-      ahead, stock_one_quantity: stockOne, monthly_average: item?.monthly_average ?? null,
+      ahead, physical_quantity: item?.physical_quantity ?? null, stock_one_quantity: stockOne, monthly_average: item?.monthly_average ?? null,
       general_priority: item?.general_priority ?? null, prio2: item?.prio2 ?? null, stage_priority: priority,
       origin: order.origin?.type ?? 'sistema', finished_at: order.finished_at ?? null
     };
@@ -536,7 +536,7 @@ export async function getProductionBoard() {
     const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
     const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths });
     return {
-      ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
+      ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, heliceTargetMonths: analysis.parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
       pendingBrutoLots: brutoLots.length,
       initialImport: record ? { fileName: record.file_name, importedAt: record.imported_at, importedBy: record.imported_by, totals: record.totals, unmatched: record.unmatched } : null
     };

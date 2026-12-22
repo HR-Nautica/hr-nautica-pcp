@@ -243,3 +243,14 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .analysis-legend--danger::before { background: #e5484d; }
 .analysis-legend--warning::before { background: #f08c2e; }
 .analysis-legend--success::before { background: #2f9e6b; }
+/* Quadro de prioridades: mesmas cores da Análise de Hélices. */
+#pb-board .pb-danger .pb-rank { background: #e5484d; border-color: #e5484d; color: #fff; }
+#pb-board .pb-warn .pb-rank { background: #f08c2e; border-color: #f08c2e; color: #1d1204; }
+#pb-board .pb-calm .pb-rank { background: #2f9e6b; border-color: #2f9e6b; color: #04160e; }
+#pb-board .pb-danger .pb-state { color: #ffb2b8; }
+#pb-board .pb-warn .pb-state { color: #ffbe7d; }
+#pb-board .pb-calm .pb-state { color: #8bd7b9; }
+#pb-board .pb-state { flex-basis: 100%; font-weight: 600; }
+.pb-traffic .pb-dot.pb-danger { background: #e5484d; color: #e5484d; }
+.pb-traffic .pb-dot.pb-warn { background: #f08c2e; color: #f08c2e; }
+.pb-traffic .pb-dot.pb-calm { background: #2f9e6b; color: #2f9e6b; }

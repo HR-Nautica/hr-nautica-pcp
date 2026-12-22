@@ -6,27 +6,31 @@ const boardPieces = value => Number(value ?? 0).toLocaleString('pt-BR');
 const boardMonths = value => value === null || value === undefined ? 'sem dados' :
   Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
+const boardMeta = months => `${Number(months).toLocaleString('pt-BR')} ${months < 2 ? 'mês' : 'meses'}`;
+
 const isBrutoCard = card => card.kind === 'bruto' || card.kind === 'bruto_lot' || card.kind === 'bruto_stock';
 
-function boardUrgency(card) {
+// Hélice: mesma cor da Análise de Hélices (estoque − vendido); a posição na fila continua contando as peças à frente.
+const heliceTones = { danger: 'danger', warning: 'warn', success: 'calm', neutral: 'none' };
+function boardUrgency(card, heliceTargetMonths) {
   if (card.stage === 9) return { tone: 'done', label: 'Finalizado' };
-  if (card.stage_priority === null || card.stage_priority === undefined) return { tone: 'none', label: 'Sem dados de estoque' };
-  if (isBrutoCard(card)) {
-    return card.level === 'alta' ? { tone: 'danger', label: card.missing > 0 ? `Faltam ${boardPieces(card.missing)} pç para as hélices` : 'Sobra menos de 1 mês depois das hélices' }
-      : card.level === 'media' ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
+  if (!isBrutoCard(card)) {
+    const { key, tone, label } = HeliceTableView.stockStatus(card, heliceTargetMonths);
+    return { key, tone: heliceTones[tone], label };
   }
-  return card.stage_priority < 0 ? { tone: 'danger', label: 'Em falta (vendido maior que o estoque)' }
-    : card.stage_priority < 1 ? { tone: 'warn', label: 'Menos de 1 mês de cobertura' } : { tone: 'calm', label: 'Cobertura de 1 mês ou mais' };
+  if (card.stage_priority === null || card.stage_priority === undefined) return { tone: 'none', label: 'Sem dados de estoque' };
+  return card.level === 'alta' ? { tone: 'danger', label: card.missing > 0 ? `Faltam ${boardPieces(card.missing)} pç para as hélices` : 'Sobra menos de 1 mês depois das hélices' }
+    : card.level === 'media' ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
 }
 
-function boardCard(card) {
-  const urgency = boardUrgency(card);
+function boardCard(card, heliceTargetMonths) {
+  const urgency = boardUrgency(card, heliceTargetMonths);
   const brute = isBrutoCard(card);
   const coverage = `<span>Cobertura ${boardMonths(card.coverage_months)} m de ${card.target_months}</span>${card.missing > 0 ? `<span class="pb-short">Faltam ${boardPieces(card.missing)} pç para as hélices</span>` : card.helice_demand > 0 ? `<span>Hélices vão usar ${boardPieces(card.helice_demand)}</span>` : ''}`;
   const meta = card.kind === 'bruto_stock' ? `<span>Saldo em estoque</span>${coverage}`
     : card.kind === 'bruto_lot' ? `<span>${escapeHtml(card.number)} · lote sem OP</span>${coverage}`
     : card.kind === 'bruto' ? `<span>${escapeHtml(card.number)}</span>${coverage}`
-    : `<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
+    : `${card.stage === 9 ? '' : `<span class="pb-state">${escapeHtml(urgency.label)}</span>`}<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
   const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
   const target = card.kind === 'helice' ? 'orders-helices' : card.kind === 'bruto' ? 'orders-brutos' : null;
   const tag = target ? 'button' : 'div';
@@ -58,7 +62,7 @@ async function renderProductionBoard() {
   const working = data.stages.filter(stage => stage.stage < 9);
   const helicePieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice').reduce((sum, card) => sum + card.pieces, 0);
   const brutoPieces = working.flatMap(stage => stage.cards).filter(card => card.kind === 'bruto' || card.kind === 'bruto_lot').reduce((sum, card) => sum + card.pieces, 0);
-  const shortage = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice' && card.stage_priority !== null && card.stage_priority < 0);
+  const shortage = working.flatMap(stage => stage.cards).filter(card => card.kind === 'helice' && boardUrgency(card, data.heliceTargetMonths).key === 'missing');
   const generated = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(data.generatedAt));
   const origin = data.initialImport
     ? `Carga inicial: ${escapeHtml(data.initialImport.fileName)} por ${escapeHtml(data.initialImport.importedBy)} em ${escapeHtml(new Date(data.initialImport.importedAt).toLocaleDateString('pt-BR'))}.`
@@ -67,14 +71,14 @@ async function renderProductionBoard() {
   host.innerHTML = `<section class="pb-summary" aria-label="Resumo da produção">
       <div class="stock-stat"><small>Hélices em produção</small><strong>${boardPieces(helicePieces)} pç</strong></div>
       <div class="stock-stat"><small>Brutos (coquilhas) em produção</small><strong>${boardPieces(brutoPieces)} pç</strong></div>
-      <div class="stock-stat"><small>Lotes de itens em falta</small><strong>${shortage.length}</strong></div>
+      <div class="stock-stat"><small>Lotes de hélices em falta</small><strong>${shortage.length}</strong></div>
     </section>
-    <section class="query-toolbar pb-toolbar"><div class="query-top">
+    <section class="query-toolbar pb-toolbar pb-traffic"><div class="query-top">
       <label>Buscar<input id="pb-search" type="search" placeholder="SKU, descrição ou OP" autocomplete="off"></label>
       <label>Mostrar<select id="pb-kind"><option value="">Hélices e brutos</option><option value="helice">Somente hélices</option><option value="bruto">Somente brutos</option></select></label>
       <span id="pb-count" role="status" aria-live="polite"></span>
     </div>
-    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Em falta</span><span><span class="pb-dot pb-warn"></span>Menos de 1 mês (brutos: abaixo de ${data.bruteTargetMonths} meses depois do que as hélices vão usar)</span><span><span class="pb-dot pb-calm"></span>Demais</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
+    <p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Vendido acima do estoque</span><span><span class="pb-dot pb-warn"></span>Abaixo de ${boardMeta(data.heliceTargetMonths)} em estoque</span><span><span class="pb-dot pb-calm"></span>${boardMeta(data.heliceTargetMonths)} ou mais</span><span>· Brutos: vermelho se falta ou sobra menos de 1 mês depois das hélices; laranja abaixo de ${boardMeta(data.bruteTargetMonths)}</span><span>· Número no cartão = posição na fila da etapa · atualizado ${escapeHtml(generated)}</span></p>
     <p class="pb-origin">${origin}${data.initialImport?.unmatched?.length ? ` ${data.initialImport.unmatched.length} lotes da planilha ficaram fora por SKU não cadastrado.` : ''}</p>
     </section>
     ${data.unmapped.length ? `<p class="card pb-warning">${data.unmapped.length} OP(s) com etapa fora das 9 etapas padrão não aparecem no quadro: ${data.unmapped.map(order => escapeHtml(order.number)).join(', ')}.</p>` : ''}
@@ -91,7 +95,7 @@ async function renderProductionBoard() {
       return `<section class="pb-column" aria-label="Etapa ${stage.stage}: ${escapeHtml(stage.name)}">
         <div class="pb-col-head"><span class="pb-stage">${stage.stage}</span><div><h3>${escapeHtml(stage.name)}</h3>
         <small>${cards.length} lote${cards.length === 1 ? '' : 's'} · ${boardPieces(pieces)} pç${stage.stage === 9 ? ` · últimos ${data.completedVisibleDays} dias` : ''}</small></div></div>
-        <div class="pb-cards">${cards.map(boardCard).join('') || '<p class="pb-empty">Sem lotes</p>'}</div>
+        <div class="pb-cards">${cards.map(card => boardCard(card, data.heliceTargetMonths)).join('') || '<p class="pb-empty">Sem lotes</p>'}</div>
       </section>`;
     }).join('');
     $('pb-count').textContent = `${shown} lote${shown === 1 ? '' : 's'}`;

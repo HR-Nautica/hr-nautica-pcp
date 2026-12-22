@@ -22,3 +22,16 @@ const allowed=['general_priority','description','primary_sku','physical_quantity
 assert.deepEqual(Array.from(view.visibleColumns(allowed,'physical_quantity,unknown')),['general_priority','description','physical_quantity']);
 assert.deepEqual(Array.from(view.visibleColumns(allowed,null)),['general_priority','description','physical_quantity']);
 });
+test('quadro usa a mesma cor da análise, mesmo com peças à frente; bruto mantém a regra própria',()=>{
+const b=vm.createContext({escapeHtml:String});for(const file of ['helice-table-view','production-board-ui'])vm.runInContext(readFileSync('public/js/'+file+'.js','utf8'),b);
+const helice={kind:'helice',stage:4,sku:'HR A',number:'OPH-1',pieces:50,physical_quantity:'10',stock_one_quantity:5,monthly_average:5,ahead:900,stage_priority:9,stage_rank:3};
+const see=(change,target=2)=>{const {tone,label}=b.boardUrgency({...helice,...change},target);return [tone,label];};
+assert.deepEqual(see({stock_one_quantity:-18}),['danger','Faltam 18 pç']);
+assert.deepEqual(see({}),['warn','1 mês em estoque']);assert.deepEqual(see({},1),['calm','1 mês em estoque']);
+assert.deepEqual(see({stock_one_quantity:10}),['calm','2 meses em estoque']);
+assert.equal(see({monthly_average:0})[0],'none');assert.equal(see({physical_quantity:null,stock_one_quantity:null})[0],'none');assert.equal(see({stage:9})[0],'done');
+assert.match(b.boardCard(helice,2),/pb-warn[\s\S]*1 mês em estoque[\s\S]*900 pç à frente/);
+const bruto={kind:'bruto',stage:1,stage_priority:1.5,missing:0};
+assert.deepEqual(['alta','media','baixa'].map(level=>b.boardUrgency({...bruto,level},2).tone),['danger','warn','calm']);
+assert.equal(b.boardUrgency({...bruto,stage_priority:null},2).tone,'none');
+});

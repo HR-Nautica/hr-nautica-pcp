@@ -408,6 +408,7 @@ test('análise de brutos: meses salvos, OPs de fundição da planilha e necessid
   row=(await getBrutoAnalysis()).rows.find(item=>item.product_id===raw.id);
   assert.equal(row.need,100);
   assert.equal((await getProductionBoard()).bruteTargetMonths,6);
+  assert.equal((await getProductionBoard()).heliceTargetMonths,(await getHeliceAnalysis()).parameters.targetMonths);
   const file=brutoSheetWorkbook([[1,'OP-0001',46345,'COQUILHA 02',12,null,'Aberta'],[null,'OP-0002',46345,'COQUILHA 02',99,99,'Enviada p/ Polimento']]);
   const preview=await importBrutoOps(file,{actor:'pcp',fileName:'PCP.xlsm'});
   assert.deepEqual([preview.totals.open,preview.totals.pieces,preview.totals.others],[1,12,1]);
