@@ -42,7 +42,8 @@ export async function getPurchaseSuggestion() {
     targetMonths: analysis.parameters.targetMonths,
     lines: rows.filter(row => row.registered && !row.issue && row.need > 0).map(toLine),
     blocked: rows.filter(row => row.need > 0 && (!row.registered || row.issue)).map(toLine),
-    covered: rows.filter(row => !(row.need > 0)).length
+    // NR sem sugestão que o responsável pode incluir na mesma OC.
+    others: rows.filter(row => row.registered && !row.issue && !(row.need > 0)).map(toLine).sort((a, b) => a.sku.localeCompare(b.sku, 'pt-BR', { numeric: true }))
   };
 }
 
@@ -55,7 +56,7 @@ export async function createPurchaseOrder(input, actor) {
   if (lines.some(line => !uuid.test(line.product_id)) || new Set(lines.map(line => line.product_id)).size !== lines.length) throw new CatalogError('Itens inválidos ou repetidos.');
   const notes = String(input?.notes ?? '').trim().slice(0, 500);
   const suggestion = await getPurchaseSuggestion();
-  const info = new Map([...suggestion.lines, ...suggestion.blocked].map(line => [line.product_id, line]));
+  const info = new Map([...suggestion.lines, ...suggestion.others, ...suggestion.blocked].map(line => [line.product_id, line]));
   return transaction(async client => {
     await client.query(LOCK);
     const key = PURCHASE_ORDER_PREFIX + requestId;

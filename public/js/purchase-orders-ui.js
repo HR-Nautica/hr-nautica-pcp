@@ -19,7 +19,6 @@ async function downloadPurchaseOrder(order) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// Tela de geração: itens NR com Comprar > 0 na ordem de prioridade; quantidades editáveis.
 // Uma planilha só com todos os itens pendentes das OCs em aberto do fornecedor.
 async function downloadOpenPurchaseOrders(supplier = 'Brandex') {
   const response = await fetch('/api/catalog/purchase-orders/open/export?supplier=' + encodeURIComponent(supplier));
@@ -38,57 +37,97 @@ async function downloadOpenPurchaseOrders(supplier = 'Brandex') {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Uma OC com vários NR: mostra a sugestão e o responsável preenche a quantidade de cada item.
+// Aberta pelo topo da Análise de Brutos e por Ordens de Compra; só entra na OC o item com quantidade.
 async function renderPurchaseOrderCreate() {
   const host = $('content');
+  installInfoTips();
   $('page-actions').innerHTML = '<button class="secondary" id="po-back">Voltar</button>';
   $('po-back').onclick = () => render();
-  host.innerHTML = '<section class="sync-shell"><p id="pb-status" role="status" aria-live="polite">Calculando o que comprar…</p><div id="pb-preview"></div></section>';
-  const status = $('pb-status'), panel = $('pb-preview');
-  let data;
+  host.innerHTML = '<section class="sync-shell po-create"><p id="pb-status" role="status" aria-live="polite">Calculando o que comprar…</p><div id="pb-preview"></div></section>';
+  const panel = $('pb-preview');
+  let status = $('pb-status'), data;
   try { data = await request('/api/catalog/purchase-orders/suggestion'); }
   catch (error) { status.textContent = error.message; return; }
   if (!host.contains(panel)) return;
-  const requestId = poRequestId();
-  status.textContent = 'Confira as quantidades. Nada foi gravado.';
-  panel.innerHTML = `<div class="sync-review-head"><div><h3>Ordem de compra · ${escapeHtml(data.supplier.name)}</h3>
-      <p>Brutos de fornecedor (NR) abaixo de ${poMonths(data.targetMonths)} meses de cobertura. Comprar = média × meses − estoque − em pedido, arredondado para cima em centenas. Ajuste as quantidades se precisar.${data.supplier.registered ? '' : ` O fornecedor ${escapeHtml(data.supplier.name)} será cadastrado ao gerar a OC.`}</p></div>
-      <span class="badge warn">Aguardando confirmação</span></div>
-    ${data.lines.length ? `<div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em pedido</th><th class="stock-number">Média mensal</th><th class="stock-number">Cobertura</th><th class="stock-number">Sugestão</th><th class="stock-number">Comprar</th></tr></thead><tbody>
-      ${data.lines.map(line => `<tr class="${line.coverage !== null && line.coverage < 1 ? 'pb-danger' : 'pb-warn'}"><td class="stock-number"><span class="pb-rank">${line.priority}</span></td>
-        <td class="product-name"><strong>${escapeHtml(line.sku)}</strong><small>${line.used_by.length ? 'Hélices: ' + escapeHtml(line.used_by.join(', ')) : ''}</small></td>
-        <td class="stock-number">${poPieces(line.stock)}</td><td class="stock-number">${poPieces(line.on_order)}</td><td class="stock-number">${poPieces(line.monthly)}</td>
-        <td class="stock-number">${poMonths(line.coverage)}</td><td class="stock-number">${poPieces(line.suggested_quantity)}</td>
-        <td class="stock-number"><input class="po-qty" type="number" min="0" step="1" value="${line.quantity}" data-product="${escapeHtml(line.product_id)}" aria-label="Quantidade de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
-    </tbody></table></div>` : '<p class="card op-panel">Nenhum bruto de fornecedor precisa de compra para a cobertura desejada.</p>'}
+  const requestId = poRequestId(), byId = new Map([...data.lines, ...data.others].map(line => [line.product_id, line]));
+  const rowMarkup = line => `<tr>
+    <td class="ba-name"><strong>${escapeHtml(line.sku)}</strong>${infoIcon(line.used_by.length ? 'Hélices: ' + line.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + line.sku)}</td>
+    <td class="stock-number">${poPieces(line.stock)}</td><td class="stock-number">${poPieces(line.on_order)}</td><td class="stock-number">${poPieces(line.monthly)}</td>
+    <td class="stock-number">${poMonths(line.coverage)}</td><td class="stock-number"><strong>${line.suggested_quantity > 0 ? poPieces(line.suggested_quantity) : '—'}</strong></td>
+    <td class="stock-number"><input class="po-qty" type="number" min="0" step="1" inputmode="numeric" data-product="${escapeHtml(line.product_id)}" aria-label="Quantidade na OC de ${escapeHtml(line.sku)}"></td>
+    <td class="po-covers" data-covers="${escapeHtml(line.product_id)}"></td></tr>`;
+  const canCreate = data.lines.length || data.others.length;
+  status.textContent = '';
+  panel.innerHTML = `<div class="sync-review-head"><div><h3>Nova ordem de compra · ${escapeHtml(data.supplier.name)}</h3>
+      <p>Preencha a quantidade de cada item. Todos os preenchidos vão na mesma OC; item em branco fica de fora.${data.supplier.registered ? '' : ` O fornecedor ${escapeHtml(data.supplier.name)} será cadastrado ao gerar a OC.`}</p></div>
+      ${data.lines.length ? '<button type="button" class="secondary" id="po-fill">Usar todas as sugestões</button>' : ''}</div>
+    ${canCreate ? `<div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th>Bruto</th><th class="stock-number">Estoque</th><th class="stock-number">Em pedido</th><th class="stock-number">Média mensal</th><th class="stock-number">Cobertura</th>
+        <th class="stock-number"><span class="ba-th">Sugestão${infoIcon('Média das hélices abaixo de 1 mês de cobertura × ' + poMonths(data.targetMonths) + ' meses − estoque − em pedido.', 'Sugestão')}</span></th><th class="stock-number">Quantidade na OC</th><th>Esta compra cobre</th></tr></thead>
+      <tbody id="po-create-rows">${data.lines.map(rowMarkup).join('') || '<tr id="po-no-lines"><td colspan="8">Nenhum NR com sugestão de compra agora. Você pode incluir um item abaixo.</td></tr>'}</tbody></table></div>
+    ${data.others.length ? `<div class="po-add"><label>Incluir outro NR (sem sugestão)<select id="po-add"><option value="">Escolha um item…</option>${data.others.map(line => `<option value="${escapeHtml(line.product_id)}">${escapeHtml(line.sku)}</option>`).join('')}</select></label></div>` : ''}`
+      : '<p class="card op-panel">Nenhum bruto de fornecedor (NR) disponível para compra.</p>'}
     ${data.blocked.length ? `<details class="card sync-group" open><summary><span>Precisam de compra, mas não podem entrar na OC</span><span class="badge">${data.blocked.length}</span></summary>
       <ul>${data.blocked.map(line => `<li><strong>${escapeHtml(line.sku)}</strong> · sugestão ${poPieces(line.suggested_quantity)} pç · ${escapeHtml(line.issue ?? '')}</li>`).join('')}</ul>
       <p class="analysis-hint">Use Cadastrar brutos faltantes na Análise de Brutos para cadastrar os códigos NR.</p></details>` : ''}
-    ${data.lines.length ? `<div class="card op-panel"><label>Observações para o fornecedor (opcional)<input id="po-notes" maxlength="500"></label></div>
-    <div class="sync-actions"><button class="secondary" id="po-cancel">Cancelar</button><button id="po-confirm">Gerar ordem de compra</button></div>` : ''}`;
-  if (!data.lines.length) return;
-  $('po-cancel').onclick = () => render();
+    ${canCreate ? `<div class="card op-panel"><label>Observações para o fornecedor (opcional)<input id="po-notes" maxlength="500"></label></div>
+    <div class="sync-actions po-create-actions"><span id="po-create-status" role="alert"></span><strong id="po-total" role="status" aria-live="polite"></strong><button class="secondary" id="po-cancel">Cancelar</button><button id="po-confirm">Gerar OC</button></div>` : ''}`;
+  if (!canCreate) return;
+  status = $('po-create-status'); // mensagens ao lado do botão
+  const rows = $('po-create-rows'), inputs = () => [...rows.querySelectorAll('.po-qty')];
   let posting = false, lastPayload = null;
+  const update = () => {
+    const filled = inputs().filter(input => Number(input.value) > 0);
+    inputs().forEach(input => {
+      const line = byId.get(input.dataset.product), quantity = Number(input.value), cell = rows.querySelector(`[data-covers="${line.product_id}"]`);
+      cell.innerHTML = !(quantity > 0) ? '' : !line.monthly ? 'sem média' : `<strong>${poMonths(quantity / line.monthly)} meses</strong><small>cobertura vai a ${poMonths(((line.stock ?? 0) + (line.on_order ?? 0) + quantity) / line.monthly)}</small>`;
+    });
+    $('po-total').textContent = filled.length ? `${filled.length} ${filled.length === 1 ? 'item' : 'itens'} · ${poPieces(filled.reduce((sum, input) => sum + Number(input.value), 0))} pç` : 'Nenhum item preenchido';
+    $('po-confirm').disabled = posting || !filled.length;
+  };
+  rows.oninput = () => { status.textContent = ''; update(); };
+  // Enter passa para o próximo item; gerar a OC só pelo botão.
+  rows.onkeydown = event => {
+    if (event.key !== 'Enter' || !event.target.matches('.po-qty')) return;
+    event.preventDefault();
+    const all = inputs();
+    (all[all.indexOf(event.target) + 1] ?? $('po-notes')).focus();
+  };
+  if ($('po-fill')) $('po-fill').onclick = () => { inputs().forEach(input => { const { suggested_quantity: suggested } = byId.get(input.dataset.product); if (suggested > 0) input.value = suggested; }); update(); };
+  if ($('po-add')) $('po-add').onchange = event => {
+    const line = byId.get(event.target.value);
+    if (!line) return;
+    $('po-no-lines')?.remove();
+    rows.insertAdjacentHTML('beforeend', rowMarkup(line));
+    event.target.selectedOptions[0].remove(); event.target.value = '';
+    update(); inputs().at(-1).focus();
+  };
+  $('po-cancel').onclick = () => render();
+  const lock = value => panel.querySelectorAll('input, select, #po-fill').forEach(field => { field.disabled = value; });
   $('po-confirm').onclick = async () => {
     if (posting) return;
-    const lines = [...panel.querySelectorAll('.po-qty')].map(input => ({ productId: input.dataset.product, quantity: Number(input.value) }));
-    if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) { status.textContent = 'Informe quantidades inteiras, zero ou maiores.'; return; }
-    if (!lines.some(line => line.quantity > 0)) { status.textContent = 'Informe ao menos um item com quantidade maior que zero.'; return; }
-    const payload = lastPayload ?? { requestId, lines, notes: $('po-notes').value };
+    const lines = inputs().map(input => ({ productId: input.dataset.product, quantity: input.validity.badInput ? NaN : Number(input.value) }));
+    if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) { status.textContent = 'Informe quantidades inteiras.'; return; }
+    const payload = lastPayload ?? { requestId, lines: lines.filter(line => line.quantity > 0), notes: $('po-notes').value };
     lastPayload = payload;
     posting = true; $('po-confirm').disabled = true; status.textContent = 'Gerando ordem de compra…';
-    panel.querySelectorAll('input').forEach(input => { input.disabled = true; });
+    lock(true);
     try {
       const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify(payload) });
       await downloadPurchaseOrder(result.order).catch(error => notify(error.message, true));
+      // A OC nova precisa aparecer na lista, qualquer que fosse o filtro anterior.
+      Object.assign(poView, { status: 'open', kind: '', query: '', sort: 'number', desc: true });
       await navigateErpPage('purchase-orders');
-      notify(`${result.order.number} gerada para ${result.order.supplier.name}: ${result.order.lines.length} itens.`);
+      notify(`${result.order.number} gerada para ${result.order.supplier.name}: ${result.order.lines.length} ${result.order.lines.length === 1 ? 'item' : 'itens'}.`);
     } catch (error) {
       status.textContent = error.message;
-      if (error.status && error.status < 500) { lastPayload = null; panel.querySelectorAll('input').forEach(input => { input.disabled = false; }); }
+      if (error.status && error.status < 500) { lastPayload = null; lock(false); }
       else status.textContent += ' Clique novamente para repetir sem duplicar a OC.';
-      $('po-confirm').disabled = false;
+      if ($('po-confirm')) $('po-confirm').disabled = false;
     } finally { posting = false; }
   };
+  update();
+  inputs()[0]?.focus({ preventScroll: true });
 }
 
 // Lista compacta: uma linha por OC, com filtro e busca; clicar na linha abre itens, entradas e cancelamento.

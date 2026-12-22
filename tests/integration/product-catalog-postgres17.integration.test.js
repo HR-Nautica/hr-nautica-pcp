@@ -526,6 +526,9 @@ test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex,
   assert.deepEqual([suggestion.supplier.name,suggestion.supplier.registered],['Brandex',false]);
   assert.deepEqual(suggestion.lines.map(line=>[line.sku,line.quantity,line.priority]),[['NR 10',240,1],['NR 32',10,2]]);
   assert.equal((await getBrutoAnalysis()).rows.find(row=>row.sku==='NR 44').need,0);
+  // NR sem sugestão pode ir na mesma OC, com vários itens.
+  const nr44=suggestion.others.find(line=>line.sku==='NR 44');
+  assert.equal(nr44.suggested_quantity,0);
   const nr10=suggestion.lines[0].product_id,nr32=suggestion.lines[1].product_id;
   const input={requestId:'f1'.repeat(16),lines:[{productId:nr10,quantity:250},{productId:nr32,quantity:0}],notes:'Urgente'};
   const {order,supplierCreated}=await createPurchaseOrder(input,'compras');
@@ -549,12 +552,15 @@ test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex,
   assert.equal(second.number,'OC-000002');
   assert.equal((await cancelPurchaseOrder(second.id,{version:1,reason:'teste'},'compras')).order.status,'cancelled');
   assert.equal((await getBrutoAnalysis()).rows.find(item=>item.sku==='NR 32').on_order,0);
+  const several=(await createPurchaseOrder({requestId:'f6'.repeat(16),lines:[{productId:nr32,quantity:60},{productId:nr44.product_id,quantity:40}]},'compras')).order;
+  assert.deepEqual(several.lines.map(line=>[line.sku,line.quantity,line.suggested_quantity,line.monthly]),[['NR 32',60,10,5],['NR 44',40,0,30]]);
+  assert.deepEqual((await getBrutoAnalysis()).rows.filter(item=>['NR 32','NR 44'].includes(item.sku)).map(item=>[item.sku,item.on_order]).sort(),[['NR 32',60],['NR 44',40]]);
   const {buffer,fileName}=await exportPurchaseOrder(order.id);
   const sheet=XLSX.read(buffer).Sheets[order.number];
   assert.match(fileName,/OC-000001/);
   assert.ok(XLSX.utils.sheet_to_json(sheet,{header:1}).some(line=>line.includes('NR 10')&&line.includes(250)));
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.product_suppliers WHERE legal_name='Brandex'")).rows[0].total,1);
-  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('OPEN_PO','RECEIVE_PO','CANCEL_PO')")).rows[0].total,5);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action IN ('OPEN_PO','RECEIVE_PO','CANCEL_PO')")).rows[0].total,6);
 });
 
 import { exportOpenPurchaseOrders } from '../../server/purchase-orders.js';
