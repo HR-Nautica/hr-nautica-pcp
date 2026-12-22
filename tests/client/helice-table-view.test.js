@@ -73,3 +73,12 @@ const routing=['Usinagem','Pintura','Gravação'].map(name=>({name})),lot=(compl
 assert.deepEqual({...view.location({open_orders:[lot(0,40,'waiting'),lot(1,80),lot(0,10)]})},{name:'Pintura',step:1,others:1,pieces:130,detail:'Pintura: 80 pç · Usinagem: 50 pç (40 em espera)'});
 assert.equal(view.location({}).name,null);assert.equal(view.location({open_orders:[{status:'open',remaining_quantity:5}]}).name,'Sem roteiro');
 });
+test('Colocar OP mostra todas as urgentes da análise, primeiro, inclusive as que não podem abrir OP',()=>{
+const c=vm.createContext({HeliceTableView:view});vm.runInContext(readFileSync('public/js/helice-batch-ui.js','utf8'),c);
+const item=(id,stock_one_quantity,suggested_op,extra={})=>({id,stock_one_quantity,monthly_average:10,suggested_op,open_orders:[],raws:[{id:'X',available:50,per_piece:1}],...extra});
+const items=[item('comOP',1,10,{open_orders:[{status:'open'}]}),item('U1',5,30),item('semBruto',2,30,{issue:'Nenhum bruto'}),item('doisMeses',20,10),item('U2',-3,null,{monthly_average:null}),item('coberta',90,0),item('outroBloqueio',15,20,{issue:'Inativo'})];
+const ids=list=>JSON.parse(JSON.stringify(list.map(entry=>entry.id))),groups=c.heliceBatchGroups(items);
+assert.deepEqual(ids(groups.lines),['U1','U2','comOP','doisMeses']);assert.deepEqual(ids(groups.blocked),['semBruto','outroBloqueio']);assert.deepEqual(ids(groups.others),['coberta']);
+const shown=[...groups.lines,...groups.blocked];assert.ok(items.filter(view.needsUrgentOrder).every(entry=>shown.includes(entry)));
+assert.deepEqual(JSON.parse(JSON.stringify([...c.heliceBatchFill(groups.lines)])),[['U1',30],['comOP',10],['doisMeses',10]]);
+});

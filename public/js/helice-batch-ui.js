@@ -26,6 +26,17 @@ function heliceBatchFill(items) {
   return quantities;
 }
 
+// As mesmas urgentes da Análise vêm primeiro (e recebem bruto primeiro em Usar sugestões); em cada grupo vale a prioridade.
+// Toda urgente aparece aqui: na lista ou, se faltar cadastro, entre as que não podem abrir OP.
+function heliceBatchGroups(items) {
+  const urgent = item => HeliceTableView.needsUrgentOrder(item), wanted = item => item.suggested_op > 0 || urgent(item);
+  const urgentFirst = list => [...list.filter(urgent), ...list.filter(item => !urgent(item))];
+  return {
+    lines: urgentFirst(items.filter(item => wanted(item) && !item.issue)), blocked: urgentFirst(items.filter(item => wanted(item) && item.issue)),
+    others: items.filter(item => !wanted(item) && !item.issue)
+  };
+}
+
 async function renderHeliceBatch() {
   const host = $('content');
   installInfoTips();
@@ -39,29 +50,32 @@ async function renderHeliceBatch() {
   if (!host.contains(panel)) return;
   $('hb-loading').remove();
   const items = data.items, byId = new Map(items.map(item => [item.id, item]));
-  const lines = items.filter(item => item.suggested_op > 0 && !item.issue), blocked = items.filter(item => item.suggested_op > 0 && item.issue);
-  const others = items.filter(item => !(item.suggested_op > 0) && !item.issue);
+  const { lines, blocked, others } = heliceBatchGroups(items), urgentTag = '<span class="helice-urgent-tag">Urgente</span>';
+  const urgentLines = lines.filter(HeliceTableView.needsUrgentOrder), urgentBlocked = blocked.filter(HeliceTableView.needsUrgentOrder).length;
   const horizon = coverageNumber(data.parameters.productionMonths) + (data.parameters.productionMonths < 2 ? ' mês' : ' meses');
   const rowMarkup = item => `<tr data-row="${escapeHtml(item.id)}"><td class="stock-number">${item.priority ?? '—'}</td>
-    <td class="ba-name"><strong>${escapeHtml(item.sku)}</strong>${HeliceTableView.needsUrgentOrder(item) ? '<span class="helice-urgent-tag">Urgente</span>' : ''}<small>${escapeHtml(item.description)}</small></td>
+    <td class="ba-name"><strong>${escapeHtml(item.sku)}</strong>${HeliceTableView.needsUrgentOrder(item) ? urgentTag : ''}<small>${escapeHtml(item.description)}</small></td>
     <td class="stock-number">${poPieces(item.incoming_quantity ?? 0)}</td><td class="stock-number">${poMonths(item.coverage_months)}</td>
     <td class="stock-number"><strong>${item.suggested_op > 0 ? poPieces(item.suggested_op) : '—'}</strong></td>
     <td class="hb-raw">${item.raws.map(raw => `<span>${escapeHtml(raw.sku)} <strong data-raw="${escapeHtml(raw.id)}"></strong></span>`).join('')}</td>
     <td class="stock-number"><input class="po-qty" type="number" min="0" max="1000000000" step="1" inputmode="numeric" data-product="${escapeHtml(item.id)}" aria-label="Quantidade da OP de ${escapeHtml(item.sku)}"></td>
     <td class="po-covers" data-covers="${escapeHtml(item.id)}"></td></tr>`;
+  const groupRow = label => `<tr class="hb-group"><th colspan="8" scope="colgroup">${label}</th></tr>`;
+  const urgentRow = urgentLines.length || urgentBlocked ? groupRow(`Urgentes · ${urgentLines.length + urgentBlocked}${urgentBlocked ? ` <small>${urgentBlocked === 1 ? '1 não pode' : urgentBlocked + ' não podem'} abrir OP ainda; veja o motivo no fim da tela</small>` : ''}`) : '';
+  const listMarkup = urgentRow + urgentLines.map(rowMarkup).join('') + (urgentRow && lines.length > urgentLines.length ? groupRow(`Outras sugestões · ${lines.length - urgentLines.length}`) : '') + lines.slice(urgentLines.length).map(rowMarkup).join('');
   const canCreate = lines.length || others.length;
   panel.innerHTML = `<div class="sync-review-head"><div><h3>Colocar OP${infoIcon('Cada hélice preenchida vira uma OP; em branco fica de fora. Ao abrir, o bruto da BOM sai do estoque. Todas entram juntas: se faltar bruto em uma, nenhuma é aberta.', 'Como funciona')}</h3></div>
-      ${lines.length ? `<span class="hb-fill"><button type="button" class="secondary" id="hb-fill">Usar sugestões</button>${infoIcon('Preenche pela prioridade, até onde o bruto em estoque alcança. Você pode alterar depois.', 'Usar sugestões')}</span>` : ''}</div>
+      ${lines.length ? `<span class="hb-fill"><button type="button" class="secondary" id="hb-fill">Usar sugestões</button>${infoIcon('Preenche primeiro as urgentes e depois as outras, pela prioridade, até onde o bruto em estoque alcança. Você pode alterar depois.', 'Usar sugestões')}</span>` : ''}</div>
     ${canCreate ? `<div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Hélice</th><th class="stock-number">Em produção</th>
         <th class="stock-number"><span class="ba-th">Cobertura${infoIcon('Estoque virtual ÷ média mensal, em meses. Já conta o que está em produção.', 'Cobertura')}</span></th>
         <th class="stock-number"><span class="ba-th">Sugestão${infoIcon('Coluna Colocar OP: média × ' + horizon + ' − estoque virtual, arredondada para cima em dezenas.', 'Sugestão')}</span></th>
         <th><span class="ba-th">Bruto livre${infoIcon('Estoque do bruto menos tudo o que está preenchido nesta tela, somando as hélices que usam o mesmo bruto.', 'Bruto livre')}</span></th>
         <th class="stock-number">Quantidade</th><th>Depois da OP</th></tr></thead>
-      <tbody id="hb-rows">${lines.map(rowMarkup).join('') || '<tr id="hb-none"><td colspan="8">Nenhuma hélice com sugestão agora. Você pode incluir uma abaixo.</td></tr>'}</tbody></table></div>
+      <tbody id="hb-rows">${lines.length ? listMarkup : urgentRow + '<tr id="hb-none"><td colspan="8">Nenhuma hélice com sugestão agora. Você pode incluir uma abaixo.</td></tr>'}</tbody></table></div>
     ${others.length ? `<div class="po-add"><label>Incluir outra hélice (sem sugestão)<select id="hb-add"><option value="">Escolha uma hélice…</option>${others.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.sku)} · ${escapeHtml(item.description)}</option>`).join('')}</select></label></div>` : ''}`
       : '<p class="card op-panel">Nenhuma hélice disponível para abrir OP.</p>'}
-    ${blocked.length ? `<details class="card sync-group"${lines.length ? '' : ' open'}><summary><span>Com sugestão, mas não podem abrir OP</span><span class="badge">${blocked.length}</span></summary>
-      <ul>${blocked.map(item => `<li><strong>${escapeHtml(item.sku)}</strong> · sugestão ${poPieces(item.suggested_op)} pç · ${escapeHtml(item.issue)}</li>`).join('')}</ul></details>` : ''}
+    ${blocked.length ? `<details class="card sync-group hb-blocked"${lines.length && !urgentBlocked ? '' : ' open'}><summary><span>Não podem abrir OP ainda</span><span class="badge">${blocked.length}</span></summary>
+      <ul>${blocked.map(item => `<li><strong>${escapeHtml(item.sku)}</strong>${HeliceTableView.needsUrgentOrder(item) ? urgentTag : ''}${item.suggested_op > 0 ? ` · sugestão ${poPieces(item.suggested_op)} pç` : ''} · ${escapeHtml(item.issue)}</li>`).join('')}</ul></details>` : ''}
     ${canCreate ? `<div class="sync-actions po-create-actions"><span id="po-create-status" role="alert"></span><strong id="hb-total" role="status" aria-live="polite"></strong><button type="button" class="secondary" id="hb-cancel">Cancelar</button><button type="button" id="hb-confirm" disabled>Abrir OPs</button></div>` : ''}`;
   if (!canCreate) return;
 
