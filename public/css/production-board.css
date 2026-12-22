@@ -254,3 +254,18 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .pb-traffic .pb-dot.pb-danger { background: #e5484d; color: #e5484d; }
 .pb-traffic .pb-dot.pb-warn { background: #f08c2e; color: #f08c2e; }
 .pb-traffic .pb-dot.pb-calm { background: #2f9e6b; color: #2f9e6b; }
+/* Atualizar PCP: duas planilhas lado a lado. */
+.pcp-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pcp-slots .sync-drop { height: 100%; }
+.pcp-slots .sync-drop.is-filled { border-style: solid; border-color: #2f9e6b; }
+.pcp-slots .sync-drop.is-filled .sync-upload-icon { background: #163b32; color: #8bd7b9; }
+.pcp-slots .sync-drop > span[data-pcp-name] { overflow-wrap: anywhere; }
+.pcp-table small { display: block; color: var(--muted); font-size: 12px; white-space: normal; }
+.pcp-table td:first-child { white-space: normal; min-width: 220px; }
+.pcp-table .stock-number { text-align: right; font-variant-numeric: tabular-nums; }
+.pcp-table td strong { display: inline; }
+.pcp-table .pcp-short, .sync-metric .pcp-short { color: #ffb2b8; font-weight: 700; }
+.sync-metric .pcp-warn { color: #ffbe7d; }
+#pcp-position { flex-basis: 100%; }
+#pcp-position:empty { display: none; }
+@media (max-width: 900px) { .pcp-slots { grid-template-columns: 1fr; } }

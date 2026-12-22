@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { transaction, withConnection } from "./database.js";
 import { buildBomTree } from "./bom-tree.js";
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
-import { TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
+import { LEGACY_TINY_FIELDS, TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
 
 const TYPES = new Set(["Produto acabado / componente", "Componente", "Hélice usinada", "Hélice bruta", "Bucha", "Caixa"]);
 const FAMILIES = new Set(["helices", "componentes", "buchas", "brutos"]);
@@ -23,7 +23,7 @@ function id(value, name = "id") { const result = String(value || ""); if (!UUID.
 function actor(value) { return text(value, "usuário", 100); }
 function jsonObject(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {}; }
 function productInput(data) {
-  if(data?.tinyImportFields!==undefined&&(!Array.isArray(data.tinyImportFields)||data.tinyImportFields.some(key=>!TINY_IMPORT_FIELDS.includes(key))))fail('Colunas Tiny inválidas.');
+  if(data?.tinyImportFields!==undefined&&(!Array.isArray(data.tinyImportFields)||data.tinyImportFields.some(key=>![...TINY_IMPORT_FIELDS,...LEGACY_TINY_FIELDS].includes(key))))fail('Colunas Tiny inválidas.');
   if(data?.status!==undefined&&!['active','inactive'].includes(data.status))fail('Status inválido.');
   const family = text(data?.family, "família", 32);
   const itemType = text(data?.itemType, "tipo", 64);

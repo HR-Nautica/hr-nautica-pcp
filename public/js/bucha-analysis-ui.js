@@ -19,12 +19,12 @@ async function renderBuchaAnalysis() {
     + (!data.initialImport && data.planilha ? '<button class="secondary" id="bu-import">Carga inicial das buchas</button>' : '')
     + '<details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
     + '<button type="button" role="menuitem" id="bu-planilha">' + (data.planilha ? 'Atualizar dados da planilha' : 'Carregar dados da planilha') + '</button>'
-    + '<button type="button" role="menuitem" id="bu-sync">Sincronizar Tiny</button></div></details>';
+    + '<button type="button" role="menuitem" id="bu-sync">Atualizar PCP</button></div></details>';
   const menu = $('page-actions').querySelector('.ba-menu');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
   $('bu-planilha').onclick = () => renderBuchaUpload('planilha');
   if ($('bu-new-po')) $('bu-new-po').onclick = () => renderLataoOrderCreate();
-  $('bu-sync').onclick = () => renderStockSync({ scope: 'buchas', returnPage: 'analysis-buchas' });
+  $('bu-sync').onclick = () => openPcpUpdate();
   if ($('bu-import')) $('bu-import').onclick = () => renderBuchaUpload('import');
   if ($('bu-register')) $('bu-register').onclick = () => registerMissingBuchas().catch(error => notify(error.message, true));
 

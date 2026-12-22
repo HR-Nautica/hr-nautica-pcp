@@ -29,6 +29,12 @@ after(async () => { await closeDatabase(); await admin.end(); });
 import {getHeliceAnalysis,getHeliceStructure,saveCoverageParameters,previewHeliceOrder,openHeliceOrder,listHeliceOrders} from '../../server/helice-analysis.js';
 import {addBomLine} from '../../server/product-catalog.js';
 
+// Média e saídas do período não são mais importadas: a posição anterior fica no último snapshot.
+async function seedMetrics(productId,metrics){
+  await admin.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,imported_at,result)
+    VALUES(md5(random()::text)||md5(random()::text),'antigo.xlsx','tiny_stock_v1','completed',0,0,0,0,'test',clock_timestamp()-interval '1 day',$1::jsonb)`,[JSON.stringify({changes:[{productId,metrics}]})]);
+}
+function salesWorkbook(rows){const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Quantidade','Valor','Frete','Total',null],...rows.map(([sku,quantity])=>['Produto '+sku,sku,quantity,1,0,1,null]),[null,null,null,null,null,null,null]]),'Vendas');return XLSX.write(book,{type:'buffer',bookType:'biff8'});}
 async function orderFixture(rawSku='BR'){
   const product=await createProduct({sku:'HE',description:'Hélice teste',itemType:'Hélice usinada',family:'helices',unit:'UN',tinyImportFields:['physical_quantity','expected_outgoing_quantity','monthly_average']},'test');
   const raw=await createProduct({sku:rawSku,description:'Bruto teste',itemType:'Hélice bruta',family:'brutos',unit:'UN'},'test');
@@ -37,8 +43,8 @@ async function orderFixture(rawSku='BR'){
   await addBomLine(product.id,{childProductId:bushing.id,quantity:1,unit:'UN'},'test');
   await admin.query('UPDATE public.product_stock_balances SET physical_quantity=10 WHERE product_id=$1',[raw.id]);
   await admin.query('UPDATE public.product_stock_balances SET physical_quantity=25 WHERE product_id=$1',[bushing.id]);
-  const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)',null,null,null,null,null,'Saídas previstas','Estoque físico','Média mensal'],['Hélice','HE',null,null,null,null,null,16,6,5]]),'Tiny');
-  await syncTinyStock(XLSX.write(book,{type:'buffer',bookType:'xlsx'}),{actor:'test',fileName:'tiny.xlsx',requestId:'1'.repeat(32)});
+  await seedMetrics(product.id,{monthly_average:5});
+  await syncTinyStock(stockWorkbook([['HE',6]]),{actor:'test',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'1'.repeat(32)});
   return {product,raw,bushing};
 }
 test('apontamento divide o lote, controla previsão e mantém estoque físico', async () => {
@@ -127,7 +133,7 @@ test('nova OP consome apenas bruto uma vez e atualiza produção prevista sem cr
   const structure=await getHeliceStructure(product.id);assert.equal(structure.product.open_orders[0].id,opened.order.id);
   assert.equal(Number(structure.bomTree.find(node=>node.item.id===raw.id).item.physical_quantity),4);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='OPEN_OP'")).rows[0].total,1);
-  await syncTinyStock(XLSX.write((()=>{const b=XLSX.utils.book_new();XLSX.utils.book_append_sheet(b,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)',null,null,null,null,null,'Saídas previstas','Estoque físico','Média mensal'],['Hélice','HE',null,null,null,null,null,16,6,5]]),'Tiny');return b;})(),{type:'buffer',bookType:'xlsx'}),{actor:'test',fileName:'tiny.xlsx',requestId:'2'.repeat(32)});
+  await syncTinyStock(stockWorkbook([['HE',6]]),{actor:'test',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'2'.repeat(32)});
   assert.equal((await getHeliceAnalysis()).items[0].incoming_quantity,3);
 });
 test('falta de bruto, produto inativo e prévia obsoleta bloqueiam OP sem baixa parcial',async()=>{
@@ -271,36 +277,72 @@ test('histórico Tiny usa usuário e data persistidos e ignora prévias e import
  assert.equal((await getLastTinyStockUpdate()).username,'lucas');
 });
 import {listProducts,listStock} from '../../server/product-catalog.js';
-function planningWorkbook({physical=10,outgoing=3,incoming=5,virtual=12,period=20,average=2}={}){const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)',null,null,'Un',null,'Entradas previstas','Saídas previstas','Estoque físico','Estoque virtual','Estoque mínimo',null,'Saídas do período','Média mensal'],['Produto','METRICS',null,null,'UN',null,incoming,outgoing,physical,virtual,period*3,null,999,average]]),'Sheet1');return XLSX.write(book,{type:'buffer',bookType:'xlsx'});}
-test('planejamento usa só o último snapshot confirmado por produto e não soma importações',async()=>{
- await createProduct({sku:'METRICS',description:'Métricas',family:'componentes',itemType:'Componente',unit:'UN',tinyImportEnabled:true},'tiny.test');
- const options={actor:'tiny.test',fileName:'metrics.xlsx',requestId:'1'.repeat(32)};
- const first=planningWorkbook();await syncTinyStock(first,options);
- let item=(await listProducts({query:'METRICS'})).items[0];
- assert.equal((await listStock({query:'METRICS'}))[0].expected_outgoing_quantity,3);assert.equal(item.incoming_quantity,null);assert.equal(item.expected_outgoing_quantity,3);assert.equal(item.virtual_quantity,7);assert.equal(item.period_outgoing_quantity,20);assert.equal(item.monthly_average,2);
- await syncTinyStock(planningWorkbook({physical:4,outgoing:8,average:0}),{...options,requestId:'2'.repeat(32)});
- item=(await listProducts({query:'METRICS'})).items[0];assert.equal(Number(item.physical_quantity),4);assert.equal(item.expected_outgoing_quantity,8);assert.equal(item.monthly_average,0);assert.equal(item.virtual_quantity,-4);assert.equal(item.incoming_quantity,null);
- await syncTinyStock(planningWorkbook({outgoing:100}),{...options,requestId:'3'.repeat(32),preview:true});
- assert.equal((await listProducts({query:'METRICS'})).items[0].expected_outgoing_quantity,8);
- await syncTinyStock(stockWorkbook([['METRICS',7]]),{...options,requestId:'4'.repeat(32)});
- item=(await listProducts({query:'METRICS'})).items[0];assert.equal(item.expected_outgoing_quantity,null);assert.equal(Number(item.physical_quantity),7);
- await assert.rejects(syncTinyStock(planningWorkbook({outgoing:'inválido'}),{...options,requestId:'5'.repeat(32)}));
- assert.equal(Number((await listProducts({query:'METRICS'})).items[0].physical_quantity),7);
+// Exportação completa do Tiny: tudo além de SKU e Estoque físico deve ser ignorado.
+function tinyExport(rows){const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Cód. no Fornecedor Padrão','Fornecedor Padrão','Un','Custo médio','Entradas previstas','Saídas previstas','Estoque físico','Estoque virtual','Estoque mínimo','Estoque máximo','Saídas do período','Média mensal'],...rows.map(([sku,quantity])=>['Produto',sku,null,null,'UN',1,999,777,quantity,999,888,null,666,555])]),'Sheet1');return XLSX.write(book,{type:'buffer',bookType:'xlsx'});}
+const metric=async sku=>{const item=(await listProducts({query:sku})).items.find(entry=>entry.primary_sku===sku);return [item.physical_quantity===null?null:Number(item.physical_quantity),item.expected_outgoing_quantity,item.monthly_average,item.period_outgoing_quantity];};
+test('Atualizar PCP: físico do Tiny e vendido da outra planilha entram juntos; quem não vendeu volta a zero',async()=>{
+ const make=(sku,fields,extra={})=>createProduct({sku,description:'Item '+sku,family:'helices',itemType:'Hélice usinada',unit:'UN',tinyImportFields:fields,...extra},'pcp');
+ const both=['physical_quantity','expected_outgoing_quantity'];
+ const a=await make('PCP-A',[...both,'monthly_average','period_outgoing_quantity']);await make('PCP-B',both);await make('PCP-SEM-LINHA',both);await make('PCP-SO-FISICO',['physical_quantity']);await make('PCP-FORA',[]);await make('PCP-INATIVO',both,{status:'inactive'});
+ await seedMetrics(a.id,{expected_outgoing_quantity:3,monthly_average:12,period_outgoing_quantity:40,period_outgoing_rule:'tiny_minimum_div3'});
+ const stock=tinyExport([['PCP-A',10],['PCP-B',5],['PCP-SO-FISICO',8],['PCP-FORA',9],['PCP-INATIVO',7],['NAO-EXISTE',1]]);
+ const sales=salesWorkbook([['pcp-a',18],['PCP-A',2],['PCP-SEM-LINHA',4],['PCP-SO-FISICO',6],['PCP-FORA',1],['PCP-INATIVO',1],['VENDA-SEM-CADASTRO',22]]);
+ const options={actor:'pcp',fileName:'tiny.xlsx',sales,salesFileName:'vendas.xls',requestId:'1'.repeat(32)};
+ const preview=await syncTinyStock(stock,{...options,preview:true});
+ assert.deepEqual(await metric('PCP-A'),[null,3,12,40]);
+ assert.deepEqual(preview.changes.map(item=>[item.sku,item.metrics.expected_outgoing_quantity]).sort(),[['PCP-A',20],['PCP-B',0],['PCP-SEM-LINHA',4],['PCP-SO-FISICO',null]]);
+ assert.deepEqual(preview.unknownSales.map(item=>[item.sku,item.quantity]),[['VENDA-SEM-CADASTRO',22]]);
+ assert.deepEqual(preview.ignoredSales.map(item=>[item.sku,item.quantity]).sort(),[['PCP-FORA',1],['PCP-INATIVO',1],['PCP-SO-FISICO',6]]);
+ assert.deepEqual(preview.missingStock.map(item=>item.sku),['PCP-SEM-LINHA']);assert.deepEqual(preview.unknown,['NAO-EXISTE']);
+ // Mudar qualquer uma das duas planilhas depois da conferência invalida a confirmação.
+ await assert.rejects(syncTinyStock(stock,{...options,sales:salesWorkbook([['PCP-A',1]]),expectedPlan:preview.planChecksum}),{code:'TINY_PREVIEW_STALE'});
+ const saved=await syncTinyStock(stock,{...options,expectedPlan:preview.planChecksum});
+ assert.deepEqual([saved.lastUpdate.username,saved.lastUpdate.fileName,saved.lastUpdate.salesFileName],['pcp','tiny.xlsx','vendas.xls']);
+ assert.equal((await syncTinyStock(stock,{...options,expectedPlan:preview.planChecksum})).idempotent,true);
+ // Média e saídas do período ficam como estavam, mesmo com valores na planilha do Tiny.
+ assert.deepEqual(await metric('PCP-A'),[10,20,12,40]);assert.deepEqual(await metric('PCP-B'),[5,0,null,null]);assert.deepEqual(await metric('PCP-SEM-LINHA'),[null,4,null,null]);assert.deepEqual(await metric('PCP-SO-FISICO'),[8,null,null,null]);
+ assert.equal((await listProducts({query:'PCP-A'})).items[0].virtual_quantity,-10);
+ // Próximo envio: quem saiu da planilha de vendidos volta a zero, inclusive sem linha no Tiny.
+ await syncTinyStock(tinyExport([['PCP-A',30]]),{...options,sales:salesWorkbook([['PCP-B',2]]),requestId:'2'.repeat(32)});
+ assert.deepEqual([await metric('PCP-A'),await metric('PCP-B'),await metric('PCP-SEM-LINHA')],[[30,0,12,40],[5,2,null,null],[null,0,null,null]]);
+ // Erro na planilha de vendidos não deixa o estoque entrar sozinho.
+ await assert.rejects(syncTinyStock(tinyExport([['PCP-A',99]]),{...options,sales:salesWorkbook([['PCP-A','oops']]),requestId:'3'.repeat(32)}),/vendidos, linha 2/);
+ assert.deepEqual(await metric('PCP-A'),[30,0,12,40]);
+ assert.equal((await getLastTinyStockUpdate('helices')).salesFileName,'vendas.xls');
+ await assert.rejects(getLastTinyStockUpdate('outra'),/Família/);
 });
-test('permissões Tiny por coluna preservam físico ERP e métricas desmarcadas',async()=>{
- let product=await createProduct({sku:'METRICS',description:'Seleção Tiny',family:'componentes',itemType:'Componente',unit:'UN',tinyImportFields:['expected_outgoing_quantity']},'tiny.test');
- assert.deepEqual(product.source_metadata.tinyImportFields,['expected_outgoing_quantity']);
+test('rota Atualizar PCP exige as duas planilhas, aceita qualquer ordem e grava o usuário da sessão',async()=>{
+ const [{default:express},{default:router}]=await Promise.all([import('express'),import('../../server/routes/catalog.js')]);
+ const app=express();app.use(express.json({limit:'25mb'}));app.use((req,_res,next)=>{req.auth={username:'lucas',role:'admin'};next();});app.use(router);
+ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+ try{
+  await createProduct({sku:'ROTA',description:'Rota',family:'helices',itemType:'Hélice usinada',unit:'UN',tinyImportEnabled:true},'pcp');
+  const file=(fileName,buffer)=>({fileName,fileBase64:Buffer.from(buffer).toString('base64')}),stock=file('tiny.xlsx',tinyExport([['ROTA',9]])),sales=file('vendas.xls',salesWorkbook([['ROTA',11]]));
+  const send=async(path,body)=>{const response=await fetch(`http://127.0.0.1:${server.address().port}/stock/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:'e'.repeat(32),...body})});return [response.status,await response.json()];};
+  for(const files of [undefined,[stock],[stock,stock],[sales,sales]])assert.equal((await send('preview',{files}))[0],400);
+  assert.equal((await send('sync',{files:[stock,sales]}))[0],400);
+  const [status,preview]=await send('preview',{files:[sales,stock]});
+  assert.deepEqual([status,preview.fileName,preview.salesFileName,preview.updated],[200,'tiny.xlsx','vendas.xls',1]);
+  const [,saved]=await send('sync',{files:[stock,sales],expectedPlan:preview.planChecksum});
+  assert.equal(saved.lastUpdate.username,'lucas');assert.deepEqual(await metric('ROTA'),[9,11,null,null]);
+  const last=await (await fetch(`http://127.0.0.1:${server.address().port}/stock/last-update?scope=helices`)).json();assert.equal(last.lastUpdate.salesFileName,'vendas.xls');
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+test('permissões por coluna preservam físico ERP e o vendido desmarcado',async()=>{
+ let product=await createProduct({sku:'METRICS',description:'Seleção',family:'componentes',itemType:'Componente',unit:'UN',tinyImportFields:['expected_outgoing_quantity']},'tiny.test');
  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=7 WHERE product_id=$1',[product.id]);
- const options={actor:'tiny.test',fileName:'selecao.xlsx',requestId:'6'.repeat(32)};
- const preview=await syncTinyStock(planningWorkbook({physical:100,outgoing:8}),{...options,preview:true});
+ const options={actor:'tiny.test',fileName:'selecao.xlsx',sales:salesWorkbook([['METRICS',8]]),requestId:'6'.repeat(32)};
+ const preview=await syncTinyStock(tinyExport([['METRICS',100]]),{...options,preview:true});
  assert.equal(Number(preview.changes[0].current),7);assert.deepEqual(preview.changes[0].fields,['expected_outgoing_quantity']);
- await syncTinyStock(planningWorkbook({physical:100,outgoing:8}),{...options,expectedPlan:preview.planChecksum});
+ await syncTinyStock(tinyExport([['METRICS',100]]),{...options,expectedPlan:preview.planChecksum});
  let item=(await listProducts({query:'METRICS'})).items[0];assert.equal(Number(item.physical_quantity),7);assert.equal(item.stock_authority,'erp');assert.equal(item.expected_outgoing_quantity,8);assert.equal(item.incoming_quantity,null);
- product=await updateProduct(product.id,{sku:product.primary_sku,description:product.description,family:product.family,itemType:product.item_type,unit:product.unit,status:'active',version:product.version,tinyImportFields:['physical_quantity']},'tiny.test');
- await syncTinyStock(planningWorkbook({physical:12,outgoing:33}),{...options,requestId:'7'.repeat(32)});
+ assert.equal((await listStock({query:'METRICS'}))[0].expected_outgoing_quantity,8);
+ const update=fields=>updateProduct(product.id,{sku:product.primary_sku,description:product.description,family:product.family,itemType:product.item_type,unit:product.unit,status:'active',version:product.version,tinyImportFields:fields},'tiny.test');
+ product=await update(['physical_quantity']);
+ await syncTinyStock(tinyExport([['METRICS',12]]),{...options,sales:salesWorkbook([['METRICS',33]]),requestId:'7'.repeat(32)});
  item=(await listProducts({query:'METRICS'})).items[0];assert.equal(Number(item.physical_quantity),12);assert.equal(item.expected_outgoing_quantity,8);assert.equal(item.stock_authority,'tiny_import');
- product=await updateProduct(product.id,{sku:product.primary_sku,description:product.description,family:product.family,itemType:product.item_type,unit:product.unit,status:'active',version:product.version,tinyImportFields:[]},'tiny.test');
- const skipped=await syncTinyStock(planningWorkbook({physical:99}),{...options,requestId:'8'.repeat(32)});assert.equal(skipped.disabled,1);assert.equal(skipped.updated,0);
+ product=await update([]);
+ const skipped=await syncTinyStock(tinyExport([['METRICS',99]]),{...options,requestId:'8'.repeat(32)});assert.equal(skipped.disabled,1);assert.equal(skipped.updated,0);
  item=(await listProducts({query:'METRICS'})).items[0];assert.equal(Number(item.physical_quantity),12);assert.equal(item.expected_outgoing_quantity,8);assert.deepEqual(item.source_metadata.tinyImportFields,[]);
  await assert.rejects(createProduct({sku:'INVALID',description:'Inválido',family:'componentes',itemType:'Componente',tinyImportFields:['stock_one_quantity']},'tiny.test'));
 });

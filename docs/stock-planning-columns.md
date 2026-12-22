@@ -1,5 +1,7 @@
 # Colunas do Estoque Geral — fontes e cálculos
 
+> Alterado em 22/12/2026: vendido vem do relatório de vendas; média e saídas do período não são mais importadas do Tiny. Ver `atualizar-pcp.md`.
+
 Definição atualizada pelo usuário em 05/11/2026:
 
 | Coluna | Fonte / regra |

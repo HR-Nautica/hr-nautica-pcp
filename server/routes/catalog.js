@@ -208,11 +208,16 @@ for (const preview of [true, false]) {
 }
 
 export default router;
-import { syncTinyStock, getLastTinyStockUpdate } from '../tiny-stock-sync.js';
-router.get('/stock/last-update',async(_req,res,next)=>{try{res.json({ok:true,lastUpdate:await getLastTinyStockUpdate()});}catch(error){reply(error,res,next);}});
+import { syncTinyStock, getLastTinyStockUpdate, identifyPcpFiles } from '../tiny-stock-sync.js';
+router.get('/stock/last-update',async(req,res,next)=>{try{res.json({ok:true,lastUpdate:await getLastTinyStockUpdate(String(req.query.scope??'all'))});}catch(error){reply(error,res,next);}});
+// Atualizar PCP: estoque do Tiny e peças vendidas entram sempre juntos, na mesma transação.
 for(const preview of [true,false])router.post(preview?'/stock/preview':'/stock/sync',async(req,res,next)=>{try{
- const encoded=String(req.body?.fileBase64||'');
- if(!encoded||encoded.length>20000000||!/^[A-Za-z0-9+/=]+$/.test(encoded))throw new CatalogError('Arquivo inválido ou maior que o limite permitido.');
- if(!preview&&!/^[0-9a-f]{64}$/.test(String(req.body?.expectedPlan||'')))throw new CatalogError('Analise a planilha antes de confirmar.');
- res.json({ok:true,...await syncTinyStock(Buffer.from(encoded,'base64'),{actor:actor(req),fileName:req.body?.fileName,requestId:req.body?.requestId,preview,expectedPlan:req.body?.expectedPlan,scope:req.body?.scope??'all'})});
+ const files=(Array.isArray(req.body?.files)?req.body.files:[]).map(file=>{
+  const encoded=String(file?.fileBase64||'');
+  if(!encoded||encoded.length>12000000||!/^[A-Za-z0-9+/=]+$/.test(encoded))throw new CatalogError('Arquivo inválido ou maior que o limite permitido.');
+  return {name:String(file?.fileName||'planilha').slice(0,300),buffer:Buffer.from(encoded,'base64')};
+ });
+ const {stock,sales}=identifyPcpFiles(files);
+ if(!preview&&!/^[0-9a-f]{64}$/.test(String(req.body?.expectedPlan||'')))throw new CatalogError('Analise as planilhas antes de confirmar.');
+ res.json({ok:true,...await syncTinyStock(stock.buffer,{actor:actor(req),fileName:stock.name,sales:sales.buffer,salesFileName:sales.name,requestId:req.body?.requestId,preview,expectedPlan:req.body?.expectedPlan,scope:req.body?.scope??'all'})});
 }catch(error){reply(error,res,next);}});
