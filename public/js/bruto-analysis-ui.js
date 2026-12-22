@@ -292,3 +292,28 @@ async function registerMissingBrutos() {
   await render();
   notify(`${result.created.length} brutos cadastrados.`);
 }
+
+// Ordens de Produção → Brutos: resumo simples do que está em OP, quanto e com qual prioridade.
+const brutoLevels = { alta: ['Alta', 'pb-danger'], media: ['Média', 'pb-warn'], baixa: ['Baixa', 'pb-calm'], sem_dados: ['Sem média', ''] };
+function brutoPriorityReason(row) {
+  if (row.missing > 0) return 'Faltam ' + brutoPieces(row.missing) + ' pç para as hélices' + (row.missing_after_casting > 0 ? '; mesmo com a fundição, faltam ' + brutoPieces(row.missing_after_casting) : row.casting > 0 ? '; a fundição cobre' : '');
+  if (row.low_sales) return 'Quase sem venda (' + brutoPieces(row.monthly) + ' por mês)';
+  if (row.months_after === null) return 'Sem média de venda para calcular';
+  if (row.stock <= 0) return 'Sem estoque';
+  return (row.helice_demand > 0 ? 'Depois das hélices, sobra estoque para ' : 'Estoque para ') + brutoMonths(row.months_after) + (row.months_after < 2 ? ' mês' : ' meses');
+}
+function brutoPrioritiesMarkup(data) {
+  const number = (value, tip, label) => '<td class="stock-number">' + value + infoIcon(tip, label) + '</td>';
+  const head = (label, tip, numeric) => '<th class="' + (numeric ? 'stock-number' : '') + '"><span class="ba-th">' + label + infoIcon(tip, label) + '</span></th>';
+  return '<section class="card br-prio" aria-label="Brutos em produção por prioridade"><div class="br-prio-head"><h2>Em produção, por prioridade</h2><span>' + data.rows.length + (data.rows.length === 1 ? ' bruto · ' : ' brutos · ') + brutoPieces(data.rows.reduce((sum, row) => sum + row.in_production, 0)) + ' pç</span></div>'
+    + (data.without_order.length ? '<p class="br-prio-alert"><strong>Em falta e sem OP:</strong> ' + data.without_order.map(row => escapeHtml(row.sku)).join(', ') + '. <button type="button" class="secondary" id="br-analysis">Analisar brutos</button></p>' : '')
+    + (data.rows.length ? '<div class="table-wrap ba-table-wrap"><table class="ba-table"><thead><tr>'
+      + head('Prioridade', 'Estoque menos o que as hélices ainda vão consumir, em meses de venda. Alta: falta peça ou sobra menos de 1 mês. Média: abaixo de ' + brutoPieces(data.targetMonths) + ' meses. Baixa: na meta ou quase sem venda.') + head('Bruto', '')
+      + head('Em OP', 'Peças nas OPs de bruto em aberto: fundição e polimento.', true) + head('Estoque', 'Saldo físico + peças em polimento (já fundidas), como na Análise de Brutos.', true)
+      + head('Hélices vão usar', 'Colocar OP das hélices que usam este bruto. OP de hélice já aberta não entra: ela baixou o bruto na abertura.', true) + head('Situação', '') + '</tr></thead><tbody>'
+      + data.rows.map(row => { const [label, tone] = brutoLevels[row.level]; return '<tr class="' + tone + '"><td class="br-level"><span class="pb-rank">' + row.priority + '</span> <span>' + label + '</span></td>'
+        + '<td class="ba-name"><button type="button" class="br-link" data-bruto-filter="' + escapeHtml(row.sku) + '" title="Ver as OPs deste bruto">' + escapeHtml(row.sku) + '</button>' + infoIcon(row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + row.sku) + '</td>'
+        + '<td class="stock-number"><strong>' + brutoPieces(row.in_production) + '</strong><small>' + [[row.casting, 'fundição'], [row.polishing, 'polimento']].filter(([value]) => value > 0).map(([value, name]) => name + ' ' + brutoPieces(value)).join(' · ') + (row.lots_without_order ? ' · ' + brutoPieces(row.lots_without_order) + ' sem OP gerada' : '') + '</small></td>'
+        + number(brutoPieces(row.stock)) + number(row.helice_demand ? brutoPieces(row.helice_demand) : '—', row.helices.map(item => item.sku + ': ' + brutoPieces(item.quantity)).join(' · '), 'Hélices a produzir')
+        + '<td class="br-reason">' + escapeHtml(brutoPriorityReason(row)) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="pb-empty br-empty">Nenhum bruto em produção.</p>') + '</section>';
+}

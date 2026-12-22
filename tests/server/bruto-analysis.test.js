@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { buildBrutoRows, mergePlanilhaAverages, parseBrutoSheet, parseCoverageSheet } from '../../server/bruto-analysis.js';
+import { buildBrutoPriorities, buildBrutoRows, mergePlanilhaAverages, parseBrutoSheet, parseCoverageSheet } from '../../server/bruto-analysis.js';
 import { validateBrutoSettings } from '../../server/bruto-settings.js';
 
 function brutoWorkbook() {
@@ -110,4 +110,18 @@ test('aba Cobertura: célula vazia de cobertura ou Colocar OP fica sem valor, n�
     [1, 'A', 1, 'HR A', 'nr 10', 20.8], [2, 'B', 2, 'HR B', 'nr 10', 5, 0, 30]]), 'Cobertura');
   const { helices } = parseCoverageSheet(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
   assert.deepEqual(helices.map(item => [item.sku, item.monthly, item.coverage, item.colocar_op]), [['HR A', 20.8, null, null], ['HR B', 5, 0, 30]]);
+});
+
+test('prioridade das OPs de bruto: demanda das hélices passa na frente mesmo com estoque', () => {
+  const product = (id, sku, physical = '0') => ({ id, primary_sku: sku, description: sku, physical_quantity: physical, status: 'active', item_type: 'Hélice bruta', stock_authority: 'erp' });
+  const item = (id, raw, monthly, suggested) => ({ id, primary_sku: id, monthly_average: monthly, suggested_op: suggested, raw_products: [{ id: raw }] });
+  const op = (id, raw, stage, pieces) => ({ order: { id, kind: 'bruto', number: id, product_id: raw, sku: raw, status: 'open', remaining_quantity: pieces }, stage, pieces });
+  const { rows, without_order: missing } = buildBrutoPriorities({ targetMonths: 2,
+    brutoProducts: [product('A', 'COQUILHA 02', '300'), product('B', 'COQUILHA 03', '50'), product('C', 'COQUILHA 04', '900'), product('D', 'COQUILHA 05'), product('E', 'COQUILHA 06'), product('F', 'COQUILHA 07', '150'), product('G', 'COQUILHA 08')],
+    items: [item('H1', 'A', 100, 350), item('H2', 'B', 100, 0), item('H3', 'C', 100, 100), item('H4', 'D', 0.2, 0), item('H5', 'E', 80, 0), item('H6', 'F', 100, null)],
+    orders: [op('1', 'A', 1, 20), op('2', 'A', 2, 10), op('3', 'B', 1, 200), op('4', 'C', 1, 200), op('5', 'D', 1, 200), op('6', 'F', 1, 10), op('7', 'G', 1, 5)] });
+  // A tem 310 em estoque (3 meses), mas as hélices vão usar 350: falta 40 e passa à frente de B, com 0,5 mês.
+  assert.deepEqual(rows.map(row => [row.priority, row.sku, row.level, row.months_after]), [[1, 'COQUILHA 02', 'alta', -0.4], [2, 'COQUILHA 03', 'alta', 0.5], [3, 'COQUILHA 07', 'media', 1.5], [4, 'COQUILHA 05', 'baixa', 0], [5, 'COQUILHA 04', 'baixa', 8], [6, 'COQUILHA 08', 'sem_dados', null]]);
+  assert.deepEqual([rows[0].in_production, rows[0].stock, rows[0].helice_demand, rows[0].missing, rows[0].missing_after_casting, rows[0].helices], [30, 310, 350, 40, 20, [{ sku: 'H1', quantity: 350 }]]);
+  assert.deepEqual(missing.map(row => row.sku), ['COQUILHA 06']);
 });
