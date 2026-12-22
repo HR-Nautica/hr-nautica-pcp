@@ -20,7 +20,7 @@ Menu: **Análise de Produção → Buchas** e **Ordens de Produção → Buchas*
 - **Latão**: ver "Latão" abaixo (regra de 22/12/2026).
 - **Dados da planilha** (`hrn_bucha_planilha_v1`, atualizável, `BUCHA_PLANILHA`): buchas, hélice → bucha, peças de latão, SKU de latão por diâmetro, estoque de latão.
 - **Carga inicial** (única, `hrn_bucha_import_v1`): OPs com ENTREGUE vazio → OP em Usinagem; Para Vulcanizar → OP em Vulcanização; Retrabalho → OP em Em retrabalho (`IMPORT_BUCHA_OP`); **Finalizada → saldo inicial só se a bucha não tem saldo** (`INIT_BUCHA_STOCK`) — nunca sobrescreve estoque. Exige todas as buchas cadastradas; repetir o mesmo arquivo é idempotente; outro arquivo é recusado.
-- OPs de bucha não aparecem no Quadro de prioridades das hélices; Cancelar OPs do sistema também cancela as OPs de bucha abertas na tela.
+- OPs de bucha não aparecem no Quadro de prioridades das hélices; Cancelar OPs do sistema **não** altera OPs de bucha (corrigido em 22/12/2026).
 
 ## Quadro das buchas — 22/12/2026
 

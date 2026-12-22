@@ -795,4 +795,10 @@ test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho 
   assert.equal((await act(byQuantity(100),1,'5c',{action:'report',approved:100,scrap:0,waiting:0})).order.status,'completed');
   assert.equal((await act(byQuantity(3),1,'5d',{action:'report',approved:3,scrap:0,waiting:0})).order.status,'completed');
   assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:0,estoque:178,retrabalho:0});
+  // Cancelar OPs do sistema (hélices e brutos) não lista nem altera OP de bucha, nem os lotes separados dela.
+  const bruto=(await openBrutoOrder((await listBrutoProducts())[0].id,{quantity:6,requestId:'6a'.repeat(16)},'tela')).order;
+  const reset=await resetManualProduction({},'admin');
+  assert.deepEqual(reset.orders.map(item=>item.number),[bruto.number]);
+  await resetManualProduction({preview:false,expectedPlan:reset.planToken},'admin');
+  assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:0,estoque:178,retrabalho:0});
 });
