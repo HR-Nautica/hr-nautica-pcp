@@ -56,10 +56,7 @@ async function renderBuchaAnalysis() {
     + '<span class="ba-count" id="bu-count" role="status" aria-live="polite"></span>'
     + (pending.length ? infoIcon(pending.join(' '), 'Cargas pendentes', 'warn') : '') + infoIcon(sources, 'Origem dos dados')
     + '<span class="ba-status" id="bu-status" role="status" aria-live="polite"></span></div></section>'
-    + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Buchas" tabindex="0"><table class="ba-table"><thead><tr>'
-    + [['Prio.', ''], ['Bucha', ''], ['Finalizada', tips.finalizada], ['OP em aberto', 'OPs de bucha em Usinagem.'], ['Vulcanização', 'Peças em Vulcanização (Para vulcanizar).'], ['Em retrabalho', 'Peças em retrabalho.'], ['Consumo mensal', tips.consumption], ['Cobertura', tips.coverage], ['Cob. virtual', tips.virtual], ['Nec. crítica', tips.critical], ['Sugestão OP', tips.need]]
-      .map(([label, tip], index) => '<th class="' + (index === 1 ? '' : 'stock-number') + '"><span class="ba-th"><span>' + label + '</span>' + infoIcon(tip, label) + '</span></th>').join('')
-    + '<th><span class="sr-only">Ações</span></th></tr></thead><tbody id="bu-rows"></tbody></table></div>'
+    + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Buchas" tabindex="0"><table class="ba-table"><thead id="bu-head"></thead><tbody id="bu-rows"></tbody></table></div>'
     + '<h3 class="bu-section">Latão das OPs em usinagem ' + infoIcon('Necessidade = peças das OPs em Usinagem × (comprimento da bucha + ' + settings.allowanceMm + ' mm de sobremetal). Barras de ' + settings.barMeters + ' m. Informe o estoque em metros e salve.', 'Latão') + '</h3>'
     + '<form id="bu-latao" class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th>Diâmetro</th><th>SKU</th><th class="stock-number">Estoque (m)</th><th class="stock-number">Necessidade (m)</th><th class="stock-number">Saldo (m)</th><th class="stock-number">Barras a comprar</th><th>Situação</th></tr></thead><tbody>'
     + data.latao.map(row => '<tr class="' + (row.status === 'COMPRAR' ? 'pb-danger' : '') + '"><td><strong>' + escapeHtml(row.diameter) + '</strong></td><td>' + escapeHtml(row.sku ?? '—') + '</td>'
@@ -69,12 +66,40 @@ async function renderBuchaAnalysis() {
     + '</tbody></table><div class="sync-actions"><button type="submit" class="secondary">Salvar estoque de latão</button></div></form>';
 
   let term = '', onlyNeed = false, onlyUrgent = false;
+  // Ordenação por coluna, como na Análise de Brutos: clicar alterna o sentido; Bucha em A–Z; vazios sempre no fim.
+  const columns = [
+    ['priority', 'Prio.', ''], ['code', 'Bucha', ''], ['finalizada', 'Finalizada', tips.finalizada], ['usinagem', 'OP em aberto', 'OPs de bucha em Usinagem.'],
+    ['vulcanizacao', 'Vulcanização', 'Peças em Vulcanização (Para vulcanizar).'], ['retrabalho', 'Em retrabalho', 'Peças em retrabalho.'], ['consumption', 'Consumo mensal', tips.consumption],
+    ['coverage', 'Cobertura', tips.coverage], ['virtual_coverage', 'Cob. virtual', tips.virtual], ['critical', 'Nec. crítica', tips.critical], ['need', 'Sugestão OP', tips.need]
+  ];
+  let sort = { key: 'priority', desc: false };
+  const sorted = rows => [...rows].sort((a, b) => {
+    const x = a[sort.key] ?? null, y = b[sort.key] ?? null;
+    if ((x === null) !== (y === null)) return x === null ? 1 : -1;
+    const order = typeof x === 'string' ? x.localeCompare(y, 'pt-BR', { numeric: true }) : (x ?? 0) - (y ?? 0);
+    return (sort.desc ? -order : order) || a.priority - b.priority;
+  });
+  const head = () => '<tr>' + columns.map(([key, label, tip]) => {
+    const active = sort.key === key, text = key === 'code';
+    const next = active && !sort.desc ? (text ? 'Z a A' : 'decrescente') : (text ? 'A a Z' : 'crescente');
+    return '<th class="' + (text ? '' : 'stock-number') + '" aria-sort="' + (active ? (sort.desc ? 'descending' : 'ascending') : 'none') + '"><span class="ba-th">'
+      + '<button type="button" class="stock-sort" data-bu-sort="' + key + '" aria-label="Ordenar por ' + label + ': ' + next + '"><span>' + label + '</span><span class="stock-sort-arrow" aria-hidden="true">' + (active ? (sort.desc ? '↓' : '↑') : '↕') + '</span></button>'
+      + infoIcon(tip, label) + '</span></th>';
+  }).join('') + '<th><span class="sr-only">Ações</span></th></tr>';
   const paint = () => {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
     const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) && (!onlyUrgent || row.urgent) &&
       (!needle || [row.code, row.description, ...row.used_by].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
     $('bu-count').textContent = rows.length + ' de ' + data.rows.length;
-    $('bu-rows').innerHTML = rows.map(row => {
+    $('bu-head').innerHTML = head();
+    $('bu-head').querySelectorAll('[data-bu-sort]').forEach(button => {
+      button.onclick = () => {
+        sort = { key: button.dataset.buSort, desc: sort.key === button.dataset.buSort && !sort.desc };
+        paint();
+        $('bu-head').querySelector('[data-bu-sort="' + sort.key + '"]')?.focus();
+      };
+    });
+    $('bu-rows').innerHTML = sorted(rows).map(row => {
       const tone = row.urgent || (row.coverage !== null && row.coverage < 1) ? 'pb-danger' : row.coverage !== null && row.coverage < months ? 'pb-warn' : 'pb-calm';
       const action = row.registered && !row.issue ? '<button class="secondary" data-bu-op="' + escapeHtml(row.product_id) + '" data-code="' + escapeHtml(row.code) + '">' + (row.need > 0 ? 'Abrir OP de ' + buPieces(row.need) : 'Abrir OP') + '</button>' : infoIcon(row.issue, 'Pendência', 'warn');
       const latao = (row.latao ?? []).map(item => item.diameter + ' × ' + item.length_mm + ' mm (' + item.pieces_per_bar + ' pç/barra)').join(' · ');
