@@ -4,6 +4,8 @@ import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { PURCHASE_ORDER_PREFIX, getBrutoAnalysis } from './bruto-analysis.js';
 import { brutoStockIssue, readBrutoProducts } from './production-board.js';
+import { getBuchaAnalysis } from './bucha-analysis.js';
+import { moveLatao, roundMeters } from './latao-stock.js';
 
 // Ordens de compra de brutos de fornecedor (NR) — decisão do responsável em 21/12/2026:
 // quantidade pela regra de meses de cobertura, OC registrada e exportada em Excel, recebimento dá entrada no estoque.
@@ -184,7 +186,13 @@ export async function exportPurchaseOrder(orderId) {
   const order = (await listPurchaseOrders()).find(item => item.id === String(orderId).toLowerCase());
   if (!order) throw new CatalogError('Ordem de compra não encontrada.', 'PO_NOT_FOUND', 404);
   const date = value => new Date(value).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-  const rows = [
+  const latao = order.kind === 'latao';
+  const rows = latao ? [
+    ['HR Náutica — Ordem de compra', order.number], ['Fornecedor', order.supplier.name], ['Data', date(order.created_at)],
+    ['Emitida por', order.created_by], ['Situação', STATUS[order.status] ?? order.status], ...(order.notes ? [['Observações', order.notes]] : []), [],
+    ['Código', 'Descrição', 'Quantidade (m)', 'Observação', 'Para as buchas'],
+    ...order.lines.map(line => [line.sku, line.description, line.quantity, line.bar_note, line.buchas.map(item => item.code + (item.description ? ' — ' + item.description : '')).join('; ')])
+  ] : [
     ['HR Náutica — Ordem de compra', order.number], ['Fornecedor', order.supplier.name], ['Data', date(order.created_at)],
     ['Emitida por', order.created_by], ['Situação', STATUS[order.status] ?? order.status], ['Cobertura desejada (meses)', order.target_months],
     ...(order.notes ? [['Observações', order.notes]] : []), [],
@@ -194,7 +202,8 @@ export async function exportPurchaseOrder(orderId) {
     [], ['Total', null, null, order.lines.reduce((sum, line) => sum + line.quantity, 0)]
   ];
   const sheet = XLSX.utils.aoa_to_sheet(rows);
-  sheet['!cols'] = [{ wch: 12 }, { wch: 16 }, { wch: 30 }, { wch: 12 }, { wch: 8 }, { wch: 10 }, { wch: 40 }, { wch: 14 }, { wch: 20 }];
+  sheet['!cols'] = latao ? [{ wch: 30 }, { wch: 34 }, { wch: 16 }, { wch: 24 }, { wch: 80 }]
+    : [{ wch: 12 }, { wch: 16 }, { wch: 30 }, { wch: 12 }, { wch: 8 }, { wch: 10 }, { wch: 40 }, { wch: 14 }, { wch: 20 }];
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, order.number);
   return { fileName: `${order.number}-${order.supplier.name}.xlsx`.replace(/[^\w.-]+/g, '_'), buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) };
@@ -205,7 +214,7 @@ export async function exportPurchaseOrder(orderId) {
 export async function exportOpenPurchaseOrders(supplierName = DEFAULT_SUPPLIER) {
   const name = String(supplierName || DEFAULT_SUPPLIER).trim().toLowerCase();
   const orders = (await listPurchaseOrders())
-    .filter(order => ['open', 'partial'].includes(order.status) && order.supplier.name.toLowerCase() === name)
+    .filter(order => order.kind !== 'latao' && ['open', 'partial'].includes(order.status) && order.supplier.name.toLowerCase() === name)
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.number.localeCompare(b.number));
   const lines = orders.flatMap(order => order.lines.filter(line => line.quantity > line.received_quantity).map(line => ({ order, line })));
   if (!lines.length) throw new CatalogError(`Nenhuma OC em aberto para ${supplierName || DEFAULT_SUPPLIER}.`, 'PO_NONE_OPEN', 404);
@@ -223,4 +232,84 @@ export async function exportOpenPurchaseOrders(supplierName = DEFAULT_SUPPLIER) 
   XLSX.utils.book_append_sheet(book, sheet, 'OCs em aberto');
   const stamp = new Date().toISOString().slice(0, 10);
   return { fileName: `OCs-em-aberto-${supplier}-${stamp}.xlsx`.replace(/[^\w.-]+/g, '_'), buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }), orders: orders.length, lines: lines.length };
+}
+
+// ---------- Latão (pedido do responsável em 22/12/2026) ----------
+// Compra em metros por diâmetro, fechada em barras inteiras; a OC leva a observação "x barras de 3 m" e as buchas
+// que serão feitas. O recebimento exige a nota fiscal e entra no estoque de latão (metros).
+export async function createLataoOrder(input, actor) {
+  validActor(actor);
+  const requestId = validRequest(input?.requestId);
+  const diameter = String(input?.diameter ?? '').trim(), meters = input?.meters;
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0 || meters > 100000) throw new CatalogError('Informe quantos metros comprar: maior que zero.');
+  const buchas = [...new Set((Array.isArray(input?.buchas) ? input.buchas : []).map(code => String(code).trim().toUpperCase()))];
+  const supplierId = input?.supplierId ? String(input.supplierId).toLowerCase() : null;
+  if (supplierId && !uuid.test(supplierId)) throw new CatalogError('Fornecedor inválido.');
+  const notes = String(input?.notes ?? '').trim().slice(0, 500);
+  const analysis = await getBuchaAnalysis();
+  const latao = analysis.latao.find(entry => entry.diameter === diameter);
+  if (!latao) throw new CatalogError('Latão não encontrado nos dados das buchas.', 'LATAO_NOT_FOUND', 404);
+  if (buchas.some(code => !latao.buchas.some(item => item.code === code))) throw new CatalogError(`Há bucha selecionada que não usa o latão ${diameter}.`);
+  if (latao.buchas.length && !buchas.length) throw new CatalogError('Marque para quais buchas o latão está sendo comprado.');
+  const barMeters = analysis.parameters.barMeters, bars = Math.ceil(roundMeters(meters / barMeters)), quantity = roundMeters(bars * barMeters);
+  return transaction(async client => {
+    await client.query(LOCK);
+    const key = PURCHASE_ORDER_PREFIX + requestId;
+    const previous = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [key])).rows[0];
+    if (previous) {
+      const order = JSON.parse(previous.value), line = order.lines[0];
+      if (order.kind !== 'latao' || order.created_by !== actor || line.diameter !== diameter || line.quantity !== quantity) throw new CatalogError('Identificador da ordem já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
+      return { order, idempotent: true };
+    }
+    const supplier = supplierId ? (await client.query("SELECT id,legal_name,trade_name FROM public.product_suppliers WHERE id=$1 AND status='active'", [supplierId])).rows[0] : null;
+    if (supplierId && !supplier) throw new CatalogError('Fornecedor não encontrado ou inativo.', 'SUPPLIER_NOT_FOUND', 404);
+    const counter = (await client.query('SELECT value FROM public.app_state WHERE key=$1 FOR UPDATE', [COUNTER_KEY])).rows[0];
+    const number = Number(counter ? JSON.parse(counter.value) : 0) + 1;
+    await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp()', [COUNTER_KEY, JSON.stringify(number)]);
+    const order = {
+      id: randomUUID(), kind: 'latao', number: 'OC-' + String(number).padStart(6, '0'), status: 'open', request_id: requestId,
+      supplier: supplier ? { id: supplier.id, name: supplier.trade_name || supplier.legal_name } : { id: null, name: 'Fornecedor a definir' }, notes,
+      lines: [{ diameter, sku: latao.sku ?? 'Latão ' + diameter, description: latao.description, unit: 'M', quantity, received_quantity: 0, requested_meters: roundMeters(meters),
+        bars, bar_meters: barMeters, bar_note: `${bars} ${bars === 1 ? 'barra' : 'barras'} de ${barMeters.toLocaleString('pt-BR')} metros`,
+        buchas: latao.buchas.filter(item => buchas.includes(item.code)).map(({ code, description, pieces, meters: need }) => ({ code, description, pieces, meters: need })) }],
+      created_by: actor, created_at: new Date().toISOString(), version: 1, events: []
+    };
+    await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
+    await audit(client, key, 'OPEN_PO', 1, order, actor);
+    return { order, idempotent: false };
+  });
+}
+
+export async function receiveLataoOrder(orderId, input, actor) {
+  validActor(actor);
+  const requestId = validRequest(input?.requestId), version = input?.version, meters = input?.meters;
+  const invoice = String(input?.invoice ?? '').trim(), notes = String(input?.notes ?? '').trim().slice(0, 500);
+  if (!Number.isSafeInteger(version) || version < 1) throw new CatalogError('Versão da ordem inválida.');
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) throw new CatalogError('Informe quantos metros chegaram: maior que zero.');
+  if (!invoice || invoice.length > 60) throw new CatalogError('Informe o número da nota fiscal (até 60 caracteres).');
+  const quantity = roundMeters(meters);
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { key, order } = await lockOrder(client, orderId);
+    if (order.kind !== 'latao') throw new CatalogError('Esta ordem não é de latão.');
+    const previous = order.events.find(event => event.request_id === requestId);
+    if (previous) {
+      if (previous.actor !== actor || previous.meters !== quantity || previous.invoice !== invoice) throw new CatalogError('Identificador de recebimento já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
+      return { order, idempotent: true };
+    }
+    if (order.version !== version) throw new CatalogError('A ordem de compra mudou. Reabra antes de receber.', 'PO_STALE', 409);
+    if (!['open', 'partial'].includes(order.status)) throw new CatalogError('Somente ordens abertas podem ser recebidas.');
+    const line = order.lines[0], remaining = roundMeters(line.quantity - line.received_quantity);
+    if (quantity > remaining) throw new CatalogError(`${line.sku}: recebimento maior que o pendente (${remaining.toLocaleString('pt-BR')} m).`);
+    const credits = await moveLatao(client, [{ diameter: line.diameter, delta: quantity }], { type: 'entrada', actor, reference: order.number, invoice, notes });
+    line.received_quantity = roundMeters(line.received_quantity + quantity);
+    order.status = line.received_quantity >= line.quantity ? 'received' : 'partial';
+    order.version++;
+    const at = new Date().toISOString();
+    order.events.push({ action: 'receive', request_id: requestId, actor, at, invoice, notes, meters: quantity, credits: credits.map(({ diameter, previous: before, current }) => ({ diameter, previous: before, current })) });
+    if (order.status === 'received') order.received_at = at;
+    await saveOrder(client, key, order);
+    await audit(client, key, 'RECEIVE_PO', order.version, { number: order.number, invoice, meters: quantity, credits, notes }, actor);
+    return { order, idempotent: false };
+  });
 }

@@ -4,6 +4,8 @@ import { convertBrutoLots, getProductionBoard, importProductionLots, listBrutoPr
 import { getBrutoAnalysis, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
+import { adjustLataoStock } from '../latao-stock.js';
+import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
@@ -27,6 +29,15 @@ router.get('/purchase-orders', async (_req, res, next) => {
 });
 router.post('/purchase-orders', async (req, res, next) => {
   try { res.status(201).json({ ok: true, ...await createPurchaseOrder(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/purchase-orders/latao', async (req, res, next) => {
+  try { res.status(201).json({ ok: true, ...await createLataoOrder(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/purchase-orders/:id/receive-latao', async (req, res, next) => {
+  try { res.json({ ok: true, ...await receiveLataoOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.put('/analysis/buchas/latao-stock', async (req, res, next) => {
+  try { res.json({ ok: true, movements: await adjustLataoStock(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 router.post('/purchase-orders/:id/receive', async (req, res, next) => {
   try { res.json({ ok: true, ...await receivePurchaseOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }

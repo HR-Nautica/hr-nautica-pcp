@@ -95,11 +95,12 @@ async function renderPurchaseOrders() {
   const { items } = await request('/api/catalog/purchase-orders');
   if (document.querySelector('nav button.active')?.dataset.page !== 'purchase-orders') return;
   const host = $('content');
-  const open = items.filter(order => ['open', 'partial'].includes(order.status) && order.supplier.name.toLowerCase() === 'brandex');
+  const open = items.filter(order => order.kind !== 'latao' && ['open', 'partial'].includes(order.status) && order.supplier.name.toLowerCase() === 'brandex');
   $('page-actions').innerHTML = `<button id="po-open-list" ${open.length ? '' : 'class="secondary"'}>Lista de OCs em aberto · Brandex (${open.length})</button><button class="secondary" id="po-new">Gerar ordem de compra</button>`;
   $('po-new').onclick = () => renderPurchaseOrderCreate();
   $('po-open-list').onclick = () => downloadOpenPurchaseOrders('Brandex').then(() => notify(`Lista com ${open.length} OCs em aberto baixada.`)).catch(error => notify(error.message, true));
   host.innerHTML = items.length ? items.map(order => {
+    if (order.kind === 'latao') return lataoOrderMarkup(order);
     const total = order.lines.reduce((sum, line) => sum + line.quantity, 0), received = order.lines.reduce((sum, line) => sum + line.received_quantity, 0);
     return `<section class="card op-panel po-card">
       <div class="op-family-heading"><div><small>${escapeHtml(order.number)} · ${escapeHtml(new Date(order.created_at).toLocaleDateString('pt-BR'))} · ${escapeHtml(order.created_by)}</small>
@@ -116,7 +117,7 @@ async function renderPurchaseOrders() {
   }).join('') : '<div class="card op-panel"><strong>Nenhuma ordem de compra.</strong><p class="analysis-hint">Use Gerar ordem de compra para pedir os brutos de fornecedor (NR) abaixo da cobertura desejada.</p></div>';
   const find = id => items.find(order => order.id === id);
   host.querySelectorAll('[data-po-export]').forEach(button => { button.onclick = () => downloadPurchaseOrder(find(button.dataset.poExport)).catch(error => notify(error.message, true)); });
-  host.querySelectorAll('[data-po-receive]').forEach(button => { button.onclick = () => openPurchaseReceive(find(button.dataset.poReceive)); });
+  host.querySelectorAll('[data-po-receive]').forEach(button => { button.onclick = () => { const order = find(button.dataset.poReceive); return order.kind === 'latao' ? openLataoReceive(order) : openPurchaseReceive(order); }; });
   host.querySelectorAll('[data-po-cancel]').forEach(button => {
     button.onclick = async () => {
       const order = find(button.dataset.poCancel);
@@ -172,4 +173,39 @@ function openPurchaseOrderModal(row, targetMonths) {
   };
   input.oninput = update;
   update();
+}
+
+// OC de latão: metros, barras de 3 m, buchas atendidas e entradas com nota fiscal.
+const poMeters = value => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 }) + ' m';
+const poPending = line => Math.round((line.quantity - line.received_quantity) * 1000) / 1000;
+function lataoOrderMarkup(order) {
+  const receipts = order.events.filter(event => event.action === 'receive');
+  return `<section class="card op-panel po-card">
+    <div class="op-family-heading"><div><small>${escapeHtml(order.number)} · ${escapeHtml(new Date(order.created_at).toLocaleDateString('pt-BR'))} · ${escapeHtml(order.created_by)} · Latão</small>
+      <h2>${escapeHtml(order.supplier.name)}</h2></div><span class="badge ${order.status === 'received' ? 'ok' : order.status === 'cancelled' ? '' : 'warn'}">${poStatuses[order.status] ?? escapeHtml(order.status)}</span></div>
+    ${order.notes || order.cancel_reason ? `<p class="analysis-hint">${escapeHtml([order.notes, order.cancel_reason ? 'Cancelada: ' + order.cancel_reason : ''].filter(Boolean).join(' · '))}</p>` : ''}
+    <div class="table-wrap"><table class="ba-table"><thead><tr><th>Código</th><th>Descrição</th><th class="stock-number">Quantidade</th><th>Observação</th><th>Para as buchas</th><th class="stock-number">Recebido</th><th class="stock-number">Pendente</th></tr></thead><tbody>
+      ${order.lines.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong></td><td>${escapeHtml(line.description)}</td><td class="stock-number">${poMeters(line.quantity)}</td><td>${escapeHtml(line.bar_note)}</td>
+        <td>${escapeHtml(line.buchas.map(item => item.code).join(', ')) || '—'}</td><td class="stock-number">${poMeters(line.received_quantity)}</td><td class="stock-number">${poMeters(poPending(line))}</td></tr>`).join('')}
+    </tbody></table></div>
+    ${receipts.length ? `<ul class="op-history">${receipts.map(event => `<li><strong>NF ${escapeHtml(event.invoice)}</strong> · ${poMeters(event.meters)} · ${escapeHtml(new Date(event.at).toLocaleDateString('pt-BR'))} · ${escapeHtml(event.actor)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>`).join('')}</ul>` : ''}
+    <div class="sync-actions"><button class="secondary" data-po-export="${order.id}">Exportar Excel</button>
+      ${['open', 'partial'].includes(order.status) ? `<button data-po-receive="${order.id}">Dar entrada</button>` : ''}
+      ${order.status === 'open' ? `<button class="secondary" data-po-cancel="${order.id}">Cancelar OC</button>` : ''}</div>
+  </section>`;
+}
+function openLataoReceive(order) {
+  const requestId = poRequestId(), line = order.lines[0], pending = poPending(line);
+  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<p><strong>${escapeHtml(line.sku)}</strong> — ${escapeHtml(line.description)}<br><small>Pendente: ${poMeters(pending)} · ${escapeHtml(line.bar_note)}</small></p>
+    <div class="grid"><label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
+    <label>Metros que chegaram<input name="meters" type="number" min="0" max="${pending}" step="any" required value="${pending}"></label></div>
+    <label>Observação (opcional)<input name="notes" maxlength="500"></label>
+    <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.</p>`, async form => {
+    const meters = Number(form.get('meters')), invoice = String(form.get('invoice') ?? '').trim();
+    if (!invoice) throw new Error('Informe o número da nota fiscal.');
+    if (!Number.isFinite(meters) || meters <= 0 || meters > pending) throw new Error('Informe os metros que chegaram, até ' + poMeters(pending) + '.');
+    await request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, meters, invoice, notes: form.get('notes') }) });
+  });
+  $('modal-save').textContent = 'Dar entrada';
+  $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });
 }

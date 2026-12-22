@@ -7,6 +7,7 @@ import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
 import { BUCHA_STAGES, buchaRouting } from './production-stages.js';
 import { mergePlanilhaAverages, readPlanilha } from './bruto-analysis.js';
 import { normalizeIdentifier } from './production-board.js';
+import { alreadyMachined, lotPieces, readLataoStock, rootOrder, roundMeters } from './latao-stock.js';
 
 // Gestão de buchas (decisões do responsável em 21/12/2026), espelhando a aba "Estoque Buchas" da planilha PCP:
 // - OP de bucha: Usinagem → Vulcanização → Em retrabalho → Finalizada (estoque físico = só Finalizada).
@@ -327,7 +328,7 @@ export async function importBuchaStart(buffer, { actor, fileName, preview = true
 
 // ---------- Análise ----------
 const stageOf = order => order.status === 'open' || order.status === 'waiting' ? order.completed_stage_count + 1 : null;
-export function buildBuchaRows({ buchas, products, orders, items, links, pieces, latao, settings }) {
+export function buildBuchaRows({ buchas, products, orders, items, links, pieces, latao, settings, lataoStock = null, onOrder = {}, lataoDescriptions = {} }) {
   const months = settings.targetMonths, allowance = settings.allowanceMm, bar = settings.barMeters;
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const productByCode = new Map(products.map(product => [product.primary_sku_normalized, product]));
@@ -360,25 +361,48 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
   // Prioridade (planilha, colunas O/P): urgentes primeiro, depois menor cobertura.
   const ranked = [...rows].sort((a, b) => (a.urgent === b.urgent ? 0 : a.urgent ? -1 : 1) || (a.coverage ?? 99) - (b.coverage ?? 99) || (b.consumption ?? 0) - (a.consumption ?? 0) || a.code.localeCompare(b.code, 'pt-BR'))
     .map((row, index) => ({ ...row, priority: index + 1 }));
-  // Latão das OPs em Usinagem: peças × (comprimento + sobremetal) por diâmetro.
+  // Latão das OPs ainda não finalizadas (a baixa é na finalização): peças × (comprimento + sobremetal) por diâmetro.
+  // Peças que a carga inicial trouxe já usinadas não entram: o latão delas saiu antes de o sistema controlar.
   const byCode = new Map(ranked.map(row => [row.code, row]));
-  const lataoRows = new Map(latao.map(entry => [entry.diameter, { diameter: entry.diameter, sku: entry.sku, stock_m: settings.latao?.[entry.diameter] ?? entry.stock_m ?? null, need_m: 0, buchas: [] }]));
+  const orderById = new Map(orders.map(order => [order.id, order]));
+  const pending = new Map();
+  for (const order of orders) {
+    if (!['open', 'waiting'].includes(order.status) || alreadyMachined(rootOrder(order, orderById))) continue;
+    const row = ranked.find(item => item.product_id === order.product_id);
+    if (row) pending.set(row.code, (pending.get(row.code) ?? 0) + lotPieces(order));
+  }
+  const stockOf = (diameter, fallback) => lataoStock ? lataoStock[diameter] ?? null : settings.latao?.[diameter] ?? fallback ?? null;
+  const blank = (diameter, sku, fallback) => ({ diameter, sku, description: lataoDescriptions[sku] ?? 'LATÃO REDONDO ' + diameter, stock_m: stockOf(diameter, fallback), on_order_m: onOrder[diameter] ?? 0, need_m: 0, buchas: [] });
+  const lataoRows = new Map(latao.map(entry => [entry.diameter, blank(entry.diameter, entry.sku, entry.stock_m)]));
   for (const piece of pieces) {
     const row = byCode.get(piece.bucha_code);
-    const entry = lataoRows.get(piece.diameter) ?? { diameter: piece.diameter, sku: null, stock_m: settings.latao?.[piece.diameter] ?? null, need_m: 0, buchas: [] };
-    const perPiece = piece.length_mm + allowance;
-    const meters = (row?.usinagem ?? 0) * perPiece / 1000;
+    if (!row) continue;
+    const entry = lataoRows.get(piece.diameter) ?? blank(piece.diameter, null, null);
+    const perPiece = piece.length_mm + allowance, quantity = pending.get(piece.bucha_code) ?? 0, meters = quantity * perPiece / 1000;
     entry.need_m += meters;
-    if (meters > 0) entry.buchas.push(`${piece.bucha_code}: ${row.usinagem} pç × ${perPiece} mm`);
+    entry.buchas.push({ code: piece.bucha_code, description: row.description, pieces: quantity, per_piece_mm: perPiece, meters: roundMeters(meters) });
     lataoRows.set(piece.diameter, entry);
-    if (row) (row.latao ??= []).push({ diameter: piece.diameter, length_mm: piece.length_mm, per_piece_mm: perPiece, pieces_per_bar: Math.floor(bar * 1000 / perPiece) });
+    (row.latao ??= []).push({ diameter: piece.diameter, length_mm: piece.length_mm, per_piece_mm: perPiece, pieces_per_bar: Math.floor(bar * 1000 / perPiece) });
   }
   const latao_summary = [...lataoRows.values()].map(entry => {
-    const need = Math.round(entry.need_m * 1000) / 1000, stock = entry.stock_m;
-    const balance = stock === null ? (need > 0 ? -need : 0) : Math.round((stock - need) * 1000) / 1000;
-    return { ...entry, need_m: need, balance_m: balance, bars: balance < 0 ? Math.ceil(-balance / bar) : 0, status: need === 0 ? 'Sem OP' : balance < 0 ? 'COMPRAR' : 'OK' };
+    const need = roundMeters(entry.need_m), stock = entry.stock_m;
+    // Sem estoque informado não há saldo nem sugestão de compra.
+    const balance = stock === null ? null : roundMeters(stock + entry.on_order_m - need);
+    const status = stock !== null && stock < 0 ? 'NEGATIVO' : need === 0 ? 'Sem OP' : stock === null ? 'INFORMAR' : balance < 0 ? 'COMPRAR' : 'OK';
+    return { ...entry, need_m: need, balance_m: balance, bars: status === 'COMPRAR' ? Math.ceil(roundMeters(-balance / bar)) : 0, status };
   });
   return { rows: ranked, latao: latao_summary };
+}
+
+// Metros pedidos e ainda não recebidos nas OCs de latão, por diâmetro.
+async function readLataoOnOrder(client) {
+  const totals = {};
+  for (const row of (await client.query("SELECT value FROM public.app_state WHERE key LIKE 'hrn_purchase_order_v1:%'")).rows) {
+    const order = JSON.parse(row.value);
+    if (order.kind !== 'latao' || !['open', 'partial'].includes(order.status)) continue;
+    for (const line of order.lines) totals[line.diameter] = roundMeters((totals[line.diameter] ?? 0) + Math.max(0, line.quantity - line.received_quantity));
+  }
+  return totals;
 }
 
 export async function getBuchaAnalysis() {
@@ -392,10 +416,15 @@ export async function getBuchaAnalysis() {
     const orders = (await readHeliceOrders(client)).filter(order => order.kind === 'bucha');
     const hiddenCodes = new Set((await client.query("SELECT primary_sku_normalized FROM public.master_items WHERE status='inactive' AND item_type='Bucha' AND source_metadata->>'hiddenWhenInactive'='true'")).rows.map(row => row.primary_sku_normalized));
     const visible = buchas.filter(item => !hiddenCodes.has(item.code) || products.some(product => product.primary_sku_normalized === item.code && product.status === 'active'));
+    const stock = await readLataoStock(client);
+    const skus = Object.values(stock.skus).filter(Boolean);
+    const lataoDescriptions = Object.fromEntries((await client.query('SELECT primary_sku_normalized AS code,description FROM public.master_items WHERE primary_sku_normalized=ANY($1::text[])', [skus.map(normalizeIdentifier)])).rows
+      .flatMap(row => skus.filter(sku => normalizeIdentifier(sku) === row.code).map(sku => [sku, row.description])));
     const result = buildBuchaRows({ buchas: visible, products: products.filter(product => product.status === 'active'), orders, items,
-      links: planilha?.helices ?? [], pieces: planilha?.pieces ?? [], latao: planilha?.latao ?? [], settings: settings.parameters });
+      links: planilha?.helices ?? [], pieces: planilha?.pieces ?? [], latao: planilha?.latao ?? [], settings: settings.parameters,
+      lataoStock: stock.balances, onOrder: await readLataoOnOrder(client), lataoDescriptions });
     const start = await readJson(client, BUCHA_IMPORT_KEY);
-    return { ...settings, ...result, missingModels: result.rows.filter(row => !row.registered).length,
+    return { ...settings, ...result, lataoStockVersion: stock.version, lataoMovements: stock.movements.slice(0, 30), missingModels: result.rows.filter(row => !row.registered).length,
       planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, buchas: planilha.buchas.length, helices: planilha.helices.length } : null,
       brutoPlanilha: Boolean(brutoPlanilha), initialImport: start ? { fileName: start.file_name, importedAt: start.imported_at, importedBy: start.imported_by } : null };
   });
