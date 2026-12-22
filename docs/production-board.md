@@ -93,10 +93,10 @@ Decisões do responsável: quantidade pela regra de meses de cobertura; OC regis
 
 - **Cobertura virtual** = (estoque + em fundição) ÷ média, para produção própria; (estoque + em pedido) ÷ média, para NR.
 - **Produzir** (coquilhas e INJETADA) = arredondar para cima em centenas(média × meses + Σ Colocar OP das hélices que usam o bruto − estoque − em fundição). O Colocar OP vem da Análise de Hélices (`suggested_op`); sem dados do Tiny, da coluna N da aba Cobertura.
-- **Comprar** (NR) só quando alguma hélice do bruto tem cobertura < 1 mês na Análise de Hélices (`coverage_months`; sem Tiny, coluna M da aba Cobertura). Quantidade = arredondar para cima, peça inteira(Σ média dessas hélices × meses − estoque − em pedido). Ex.: NR 44 (HR HM 013 com 5,1 meses) não sugere compra.
+- **Comprar** (NR) só quando alguma hélice do bruto tem cobertura < 2 meses na Análise de Hélices (1 mês no fornecedor + 1 mês de produção interna; decisão do responsável em 22/12/2026, antes era 1 mês) (`coverage_months`; sem Tiny, coluna M da aba Cobertura). Quantidade = arredondar para cima, peça inteira(Σ média dessas hélices × meses − estoque − em pedido). Ex.: NR 44 (HR HM 013 com 5,1 meses) não sugere compra.
 - Célula vazia na aba Cobertura (média, cobertura, Colocar OP) é lida como sem valor, nunca zero.
 - Tabela da Análise de Brutos com cabeçalho congelado (rolagem própria).
-- Conferência PCP_18.12.26 (2 meses): produzir 2.800 (inclui Colocar OP das hélices); comprar NR 10 = 42, NR 45 = 36, NR 47 = 1.
+- Conferência PCP_18.12.26 (2 meses): produzir 2.800 (inclui Colocar OP das hélices); comprar NR 10 = 42, NR 45 = 36, NR 47 = 1 (regra antiga, de 1 mês).
 
 ## Limites e pendências
 

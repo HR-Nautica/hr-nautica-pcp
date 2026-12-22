@@ -79,7 +79,7 @@ test('aba Cobertura: hélice, código bruto e média; sistema sem média usa a d
   assert.equal(rows.length, 24);
 });
 
-test('NR: compra só para hélices abaixo de 1 mês; quantidade = média delas × meses − estoque − em pedido', () => {
+test('NR: compra só para hélices abaixo de 2 meses; quantidade = média delas × meses − estoque − em pedido', () => {
   const items = [
     { id: 'H', primary_sku: 'HR H', monthly_average: 120, coverage_months: 0.5, raw_products: [] },
     { id: 'K', primary_sku: 'HR K', monthly_average: 80, coverage_months: 2.4, raw_products: [] }
@@ -92,6 +92,9 @@ test('NR: compra só para hélices abaixo de 1 mês; quantidade = média delas �
   assert.deepEqual([row(ordered).need, row(ordered).on_order, row(ordered).virtual_coverage], [10, 200, 1.1]);
   assert.equal(row({ ...base, onOrder: new Map([['p:N', 500]]) }).need, 0);
   assert.deepEqual([row(base, 'NR 44').need, row(base, 'NR 44').purchase_triggers.length], [0, 0]);
+  // 1 mês no fornecedor + 1 mês interno: com 1,9 mês já compra; com 2 meses exatos, não.
+  const at = coverage => row({ ...base, items: [items[0], { ...items[1], coverage_months: coverage }] }, 'NR 44').need;
+  assert.deepEqual([at(1), at(1.9), at(2), at(null)], [160, 160, 0, 0]);
 });
 
 test('produção própria: Produzir = média × meses + Colocar OP das hélices − estoque − em fundição; cobertura virtual', () => {

@@ -72,7 +72,7 @@ async function renderBrutoAnalysis() {
     monthly: 'Soma da média mensal das hélices usinadas que usam o bruto (Tiny; sem Tiny, aba Cobertura da planilha).',
     coverage: 'Estoque ÷ média mensal. A meta é a cobertura desejada.',
     virtual: '(Estoque + em fundição ou em pedido) ÷ média mensal.',
-    need: 'Produzir (coquilhas e injetada) = média × meses + Colocar OP das hélices − estoque − em fundição, arredondado para cima em centenas. Comprar (NR) só quando alguma hélice do bruto está abaixo de 1 mês: média dessas hélices × meses − estoque − em pedido.'
+    need: 'Produzir (coquilhas e injetada) = média × meses + Colocar OP das hélices − estoque − em fundição, arredondado para cima em centenas. Comprar (NR) só quando alguma hélice do bruto está abaixo de 2 meses de cobertura (1 mês no fornecedor + 1 mês de produção interna): média dessas hélices × meses − estoque − em pedido.'
   };
   // Ordenação por coluna: clicar alterna crescente/decrescente; Bruto em A–Z; vazios sempre no fim.
   const columns = [
@@ -152,7 +152,7 @@ async function renderBrutoAnalysis() {
       // Origem geral das médias fica no ícone da barra; por linha, só quando mistura Tiny e planilha.
       const averageTip = row.average_source === 'misto' ? 'Parte das hélices com média do Tiny e parte da planilha.' : '';
       const needTip = row.own_production ? (row.helice_op ? 'Inclui ' + brutoPieces(row.helice_op) + ' pç de Colocar OP das hélices.' : '')
-        : row.purchase_triggers?.length ? 'Hélices abaixo de 1 mês: ' + row.purchase_triggers.map(item => item.sku + ' (' + brutoMonths(item.coverage) + ')').join(', ') + '.' : 'Hélices com 1 mês ou mais de cobertura: sem sugestão.';
+        : row.purchase_triggers?.length ? 'Hélices abaixo de 2 meses: ' + row.purchase_triggers.map(item => item.sku + ' (' + brutoMonths(item.coverage) + ')').join(', ') + '.' : 'Hélices com 2 meses ou mais de cobertura: sem sugestão.';
       const tags = (row.supplier ? '<span class="ba-tag">NR</span>' : '') + (row.registered ? '' : '<span class="ba-tag ba-tag--warn">sem cadastro</span>');
       return '<tr class="' + tone + '">'
         + '<td class="stock-number"><span class="pb-rank">' + row.priority + '</span></td>'
