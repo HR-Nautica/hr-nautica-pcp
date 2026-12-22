@@ -149,7 +149,8 @@ Pedido do responsável: prever a entrada da hélice pela produção mensal de ca
 | Gravação | 6.000 | 0 |
 
 - Valores informados pelo responsável, editáveis em **Quadro de prioridades → Capacidade por etapa** (`hrn_stage_capacity_v1`, com versão e auditoria).
-- Cada processo atende uma fila, na prioridade do quadro, a peças/mês ÷ 21 dias úteis. Segunda a sexta, sem os feriados nacionais de data fixa; feriados móveis, municipais e férias coletivas não são descontados.
+- Cada processo atende uma fila, na prioridade do quadro, a peças/mês ÷ 21 dias úteis. Segunda a sexta, sem os feriados nacionais de data fixa; feriados móveis e municipais não são descontados.
+- **Parada geral**: 19/12/2026 a 05/01/2027 (último dia 18/12, retorno 06/01; todas as etapas param), informada pelo responsável. Editável na mesma janela, um período por vez; sem datas, não há parada.
 - As operações são juntas: a peça pronta segue no mesmo dia, sem esperar o lote acabar. Só a Pintura segura cada peça por 2 dias. Em cada etapa, os lotes que já estão nela inteiros vêm antes dos que ainda estão chegando.
 - Estoque bruto e Estoque usinado seguem a regra de fluxo com a cobertura de hoje: o que deve esperar fica sem data; a parte que segue ganha data. OP em espera ou com roteiro fora das 9 etapas também fica sem data.
 - Peças já feitas de um lote ainda não registrado não são conhecidas: a etapa atual conta desde o início. Brutos têm data de chegada ao Estoque bruto.

@@ -15,7 +15,9 @@ export const CAPACITY_DEFAULTS = Object.freeze({
 });
 // Dias úteis de segunda a sexta num mês médio.
 export const WORK_DAYS_PER_MONTH = 21;
-// Feriados nacionais de data fixa (mês-dia). Móveis, municipais e férias coletivas não são descontados.
+// Parada geral (férias coletivas), primeiro e último dia parados: informada pelo responsável em 22/12/2026, editável na tela.
+export const DEFAULT_STOP = Object.freeze({ from: '2026-12-19', to: '2027-01-05' });
+// Feriados nacionais de data fixa (mês-dia). Móveis e municipais não são descontados.
 const HOLIDAYS = new Set(['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25']);
 
 export function validateCapacity(input) {
@@ -27,19 +29,31 @@ export function validateCapacity(input) {
   }));
 }
 
+// Sem o campo (gravação anterior à parada): vale a informada pelo responsável; null: sem parada.
+export function validateStop(input) {
+  if (input === undefined) return { ...DEFAULT_STOP };
+  if (input === null) return null;
+  const { from, to } = input, valid = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (!valid(from) || !valid(to)) throw new CatalogError('Informe o primeiro e o último dia da parada, ou deixe os dois em branco.');
+  const length = (Date.parse(to) - Date.parse(from)) / 86400000;
+  if (length < 0) throw new CatalogError('O último dia da parada não pode ser antes do primeiro.');
+  if (length > 366) throw new CatalogError('A parada pode ter no máximo um ano.');
+  return { from, to };
+}
+
 export async function readCapacity(client) {
   const row = (await client.query('SELECT value,version,updated_at FROM public.app_state WHERE key=$1', [CAPACITY_KEY])).rows[0];
-  if (!row) return { stages: validateCapacity(CAPACITY_DEFAULTS), version: 0, updatedAt: null, updatedBy: null };
+  if (!row) return { stages: validateCapacity(CAPACITY_DEFAULTS), stop: validateStop(), version: 0, updatedAt: null, updatedBy: null };
   const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
-  return { stages: validateCapacity(value.stages), version: Number(row.version), updatedAt: row.updated_at, updatedBy: value.updatedBy ?? null };
+  return { stages: validateCapacity(value.stages), stop: validateStop(value.stop), version: Number(row.version), updatedAt: row.updated_at, updatedBy: value.updatedBy ?? null };
 }
 
 export async function saveCapacity(input, actor) {
-  const stages = validateCapacity(input?.stages), expected = input?.version;
+  const stages = validateCapacity(input?.stages), stop = validateStop(input?.stop), expected = input?.version;
   if (!Number.isInteger(expected) || expected < 0) throw new CatalogError('Versão da capacidade inválida.');
   if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.');
   return transaction(async client => {
-    const value = JSON.stringify({ stages, updatedBy: actor });
+    const value = JSON.stringify({ stages, stop, updatedBy: actor });
     const changed = expected === 0
       ? await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO NOTHING RETURNING version', [CAPACITY_KEY, value])
       : await client.query('UPDATE public.app_state SET value=$2,version=version+1,updated_at=clock_timestamp() WHERE key=$1 AND version=$3 RETURNING version', [CAPACITY_KEY, value, expected]);
@@ -50,9 +64,13 @@ export async function saveCapacity(input, actor) {
 }
 
 // Data (AAAA-MM-DD, São Paulo) depois de `days` dias úteis; em dia parado a contagem começa no próximo dia útil.
-export function workDate(now, days) {
+export function workDate(now, days, stop = null) {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-  const date = new Date(today + 'T12:00:00Z'), off = () => [0, 6].includes(date.getUTCDay()) || HOLIDAYS.has(date.toISOString().slice(5, 10));
+  const date = new Date(today + 'T12:00:00Z');
+  const off = () => {
+    const day = date.toISOString().slice(0, 10);
+    return [0, 6].includes(date.getUTCDay()) || HOLIDAYS.has(day.slice(5)) || Boolean(stop && day >= stop.from && day <= stop.to);
+  };
   const next = () => date.setUTCDate(date.getUTCDate() + 1);
   while (off()) next();
   for (let left = Math.floor(days + 1e-9); left > 0;) { next(); if (!off()) left--; }
@@ -61,7 +79,7 @@ export function workDate(now, days) {
 
 // `cards`: cartões das etapas 1 a 8, já com `flow` nas etapas de espera. `paths`: etapas que faltam a cada lote, por id.
 // Devolve por id: { status: 'dated', date, pieces, hold } | { status: 'hold', stage } | { status: 'waiting' } | { status: 'unknown' }.
-export function forecastLots({ cards, paths, stages, productionMonths, now = new Date() }) {
+export function forecastLots({ cards, paths, stages, stop = null, productionMonths, now = new Date() }) {
   const result = new Map(), queue = [];
   const lots = cards.filter(card => card.kind !== 'bruto_stock').sort((a, b) =>
     (a.stage_priority ?? Infinity) - (b.stage_priority ?? Infinity) || b.stage - a.stage || a.stage_rank - b.stage_rank);
@@ -79,7 +97,7 @@ export function forecastLots({ cards, paths, stages, productionMonths, now = new
   }
   for (const lot of queue) {
     result.set(lot.card.id, lot.held ? { status: 'hold', stage: lot.held }
-      : { status: 'dated', date: workDate(now, lot.ready), pieces: lot.pieces, hold: lot.hold });
+      : { status: 'dated', date: workDate(now, lot.ready, stop), pieces: lot.pieces, hold: lot.hold });
   }
   return result;
 

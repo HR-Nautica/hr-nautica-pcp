@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CAPACITY_DEFAULTS, forecastLots, validateCapacity, workDate } from '../../server/production-forecast.js';
+import { CAPACITY_DEFAULTS, DEFAULT_STOP, forecastLots, validateCapacity, validateStop, workDate } from '../../server/production-forecast.js';
 import { flowPlan } from '../../server/stage-flow.js';
 import { buildProductionBoard, standardRouting } from '../../server/production-board.js';
 
@@ -69,4 +69,16 @@ test('capacidade: exige peças por mês e dias válidos em todas as etapas', () 
   for (const bad of [{ monthly: 0, days: 1 }, { monthly: 10.5, days: 1 }, { monthly: 10, days: -1 }, { monthly: 10, days: '1' }, undefined]) {
     assert.throws(() => validateCapacity({ ...CAPACITY_DEFAULTS, 4: bad }), /CODAN usinagem/);
   }
+});
+
+test('parada geral: a contagem recomeça no retorno, em 06/01/2027', () => {
+  assert.equal(workDate(now, 0, DEFAULT_STOP), '2027-01-06');
+  assert.equal(workDate(now, 3, DEFAULT_STOP), '2027-01-11');
+  assert.equal(workDate(new Date('2026-12-18T15:00:00Z'), 0, DEFAULT_STOP), '2026-12-18');
+  assert.equal(workDate(new Date('2026-12-18T15:00:00Z'), 1, DEFAULT_STOP), '2027-01-06');
+  assert.equal(workDate(new Date('2027-01-06T15:00:00Z'), 1, DEFAULT_STOP), '2027-01-07');
+  const cards = [card('A', 6, 50)];
+  assert.equal(forecastLots({ cards, paths: new Map([['A', path(6)]]), stages: CAPACITY_DEFAULTS, stop: DEFAULT_STOP, now }).get('A').date, '2027-01-08');
+  assert.deepEqual([validateStop(), validateStop(null)], [{ ...DEFAULT_STOP }, null]);
+  for (const bad of [{ from: '2027-01-05', to: '2026-12-19' }, { from: '2026-12-19', to: '' }, { from: '2026-02-30', to: '2026-03-02' }, { from: '2026-01-01', to: '2028-01-01' }]) assert.throws(() => validateStop(bad), /parada/);
 });
