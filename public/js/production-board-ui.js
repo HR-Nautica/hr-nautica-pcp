@@ -23,6 +23,18 @@ function boardUrgency(card, heliceTargetMonths) {
     : card.level === 'media' ? { tone: 'warn', label: 'Bruto abaixo da meta' } : { tone: 'calm', label: 'Bruto na meta' };
 }
 
+// Estoque usinado → Pintura: o servidor calcula quanto de cada lote pode seguir (server/paint-rule.js).
+function paintLabel(card) {
+  const plan = card.paint;
+  if (!plan) return '';
+  if (!plan.send) return `Segurar · ${plan.coverage === null ? 'sem venda média' : boardMonths(plan.coverage) + ' meses de cobertura'}`;
+  return plan.hold ? `Pintura: enviar ${boardPieces(plan.send)} · segurar ${boardPieces(plan.hold)}` : 'Enviar para pintura';
+}
+function paintRuleTip(rule) {
+  const line = ({ send, fill, ceiling }) => `envia com ${boardMeta(send)} ou menos e repõe até ${boardMeta(fill)}; o lote vai inteiro se não passar de ${boardMeta(ceiling)}`;
+  return `Cobertura = (físico − vendido + peças da Pintura à Gravação) ÷ média mensal. Média de ${rule.lowTurnover} pç/mês ou mais: ${line(rule.normal)}. Abaixo de ${rule.lowTurnover} pç/mês: ${line(rule.low)}, porque a venda é irregular e envios pequenos custam caro. Quantidades em dezenas.`;
+}
+
 function boardCard(card, heliceTargetMonths) {
   const urgency = boardUrgency(card, heliceTargetMonths);
   const brute = isBrutoCard(card);
@@ -32,6 +44,7 @@ function boardCard(card, heliceTargetMonths) {
     : card.kind === 'bruto' ? `<span>${escapeHtml(card.number)}</span>${coverage}`
     : `${card.stage === 9 ? '' : `<span class="pb-state">${escapeHtml(urgency.label)}</span>`}<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
   const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
+  const paint = card.paint ? `<span class="pb-flag pb-paint ${card.paint.send ? 'pb-paint--send' : 'pb-paint--hold'}">${escapeHtml(paintLabel(card))}</span>` : '';
   const target = card.kind === 'helice' ? 'orders-helices' : card.kind === 'bruto' ? 'orders-brutos' : null;
   const tag = target ? 'button' : 'div';
   const description = brute ? (card.used_by?.length ? 'Usado por ' + escapeHtml(card.used_by.join(', ')) : 'Bruto sem hélice vinculada') : escapeHtml(card.description);
@@ -41,7 +54,7 @@ function boardCard(card, heliceTargetMonths) {
       <span class="pb-line"><strong class="pb-sku">${escapeHtml(card.sku)}</strong><span class="pb-qty">${boardPieces(card.pieces)} pç</span></span>
       <span class="pb-desc">${description}</span>
       <span class="pb-meta">${brute ? '<span class="pb-kind">Bruto</span>' : ''}${meta}</span>
-      <span class="sr-only">${escapeHtml(urgency.label)}</span>${waiting}
+      <span class="sr-only">${escapeHtml(urgency.label)}</span>${paint}${waiting}
     </span>
   </${tag}>`;
 }
@@ -49,6 +62,7 @@ function boardCard(card, heliceTargetMonths) {
 async function renderProductionBoard() {
   const data = await request('/api/catalog/board/helices');
   if (document.querySelector('nav button.active')?.dataset.page !== 'board-helices') return;
+  installInfoTips();
   const host = $('content');
   const actions = $('page-actions');
   actions.innerHTML = `${data.initialImport ? '' : '<button id="board-import">Importar planilha inicial</button>'}${data.pendingBrutoLots ? `<button class="secondary" id="board-convert">Gerar OPs dos lotes de bruto (${data.pendingBrutoLots})</button>` : ''}<button class="secondary" id="board-new-bruto">Nova OP de bruto</button><button class="secondary" id="board-reset">Cancelar OPs do sistema</button><button class="secondary" id="board-refresh">Atualizar</button>`;
@@ -92,9 +106,10 @@ async function renderProductionBoard() {
         (!needle || [card.sku, card.description, card.number].some(value => String(value ?? '').toLocaleLowerCase('pt-BR').includes(needle))));
       shown += cards.length;
       const pieces = cards.reduce((sum, card) => sum + card.pieces, 0);
+      const planned = cards.filter(card => card.paint), send = planned.reduce((sum, card) => sum + card.paint.send, 0), hold = planned.reduce((sum, card) => sum + card.paint.hold, 0);
       return `<section class="pb-column" aria-label="Etapa ${stage.stage}: ${escapeHtml(stage.name)}">
         <div class="pb-col-head"><span class="pb-stage">${stage.stage}</span><div><h3>${escapeHtml(stage.name)}</h3>
-        <small>${cards.length} lote${cards.length === 1 ? '' : 's'} · ${boardPieces(pieces)} pç${stage.stage === 9 ? ` · últimos ${data.completedVisibleDays} dias` : ''}</small></div></div>
+        <small>${cards.length} lote${cards.length === 1 ? '' : 's'} · ${boardPieces(pieces)} pç${stage.stage === 9 ? ` · últimos ${data.completedVisibleDays} dias` : ''}</small>${stage.stage === 5 && data.paintRule ? `<small class="pb-paint-total">Pintura: enviar ${boardPieces(send)} · segurar ${boardPieces(hold)}${infoIcon(paintRuleTip(data.paintRule), 'Regra de envio para a Pintura')}</small>` : ''}</div></div>
         <div class="pb-cards">${cards.map(card => boardCard(card, data.heliceTargetMonths)).join('') || '<p class="pb-empty">Sem lotes</p>'}</div>
       </section>`;
     }).join('');

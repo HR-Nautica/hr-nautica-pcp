@@ -115,3 +115,14 @@ Rollback: reverter o commit. OPs e lotes importados permanecem em `app_state` e 
 ## Itens inativos ocultos (21/12/2026)
 
 Ao desativar um produto, a opção **Ocultar este item das telas** grava `source_metadata.hiddenWhenInactive`. Oculto, ele sai da lista de Produtos (caixa **Mostrar inativos ocultos** reexibe), das escolhas de BOM e da Análise de Brutos. No menu da linha de um inativo: **Ocultar das telas** / **Mostrar nas telas**; no cadastro, **Se inativo, ocultar das telas**. Reativar sempre volta a exibir. Continua no banco, no histórico e nas OPs.
+
+## Envio do Estoque usinado para a Pintura (22/12/2026)
+
+Pedido do responsável: não faltar hélice e não gastar com pintura sem necessidade. Regra em `server/paint-rule.js`, a mesma no quadro, na tela da OP e no registro.
+
+- **Cobertura** = (físico − vendido + peças do item da Pintura à Gravação) ÷ média mensal, truncada em uma casa.
+- **Média ≥ 50 pç/mês** (limites do responsável): envia com 2 meses ou menos; repõe até 3; o lote segue inteiro se não passar de 3,5.
+- **Média < 50 pç/mês** (proposta do sistema, a confirmar no uso): envia com 3 meses ou menos; repõe até 5; o lote segue inteiro se não passar de 6. Venda irregular exige folga maior; reposição maior reduz envios pequenos.
+- Quantidade parcial em dezenas, mínimo 10. Vendido acima do estoque sempre envia. Sem saldo, ou sem média e sem falta, não há recomendação nem bloqueio; média zero sem falta: segurar.
+- Lotes do mesmo item dividem a mesma necessidade, na ordem da fila. Quem pode seguir fica no topo da coluna 5.
+- Ao registrar a etapa 5, as peças seguradas (`held`) viram um lote aberto na mesma etapa e continuam em Entradas previstas. Enviar acima do limite exige motivo, gravado no evento (`paint.reason`); sem ele o servidor recusa (`PAINT_LIMIT`, 409).

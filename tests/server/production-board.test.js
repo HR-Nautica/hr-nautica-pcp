@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import { boardStageOf, brutoRouting, buildProductionBoard, parseProductionWorkbook, standardRouting, PRODUCTION_STAGES } from '../../server/production-board.js';
 import { prio2FromStock } from '../../server/helice-coverage.js';
+import { paintPlan } from '../../server/paint-rule.js';
 
 const STAGE_HEADERS = ['1 - Produzindo Fundido', '2 - Polimento', '3 -Estoque Bruto (CODAN)', '4 - CODAN \nUsinagem', '5 - Estoque Usinado', '6 - Pintura', '7 - Embuchamento', '8 - Gravação', '9 - Finalizado'];
 function workbook(rows, coverage = null) {
@@ -139,4 +140,36 @@ test('brutos no quadro: a demanda das hélices passa à frente mesmo com estoque
   const cards = board.stages[0].cards;
   assert.deepEqual(cards.map(card => [card.number, card.level ?? null, card.stage_priority]), [['OPB-4', 'alta', -0.5], ['OPH-1', null, 0.5], ['OPB-3', 'alta', 0.5], ['OPB-1', 'media', 1.5], ['OPB-2', 'baixa', 2]]);
   assert.deepEqual([cards[0].helice_demand, cards[0].missing, cards[0].coverage_months], [350, 50, 3]);
+});
+
+test('envio para a Pintura: mínimo e máximo por giro, em dezenas', () => {
+  const plan = (available, monthly, pieces) => { const result = paintPlan({ available, monthly, pieces }); return result && [result.send, result.hold, result.coverage]; };
+  // Giro normal: 2 meses ou menos envia, repõe até 3 e o lote segue inteiro até 3,5.
+  assert.deepEqual(plan(200, 100, 150), [150, 0, 2]);
+  assert.deepEqual(plan(200, 100, 151), [100, 51, 2]);
+  assert.deepEqual(plan(210, 100, 20), [0, 20, 2.1]);
+  assert.deepEqual(plan(350, 100, 20), [0, 20, 3.5]);
+  assert.deepEqual(plan(-30, 100, 1000), [330, 670, -0.3]);
+  // Giro baixo: envia com 3 meses ou menos, repõe até 5 (mínimo de 10 peças) e aceita o lote inteiro até 6.
+  assert.deepEqual(plan(120, 49, 170), [170, 0, 2.4]);
+  assert.deepEqual(plan(30, 10, 48), [20, 28, 3]);
+  assert.deepEqual(plan(31, 10, 48), [0, 48, 3.1]);
+  assert.deepEqual(plan(0, 0.2, 40), [10, 30, 0]);
+  assert.deepEqual(plan(150, 50, 40), [0, 40, 3]);
+  // Sem dados não há regra; sem venda média segura, a não ser que falte peça.
+  assert.equal(plan(null, 100, 10), null);
+  assert.equal(plan(5, null, 10), null);
+  assert.deepEqual(plan(5, 0, 10), [0, 10, null]);
+  assert.deepEqual(plan(-12, null, 50), [20, 30, null]);
+});
+
+test('coluna Estoque usinado divide a necessidade entre os lotes do item e põe no topo quem pode seguir', () => {
+  const op = (id, product_id, stage, remaining_quantity, status = 'open') => ({ id, number: id, product_id, sku: product_id, description: product_id, status, completed_stage_count: stage - 1, routing: standardRouting(), remaining_quantity });
+  const item = (id, stock_one_quantity, monthly_average) => ({ id, primary_sku: id, description: id, stock_one_quantity, monthly_average });
+  const board = buildProductionBoard({ items: [item('A', 100, 100), item('B', 250, 100), item('C', 5, 1)],
+    orders: [op('A0', 'A', 5, 90, 'waiting'), op('A1', 'A', 5, 100), op('A2', 'A', 5, 100), op('A3', 'A', 7, 50), op('B1', 'B', 5, 60), op('C1', 'C', 5, 10), op('D1', 'D', 5, 10)] });
+  const cards = board.stages[4].cards;
+  // A: 100 livres + 50 à frente = 1,5 mês; o primeiro lote leva a 2,5 meses e os outros esperam.
+  assert.deepEqual(cards.map(card => [card.number, card.stage_rank, card.paint && card.paint.send]), [['A1', 1, 100], ['A0', 2, 0], ['A2', 3, 0], ['B1', 4, 0], ['C1', 5, 0], ['D1', 6, null]]);
+  assert.equal(board.stages[6].cards[0].paint, undefined);
 });
