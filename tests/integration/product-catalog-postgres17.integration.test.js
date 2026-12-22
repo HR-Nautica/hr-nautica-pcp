@@ -1009,3 +1009,30 @@ test('prioridade das OPs de bruto: conta o que as hélices vão usar e não dupl
   assert.ok(row.used_by.includes('HP'));
   assert.deepEqual([card.stage_priority,card.level,card.helice_demand,card.missing,card.monthly_average],[row.stage_priority,row.level,row.helice_demand,row.missing,row.monthly]);
 });
+
+import { getPaintPlan } from '../../server/helice-order-execution.js';
+test('Estoque usinado: só vai para a Pintura o que a cobertura pede; o resto fica na etapa e segue previsto',async()=>{
+  const {product,raw}=await orderFixture();
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=400 WHERE product_id=$1',[raw.id]);
+  const plan=await previewHeliceOrder(product.id,100);
+  const {order}=await openHeliceOrder(product.id,{quantity:100,requestId:'8a'.repeat(16),expectedPlan:plan.planToken},'pcp');
+  const send=(id,version,request,approved,fields={})=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...fields},'operador');
+  await assert.rejects(send(order.id,1,'8b',90,{held:10}),/Estoque usinado/);
+  assert.equal(await getPaintPlan(order.id),null);
+  await send(order.id,1,'8b',100);
+  // Físico 6 − vendido 16 = −10; média 5: repõe até 5 meses, em dezenas.
+  assert.deepEqual((({send,hold,coverage,ahead})=>[send,hold,coverage,ahead])(await getPaintPlan(order.id)),[40,60,-2,0]);
+  assert.equal((await getProductionBoard()).stages[4].cards[0].paint.send,40);
+  await assert.rejects(send(order.id,2,'8c',100),{code:'PAINT_LIMIT'});
+  await assert.rejects(send(order.id,2,'8c',0,{held:100}),/não há o que registrar/);
+  await assert.rejects(send(order.id,2,'8c',40,{held:50}),/Distribua/);
+  const sent=await send(order.id,2,'8d',40,{held:60}),[rest]=sent.children;
+  assert.deepEqual([sent.order.current_stage.name,sent.order.remaining_quantity,rest.status,rest.current_stage.name,rest.remaining_quantity],['Pintura',40,'open','Estoque usinado',60]);
+  assert.equal((await getHeliceAnalysis()).items.find(item=>item.id===product.id).incoming_quantity,100);
+  // −10 + 40 na Pintura = 6 meses: segura, a não ser com motivo registrado.
+  assert.deepEqual((({send,coverage,ahead})=>[send,coverage,ahead])(await getPaintPlan(rest.id)),[0,6,40]);
+  await assert.rejects(send(rest.id,1,'8e',60),{code:'PAINT_LIMIT'});
+  const forced=(await send(rest.id,1,'8f',20,{held:40,paintReason:'Pedido novo'})).order.events.at(-1);
+  assert.deepEqual([forced.paint.limit,forced.paint.reason,forced.held],[0,'Pedido novo',40]);
+  assert.equal((await listHeliceOrders()).filter(item=>item.product_id===product.id).reduce((sum,item)=>sum+item.remaining_quantity,0),100);
+});

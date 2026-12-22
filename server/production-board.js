@@ -5,6 +5,7 @@ import { CatalogError } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
+import { PAINT_RULE, PAINT_STAGE, paintPlan } from './paint-rule.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { readBrutoDemand } from './bruto-analysis.js';
 import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
@@ -338,6 +339,21 @@ export function groupBrutos({ items, orders = [], brutoLots = [], brutoProducts 
   return { entries, groups };
 }
 
+// Estoque usinado: quanto de cada lote pode ir para a Pintura. Lotes do mesmo item dividem a mesma necessidade,
+// pela ordem da fila (os em espera por último); quem pode seguir fica no topo da coluna.
+function planPaintStage(ranked) {
+  const sent = new Map(), plans = new Map();
+  for (const card of [...ranked].sort((a, b) => (a.status === 'waiting') - (b.status === 'waiting'))) {
+    if (card.kind !== 'helice' || card.stock_one_quantity === null) continue;
+    const before = sent.get(card.product_id) ?? 0;
+    const plan = paintPlan({ available: Number(card.stock_one_quantity) + card.ahead + before, monthly: card.monthly_average, pieces: card.pieces });
+    plans.set(card.id, plan);
+    sent.set(card.product_id, before + (plan?.send ?? 0));
+  }
+  const cards = ranked.map(card => ({ ...card, paint: plans.get(card.id) ?? null }));
+  return [...cards.filter(card => card.paint?.send > 0), ...cards.filter(card => !(card.paint?.send > 0))].map((card, index) => ({ ...card, stage_rank: index + 1 }));
+}
+
 // Prioridade na etapa: a Prio2 da Cobertura recalculada como se as peças do mesmo item em etapas
 // mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
 // Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
@@ -383,7 +399,7 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
 
   const stages = PRODUCTION_STAGES.map((name, index) => {
     const stage = index + 1;
-    const cards = rankStage([...helices, ...brutos].filter(card => card.stage === stage));
+    const ranked = rankStage([...helices, ...brutos].filter(card => card.stage === stage)), cards = stage === PAINT_STAGE ? planPaintStage(ranked) : ranked;
     return { stage, name, cards, lots: cards.length, pieces: cards.reduce((sum, card) => sum + card.pieces, 0) };
   });
   return { stages, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
@@ -536,7 +552,7 @@ export async function getProductionBoard() {
     const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
     const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths });
     return {
-      ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, heliceTargetMonths: analysis.parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS,
+      ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, heliceTargetMonths: analysis.parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS, paintRule: PAINT_RULE,
       pendingBrutoLots: brutoLots.length,
       initialImport: record ? { fileName: record.file_name, importedAt: record.imported_at, importedBy: record.imported_by, totals: record.totals, unmatched: record.unmatched } : null
     };

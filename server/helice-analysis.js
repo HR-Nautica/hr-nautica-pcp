@@ -269,6 +269,13 @@ export async function openHeliceOrders(input,actor){
     return {orders,idempotent:false};
   });
 }
+// Cobertura e OPs em aberto de uma hélice, com a mesma média e os mesmos parâmetros da análise.
+export async function readHeliceCoverage(client, productId) {
+  const items = (await client.query('SELECT * FROM public.master_items WHERE id=$1', [productId])).rows;
+  await attachTinyStockMetrics(client, items);
+  await applyAverageSource(client, items);
+  return items.length ? calculateHeliceCoverage(items[0], (await readSettings(client)).parameters) : null;
+}
 // Tela Colocar OP: sugestão de cada hélice, com o saldo do bruto e o consumo por peça.
 export async function getHeliceOrderSuggestions(){
   const analysis=await getHeliceAnalysis();
