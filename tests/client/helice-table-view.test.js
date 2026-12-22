@@ -35,3 +35,8 @@ const bruto={kind:'bruto',stage:1,stage_priority:1.5,missing:0};
 assert.deepEqual(['alta','media','baixa'].map(level=>b.boardUrgency({...bruto,level},2).tone),['danger','warn','calm']);
 assert.equal(b.boardUrgency({...bruto,stage_priority:null},2).tone,'none');
 });
+test('totais do topo: produção soma a coluna, espera à parte e vendido ausente não vira zero',()=>{
+const items=[{incoming_quantity:30,expected_outgoing_quantity:'18.000',open_orders:[{status:'open',remaining_quantity:30},{status:'waiting',remaining_quantity:5}]},{incoming_quantity:null,expected_outgoing_quantity:0},{incoming_quantity:12,expected_outgoing_quantity:null,open_orders:[{status:'open',remaining_quantity:12}]}];
+assert.deepEqual({...view.totals(items)},{production:42,waiting:5,sold:18,withoutSold:1});
+assert.deepEqual({...view.totals([{}])},{production:0,waiting:0,sold:null,withoutSold:1});
+});

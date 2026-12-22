@@ -1,5 +1,7 @@
 # Refinamento da tabela de análise — 06/11/2026
 
+> **22/12/2026 — versão enxuta (pedido do responsável).** Topo com dois totais: hélices em produção (soma da coluna, OPs abertas; lotes em espera citados no ícone) e hélices vendidas (soma da planilha de vendas; ausente não vira zero). Uma barra com busca, fonte da média e colunas; filtros por cor. Textos explicativos, fórmulas e data das planilhas ficam em ícones de informação. Parâmetros de cálculo e Recarregar em "Mais ações". Títulos curtos na tabela (Em produção, Vendido, Máx. histórico, Cobertura, Entrar estoque), com o nome completo no ícone. Sem mudança de cálculo, API ou banco.
+
 Apresentação apenas: sem alteração de API, saldo, fórmulas, OP, autorização ou banco.
 
 - Visão inicial Essenciais: nove colunas. SKU aparece junto do produto quando sua coluna está oculta. Todas restaura as 15 colunas na ordem original. Controle individual preserva Prioridade e Produto. Preferência fica na URL, não é dado oficial nem configuração global.
