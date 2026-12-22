@@ -1,5 +1,5 @@
 import { readBuchaAnalysis } from './bucha-analysis.js';
-import { alreadyMachined, lotPieces, rootOrder, roundMeters } from './latao-stock.js';
+import { roundMeters } from './latao-stock.js';
 import { BUCHA_STAGES, buchaStageOf } from './production-stages.js';
 
 // Quadro das buchas (decisão do responsável em 22/12/2026): Aguardando matéria-prima → Usinagem → Vulcanização → Estoque,
@@ -19,7 +19,6 @@ const months = (pieces, consumption) => consumption ? Math.trunc(pieces / consum
 
 export function buildBuchaBoard({ rows, latao, orders, purchases = [] }) {
   const byProduct = new Map(rows.filter(row => row.product_id).map(row => [row.product_id, row]));
-  const orderById = new Map(orders.map(order => [order.id, order]));
   const active = [], unmapped = [];
   for (const order of orders) {
     if (!['open', 'waiting'].includes(order.status)) continue;
@@ -36,14 +35,14 @@ export function buildBuchaBoard({ rows, latao, orders, purchases = [] }) {
   });
   const columns = Object.fromEntries(STAGE_KEYS.map(stage => [stage, rank(cards.filter(card => card.stage === stage))]));
 
-  // Latão livre = estoque − o que as OPs já iniciadas ainda vão baixar ao finalizar. Distribuído na ordem da fila.
+  // Latão livre = estoque − o que as OPs em Usinagem ainda vão baixar ao serem apontadas. Distribuído na ordem da fila.
   const free = new Map(latao.map(entry => [entry.diameter, entry.stock_m])), incoming = new Map(latao.map(entry => [entry.diameter, entry.on_order_m]));
   const skuOf = new Map(latao.map(entry => [entry.diameter, entry.sku]));
   for (const { order, stage, row } of active) {
-    if (stage === 'aguardando' || alreadyMachined(rootOrder(order, orderById))) continue;
-    for (const piece of row.latao ?? []) if (free.get(piece.diameter) !== null) free.set(piece.diameter, free.get(piece.diameter) - lotPieces(order) * piece.per_piece_mm / 1000);
+    if (stage !== 'usinagem') continue;
+    for (const piece of row.latao ?? []) if (free.get(piece.diameter) !== null) free.set(piece.diameter, free.get(piece.diameter) - order.remaining_quantity * piece.per_piece_mm / 1000);
   }
-  // Falta das OPs já iniciadas consome primeiro o que está em pedido.
+  // Falta das OPs em Usinagem consome primeiro o que está em pedido.
   for (const [diameter, meters] of free) if (meters !== null && meters < 0) { incoming.set(diameter, Math.max(0, incoming.get(diameter) + meters)); free.set(diameter, 0); }
   for (const card of columns.aguardando) {
     const pieces = active.find(entry => entry.order.id === card.id).row.latao ?? [];

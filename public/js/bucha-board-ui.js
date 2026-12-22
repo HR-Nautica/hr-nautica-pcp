@@ -90,7 +90,7 @@ function openBuchaStart(order) {
   const requestId = buRequestId();
   openModal('Iniciar usinagem · ' + order.number, 'BUCHAS', '<p><strong>' + escapeHtml(order.sku) + '</strong> — ' + escapeHtml(order.description) + '</p>'
     + '<label>Peças que vão para a usinagem<input name="quantity" type="number" min="1" max="' + order.remaining_quantity + '" step="1" required value="' + order.remaining_quantity + '"></label>'
-    + '<p class="analysis-hint">Se for só uma parte, o restante continua aguardando matéria-prima em um lote separado. O latão sai do estoque quando a OP for finalizada.</p><label>Observação (opcional)<input name="notes" maxlength="500"></label>', async form => {
+    + '<p class="analysis-hint">Se for só uma parte, o restante continua aguardando matéria-prima em um lote separado. O latão sai do estoque quando a Usinagem for registrada.</p><label>Observação (opcional)<input name="notes" maxlength="500"></label>', async form => {
     const quantity = Number(form.get('quantity'));
     if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > order.remaining_quantity) throw new Error('Informe de 1 a ' + buPieces(order.remaining_quantity) + ' peças.');
     await request('/api/catalog/orders/helices/' + order.id + '/execution', { method: 'POST', body: JSON.stringify({ action: 'start', requestId, version: order.version, quantity, notes: form.get('notes') }) });

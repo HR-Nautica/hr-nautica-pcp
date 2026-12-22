@@ -160,7 +160,7 @@ function lataoSectionMarkup(data) {
   const status = { COMPRAR: ['Comprar', 'warn'], INFORMAR: ['Informar estoque', 'warn'], NEGATIVO: ['Conferir estoque', 'warn'], OK: ['OK', ''], 'Sem OP': ['Sem OP', ''] };
   const cell = value => '<td class="stock-number">' + value + '</td>';
   const type = { entrada: 'Entrada', baixa: 'Baixa', ajuste: 'Ajuste' };
-  return '<h3 class="bu-section">Latão ' + infoIcon('Necessidade = peças das OPs de bucha ainda não finalizadas × (comprimento + ' + settings.allowanceMm + ' mm de sobremetal). Saldo = estoque + em pedido − necessidade. Ao finalizar a OP da bucha, o latão usado (aprovadas e refugo) sai do estoque. Barras de ' + settings.barMeters + ' m.', 'Latão') + '</h3>'
+  return '<h3 class="bu-section">Latão ' + infoIcon('Necessidade = peças das OPs de bucha ainda não usinadas (aguardando matéria-prima e em Usinagem) × (comprimento + ' + settings.allowanceMm + ' mm de sobremetal). Saldo = estoque + em pedido − necessidade. O latão sai do estoque só ao registrar a Usinagem (aprovadas, refugo e retrabalho); nenhuma outra etapa consome. Barras de ' + settings.barMeters + ' m.', 'Latão') + '</h3>'
     + '<form id="bu-latao" class="card table-wrap ba-table-wrap" novalidate><table class="ba-table"><thead><tr><th>Código</th><th>Descrição</th><th class="stock-number">Estoque (m)</th><th class="stock-number">Em pedido</th><th class="stock-number">Necessidade</th><th class="stock-number">Saldo</th><th class="stock-number">Falta comprar</th><th>Situação</th><th><span class="sr-only">Ações</span></th></tr></thead><tbody>'
     + data.latao.map(row => {
       const [label, tone] = status[row.status];
@@ -220,7 +220,7 @@ function openBuchaOrderModal(row, months) {
   openModal('Abrir OP de bucha · ' + row.code, 'BUCHAS', '<p><strong>' + escapeHtml(row.code) + '</strong><br><small>' + escapeHtml(row.description ?? '') + '</small></p>'
     + '<p class="order-suggestion">Finalizada ' + buPieces(row.finalizada) + ' · OP em aberto ' + buPieces(row.open_orders) + ' · vulcanização ' + buPieces(row.vulcanizacao) + ' · retrabalho ' + buPieces(row.retrabalho) + ' · consumo ' + buPieces(row.consumption) + ' pç/mês · sugestão para ' + buMonths(months) + ' meses: <strong>' + (row.need > 0 ? buPieces(row.need) + ' pç' : 'sem sugestão') + '</strong></p>'
     + '<div class="po-qty-line"><label>Quantidade a produzir<input name="quantity" type="number" min="1" step="1" required value="' + (row.need > 0 ? row.need : '') + '"></label><p class="po-months" id="bu-months-out" role="status" aria-live="polite"></p></div>'
-    + '<p class="analysis-hint">A OP começa em Aguardando matéria-prima e segue para Usinagem e Vulcanização. Ao apontar a Vulcanização, as aprovadas entram no estoque (Finalizada) e o latão usado sai do estoque de latão.</p>', async form => {
+    + '<p class="analysis-hint">A OP começa em Aguardando matéria-prima e segue para Usinagem e Vulcanização. Ao registrar a Usinagem, o latão usado sai do estoque de latão. Ao registrar a Vulcanização, as aprovadas entram no estoque (Finalizada).</p>', async form => {
     const quantity = Number(form.get('quantity'));
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
     await request('/api/catalog/analysis/buchas/orders', { method: 'POST', body: JSON.stringify({ productId: row.product_id, quantity, requestId }) });

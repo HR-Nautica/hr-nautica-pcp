@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { transaction } from './database.js';
 import { CatalogError, requireActiveProduct } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
-import { consumeLataoForOrder } from './latao-stock.js';
+import { consumeLatao } from './latao-stock.js';
 import { buchaStageOf, currentBuchaOrder, withRework, withWaitingMaterial } from './production-stages.js';
 
 // start: bucha sai de Aguardando matéria-prima para Usinagem; hold: volta (só antes de qualquer apontamento).
@@ -145,9 +145,9 @@ export async function executeHeliceOrder(orderId, input, actor) {
 
     order.version++;
     order.events = [...history, event];
-    // Finalizar o lote de bucha baixa o latão gasto nele (aprovadas + refugo), na mesma transação e uma única vez.
-    if (order.kind === 'bucha' && order.status === 'completed') {
-      const consumed = await consumeLataoForOrder(client, order, actor);
+    // Só o apontamento da Usinagem da bucha baixa latão, na mesma transação e uma única vez por apontamento.
+    if (command.action === 'report' && buchaStage === 'usinagem') {
+      const consumed = await consumeLatao(client, order, command.approved + command.scrap + (command.rework ?? 0), actor);
       if (consumed.length) event.latao = consumed.map(({ diameter, sku, meters, previous, current }) => ({ diameter, sku, meters: -meters, previous, current }));
     }
     const audit = async (key, action, version, payload) => client.query(
