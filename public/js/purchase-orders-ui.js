@@ -140,6 +140,9 @@ function wirePurchaseConfirm({ path, status, panel, read }) {
 // Lista compacta: uma linha por OC, com filtro e busca; clicar na linha abre itens, entradas e cancelamento.
 const poView = { status: 'open', kind: '', query: '', sort: 'number', desc: true, expanded: new Set() };
 const poDate = value => new Date(value).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+const poDateTime = value => new Date(value).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '');
+// O servidor grava o usuário da sessão e a própria hora; a janela só avisa em nome de quem ficará.
+const poActorNote = () => `<p class="analysis-hint">O recebimento fica registrado em nome de <strong>${escapeHtml($('current-user').textContent)}</strong>, com data e horário.</p>`;
 const poText = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const poIsOpen = order => ['open', 'partial'].includes(order.status);
 const poAmount = (order, value) => order.kind === 'latao' ? poMeters(value) : poPieces(value) + ' pç';
@@ -157,7 +160,7 @@ function poTotals(order) {
 }
 const poUses = (order, line) => order.kind === 'latao' ? (line.buchas ?? []).map(item => item.code) : line.used_by ?? [];
 const poSearchText = order => poText([order.number, order.supplier.name, order.notes, order.created_by, order.kind === 'latao' ? 'latão' : 'bruto',
-  ...order.lines.flatMap(line => [line.sku, line.description, ...poUses(order, line)]), ...poReceipts(order).flatMap(event => [event.invoice, event.notes])].filter(Boolean).join(' '));
+  ...order.lines.flatMap(line => [line.sku, line.description, ...poUses(order, line)]), ...poReceipts(order).flatMap(event => [event.invoice, event.notes, event.actor])].filter(Boolean).join(' '));
 // Peças e metros nunca são somados juntos.
 function poPendingText(orders) {
   const sum = latao => orders.filter(order => (order.kind === 'latao') === latao).reduce((total, order) => total + poTotals(order).pending, 0);
@@ -177,18 +180,18 @@ function poRowMarkup(order) {
     <td class="po-supplier" title="${escapeHtml(order.supplier.name)}">${escapeHtml(order.supplier.name)}<small>${latao ? 'Latão' : 'Bruto'}</small></td>
     <td class="stock-number">${poAmount(order, totals.ordered)}${totals.received > 0 ? `<small>recebido ${poAmount(order, totals.received)}${percent < 100 ? ` (${percent}%)` : ''}</small>` : ''}</td>
     <td class="stock-number"><strong>${totals.pending > 0 ? poAmount(order, totals.pending) : '—'}</strong></td>
-    <td><span class="badge ${order.status === 'received' ? 'ok' : order.status === 'cancelled' ? '' : 'warn'}">${poStatuses[order.status] ?? escapeHtml(order.status)}</span>${last ? `<small>${last.invoice ? 'NF ' + escapeHtml(last.invoice) : 'Entrada'} · ${poDate(last.at)}</small>` : ''}</td>
+    <td><span class="badge ${order.status === 'received' ? 'ok' : order.status === 'cancelled' ? '' : 'warn'}">${poStatuses[order.status] ?? escapeHtml(order.status)}</span>${last ? `<small class="po-last" title="Último recebimento: ${escapeHtml(last.actor)}, ${poDateTime(last.at)}">${last.invoice ? 'NF ' + escapeHtml(last.invoice) + '<br>' : ''}${poDateTime(last.at)}<br>por ${escapeHtml(last.actor)}</small>` : ''}</td>
     <td class="po-actions">${open ? `<button type="button" data-po-receive="${order.id}">${latao ? 'Dar entrada' : 'Receber'}</button>` : ''}<button type="button" class="secondary" data-po-export="${order.id}" aria-label="Exportar ${escapeHtml(order.number)} em Excel">Excel</button></td>
   </tr>${expanded ? `<tr class="po-detail"><td colspan="7">${poDetailMarkup(order)}</td></tr>` : ''}`;
 }
 
 function poDetailMarkup(order) {
   const latao = order.kind === 'latao', open = poIsOpen(order);
-  const history = [`<li><strong>Gerada</strong> · ${poDate(order.created_at)} · ${escapeHtml(order.created_by)}</li>`,
+  const history = [`<li><strong>Gerada</strong> por ${escapeHtml(order.created_by)} em ${poDateTime(order.created_at)}</li>`,
     ...(order.events ?? []).map(event => event.action === 'receive'
-      ? `<li><strong>Entrada${event.invoice ? ' · NF ' + escapeHtml(event.invoice) : ''}</strong> · ${latao ? event.lines?.length > 1 ? escapeHtml(event.lines.map(line => line.sku + ': ' + poMeters(line.meters)).join(', ')) : poMeters(event.meters)
-        : escapeHtml((event.credits ?? []).map(credit => credit.sku + ': ' + poPieces(credit.quantity) + ' pç').join(', '))} · ${poDate(event.at)} · ${escapeHtml(event.actor)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>`
-      : event.action === 'cancel' ? `<li><strong>Cancelada</strong> · ${poDate(event.at)} · ${escapeHtml(event.actor)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>` : '')];
+      ? `<li><strong>Recebida</strong> por ${escapeHtml(event.actor)} em ${poDateTime(event.at)}${event.invoice ? ' · NF ' + escapeHtml(event.invoice) : ''} · ${latao ? event.lines?.length > 1 ? escapeHtml(event.lines.map(line => line.sku + ': ' + poMeters(line.meters)).join(', ')) : poMeters(event.meters)
+        : escapeHtml((event.credits ?? []).map(credit => credit.sku + ': ' + poPieces(credit.quantity) + ' pç').join(', '))}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>`
+      : event.action === 'cancel' ? `<li><strong>Cancelada</strong> por ${escapeHtml(event.actor)} em ${poDateTime(event.at)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>` : '')];
   return `<div class="po-detail-body"><table class="po-lines"><thead><tr><th>Item</th><th>${latao ? 'Para as buchas' : 'Hélices que usam'}</th><th>${latao ? 'Barras' : 'Quando foi comprado'}</th><th class="stock-number">Pedido</th><th class="stock-number">Recebido</th><th class="stock-number">Pendente</th></tr></thead><tbody>
       ${order.lines.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong>${line.description && line.description !== line.sku ? `<small>${escapeHtml(line.description)}</small>` : ''}</td>
         <td>${escapeHtml(poUses(order, line).join(', ')) || '—'}</td>
@@ -284,7 +287,7 @@ function openPurchaseReceive(order) {
     <div class="table-wrap"><table class="ba-table"><thead><tr><th>Bruto</th><th class="stock-number">Pendente</th><th class="stock-number">Recebido agora</th></tr></thead><tbody>
     ${pending.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong></td><td class="stock-number">${poPieces(line.quantity - line.received_quantity)}</td>
       <td class="stock-number"><input class="po-qty" type="number" name="qty:${escapeHtml(line.product_id)}" min="0" max="${line.quantity - line.received_quantity}" step="1" value="${line.quantity - line.received_quantity}" aria-label="Recebido de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
-    </tbody></table></div><label>Observação (nota fiscal, data de chegada)<input name="notes" maxlength="500"></label>`, async form => {
+    </tbody></table></div><label>Observação (nota fiscal, data de chegada)<input name="notes" maxlength="500"></label>${poActorNote()}`, async form => {
     const lines = pending.map(line => ({ productId: line.product_id, quantity: Number(form.get('qty:' + line.product_id)) }));
     if (lines.some((line, index) => !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > pending[index].quantity - pending[index].received_quantity)) {
       throw new Error('Informe quantidades inteiras entre zero e o pendente.');
@@ -333,7 +336,7 @@ function openLataoReceive(order) {
     ${pending.map((line, index) => `<tr><td><strong>${escapeHtml(line.sku)}</strong><small>${escapeHtml(line.description)} · ${escapeHtml(line.bar_note)}</small></td><td class="stock-number">${poMeters(poPending(line))}</td>
       <td class="stock-number"><input class="po-qty" name="meters:${index}" type="number" min="0" max="${poPending(line)}" step="any" value="${poPending(line)}" aria-label="Metros que chegaram de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
     </tbody></table></div><label>Observação (opcional)<input name="notes" maxlength="500"></label>
-    <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.${pending.length > 1 ? ' Use zero no latão que não veio nesta nota.' : ''}</p>`, async form => {
+    <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.${pending.length > 1 ? ' Use zero no latão que não veio nesta nota.' : ''}</p>${poActorNote()}`, async form => {
     const invoice = String(form.get('invoice') ?? '').trim(), lines = pending.map((line, index) => ({ diameter: line.diameter, meters: Number(form.get('meters:' + index)) }));
     if (!invoice) throw new Error('Informe o número da nota fiscal.');
     const wrong = lines.findIndex((line, index) => !Number.isFinite(line.meters) || line.meters < 0 || line.meters > poPending(pending[index]));

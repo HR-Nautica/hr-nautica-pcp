@@ -514,7 +514,7 @@ test('cancelar OPs do sistema mantém as da planilha, cancela lotes filhos e zer
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='ZERO_BRUTO_STOCK'")).rows[0].total,1);
 });
 
-import { cancelPurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, receivePurchaseOrder } from '../../server/purchase-orders.js';
+import { cancelPurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../../server/purchase-orders.js';
 test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex, Excel e recebimento no estoque',async()=>{
   await orderFixture('COQUILHA 02');
   await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120,0.5],[2,'Hélice NR 2',2,'HR M','nr 32',5,0.2],[3,'Hélice NR 3',3,'HR K','nr 44',30,4.5]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
@@ -541,6 +541,10 @@ test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex,
   const first={requestId:'f2'.repeat(16),version:1,lines:[{productId:nr10,quantity:100}],notes:'NF 1'};
   const partial=await receivePurchaseOrder(order.id,first,'estoque');
   assert.deepEqual([partial.order.status,await stock(nr10)],['partial',100]);
+  // O recebimento guarda quem recebeu e a hora, também na leitura da lista e na auditoria.
+  const [receipt]=(await listPurchaseOrders()).find(item=>item.id===order.id).events;
+  assert.equal(receipt.actor,'estoque');assert.ok(Math.abs(Date.now()-Date.parse(receipt.at))<60000);
+  assert.equal((await admin.query("SELECT actor FROM public.audit_log WHERE action='RECEIVE_PO'")).rows[0].actor,'estoque');
   assert.equal((await receivePurchaseOrder(order.id,first,'estoque')).idempotent,true);assert.equal(await stock(nr10),100);
   await assert.rejects(receivePurchaseOrder(order.id,{requestId:'f3'.repeat(16),version:2,lines:[{productId:nr10,quantity:151}]},'estoque'),/maior que o pendente/);
   await assert.rejects(cancelPurchaseOrder(order.id,{version:2},'compras'),/recebimento/);
@@ -774,6 +778,7 @@ test('latão: uma OC com vários diâmetros e nota fiscal dando entrada em cada 
   assert.deepEqual(await latao(),[['3/4"',7,3],['7/8"',3,0]]);
   const done=await receive('3b',2,[{diameter:'3/4"',meters:3}],'901');
   assert.deepEqual([done.order.status,done.order.events.map(event=>[event.invoice,event.meters])],['received',[['900',9],['901',3]]]);
+  assert.ok(done.order.events.every(event=>event.actor==='estoque'&&Math.abs(Date.now()-Date.parse(event.at))<60000));
   assert.deepEqual((await getBuchaAnalysis()).lataoMovements.filter(item=>item.type==='entrada').map(item=>[item.diameter,item.meters,item.invoice]).sort(),[['3/4"',3,'901'],['3/4"',6,'900'],['7/8"',3,'900']]);
 });
 

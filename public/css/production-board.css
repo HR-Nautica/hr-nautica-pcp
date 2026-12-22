@@ -225,3 +225,4 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 #modal-body .ba-table .stock-number { white-space: nowrap; }
 #modal-body .ba-table th.stock-number { white-space: normal; }
 @media (max-width: 600px) { #modal-body .ba-table th, #modal-body .ba-table td { padding: 8px 6px; } #modal-body .po-qty { width: 84px; } }
+.po-row td .po-last { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
