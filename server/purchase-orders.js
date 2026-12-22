@@ -192,7 +192,8 @@ export async function exportPurchaseOrder(orderId) {
     ['HR Náutica — Ordem de compra', order.number], ['Fornecedor', order.supplier.name], ['Data', date(order.created_at)],
     ['Emitida por', order.created_by], ['Situação', STATUS[order.status] ?? order.status], ...(order.notes ? [['Observações', order.notes]] : []), [],
     ['Código', 'Descrição', 'Quantidade (m)', 'Observação', 'Para as buchas'],
-    ...order.lines.map(line => [line.sku, line.description, line.quantity, line.bar_note, line.buchas.map(item => item.code + (item.description ? ' — ' + item.description : '')).join('; ')])
+    ...order.lines.map(line => [line.sku, line.description, line.quantity, line.bar_note, line.buchas.map(item => item.code + (item.description ? ' — ' + item.description : '')).join('; ')]),
+    ...(order.lines.length > 1 ? [[], ['Total', null, roundMeters(order.lines.reduce((sum, line) => sum + line.quantity, 0)), order.lines.reduce((sum, line) => sum + line.bars, 0) + ' barras']] : [])
   ] : [
     ['HR Náutica — Ordem de compra', order.number], ['Fornecedor', order.supplier.name], ['Data', date(order.created_at)],
     ['Emitida por', order.created_by], ['Situação', STATUS[order.status] ?? order.status], ['Cobertura desejada (meses)', order.target_months],
@@ -241,25 +242,35 @@ export async function exportOpenPurchaseOrders(supplierName = DEFAULT_SUPPLIER) 
 export async function createLataoOrder(input, actor) {
   validActor(actor);
   const requestId = validRequest(input?.requestId);
-  const diameter = String(input?.diameter ?? '').trim(), meters = input?.meters;
-  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0 || meters > 100000) throw new CatalogError('Informe quantos metros comprar: maior que zero.');
-  const buchas = [...new Set((Array.isArray(input?.buchas) ? input.buchas : []).map(code => String(code).trim().toUpperCase()))];
+  // lines: vários latões na mesma OC; a compra pela linha do latão envia um só, sem lines.
+  const requested = (Array.isArray(input?.lines) ? input.lines : [input]).map(line => ({ diameter: String(line?.diameter ?? '').trim(), meters: line?.meters,
+    buchas: [...new Set((Array.isArray(line?.buchas) ? line.buchas : []).map(code => String(code).trim().toUpperCase()))] }));
+  if (!requested.length) throw new CatalogError('Informe ao menos um latão com metros.');
+  if (new Set(requested.map(line => line.diameter)).size !== requested.length) throw new CatalogError('Há latão repetido na ordem.');
+  if (requested.some(({ meters }) => typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0 || meters > 100000)) throw new CatalogError('Informe quantos metros comprar: maior que zero.');
   const supplierId = input?.supplierId ? String(input.supplierId).toLowerCase() : null;
   if (supplierId && !uuid.test(supplierId)) throw new CatalogError('Fornecedor inválido.');
   const notes = String(input?.notes ?? '').trim().slice(0, 500);
   const analysis = await getBuchaAnalysis();
-  const latao = analysis.latao.find(entry => entry.diameter === diameter);
-  if (!latao) throw new CatalogError('Latão não encontrado nos dados das buchas.', 'LATAO_NOT_FOUND', 404);
-  if (buchas.some(code => !latao.buchas.some(item => item.code === code))) throw new CatalogError(`Há bucha selecionada que não usa o latão ${diameter}.`);
-  if (latao.buchas.length && !buchas.length) throw new CatalogError('Marque para quais buchas o latão está sendo comprado.');
-  const barMeters = analysis.parameters.barMeters, bars = Math.ceil(roundMeters(meters / barMeters)), quantity = roundMeters(bars * barMeters);
+  const barMeters = analysis.parameters.barMeters;
+  const lines = requested.map(({ diameter, meters, buchas }) => {
+    const latao = analysis.latao.find(entry => entry.diameter === diameter);
+    if (!latao) throw new CatalogError('Latão não encontrado nos dados das buchas.', 'LATAO_NOT_FOUND', 404);
+    if (buchas.some(code => !latao.buchas.some(item => item.code === code))) throw new CatalogError(`Há bucha selecionada que não usa o latão ${diameter}.`);
+    if (latao.buchas.length && !buchas.length) throw new CatalogError(`Marque para quais buchas o latão ${diameter} está sendo comprado.`);
+    const bars = Math.ceil(roundMeters(meters / barMeters));
+    return { diameter, sku: latao.sku ?? 'Latão ' + diameter, description: latao.description, unit: 'M', quantity: roundMeters(bars * barMeters), received_quantity: 0, requested_meters: roundMeters(meters),
+      bars, bar_meters: barMeters, bar_note: `${bars} ${bars === 1 ? 'barra' : 'barras'} de ${barMeters.toLocaleString('pt-BR')} metros`,
+      buchas: latao.buchas.filter(item => buchas.includes(item.code)).map(({ code, description, pieces, meters: need }) => ({ code, description, pieces, meters: need })) };
+  });
+  const signature = list => JSON.stringify(list.map(line => [line.diameter, line.quantity]));
   return transaction(async client => {
     await client.query(LOCK);
     const key = PURCHASE_ORDER_PREFIX + requestId;
     const previous = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [key])).rows[0];
     if (previous) {
-      const order = JSON.parse(previous.value), line = order.lines[0];
-      if (order.kind !== 'latao' || order.created_by !== actor || line.diameter !== diameter || line.quantity !== quantity) throw new CatalogError('Identificador da ordem já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
+      const order = JSON.parse(previous.value);
+      if (order.kind !== 'latao' || order.created_by !== actor || signature(order.lines) !== signature(lines)) throw new CatalogError('Identificador da ordem já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
       return { order, idempotent: true };
     }
     const supplier = supplierId ? (await client.query("SELECT id,legal_name,trade_name FROM public.product_suppliers WHERE id=$1 AND status='active'", [supplierId])).rows[0] : null;
@@ -269,10 +280,7 @@ export async function createLataoOrder(input, actor) {
     await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp()', [COUNTER_KEY, JSON.stringify(number)]);
     const order = {
       id: randomUUID(), kind: 'latao', number: 'OC-' + String(number).padStart(6, '0'), status: 'open', request_id: requestId,
-      supplier: supplier ? { id: supplier.id, name: supplier.trade_name || supplier.legal_name } : { id: null, name: 'Fornecedor a definir' }, notes,
-      lines: [{ diameter, sku: latao.sku ?? 'Latão ' + diameter, description: latao.description, unit: 'M', quantity, received_quantity: 0, requested_meters: roundMeters(meters),
-        bars, bar_meters: barMeters, bar_note: `${bars} ${bars === 1 ? 'barra' : 'barras'} de ${barMeters.toLocaleString('pt-BR')} metros`,
-        buchas: latao.buchas.filter(item => buchas.includes(item.code)).map(({ code, description, pieces, meters: need }) => ({ code, description, pieces, meters: need })) }],
+      supplier: supplier ? { id: supplier.id, name: supplier.trade_name || supplier.legal_name } : { id: null, name: 'Fornecedor a definir' }, notes, lines,
       created_by: actor, created_at: new Date().toISOString(), version: 1, events: []
     };
     await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [key, JSON.stringify(order)]);
@@ -283,34 +291,46 @@ export async function createLataoOrder(input, actor) {
 
 export async function receiveLataoOrder(orderId, input, actor) {
   validActor(actor);
-  const requestId = validRequest(input?.requestId), version = input?.version, meters = input?.meters;
+  const requestId = validRequest(input?.requestId), version = input?.version;
   const invoice = String(input?.invoice ?? '').trim(), notes = String(input?.notes ?? '').trim().slice(0, 500);
   if (!Number.isSafeInteger(version) || version < 1) throw new CatalogError('Versão da ordem inválida.');
-  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) throw new CatalogError('Informe quantos metros chegaram: maior que zero.');
   if (!invoice || invoice.length > 60) throw new CatalogError('Informe o número da nota fiscal (até 60 caracteres).');
-  const quantity = roundMeters(meters);
   return transaction(async client => {
     await client.query(LOCK);
     const { key, order } = await lockOrder(client, orderId);
     if (order.kind !== 'latao') throw new CatalogError('Esta ordem não é de latão.');
+    // lines: metros por latão na mesma nota fiscal; sem lines, a ordem tem um latão só.
+    if (!Array.isArray(input?.lines) && order.lines.length > 1) throw new CatalogError('Informe os metros de cada latão da ordem.');
+    const received = (Array.isArray(input?.lines) ? input.lines : [{ diameter: order.lines[0].diameter, meters: input?.meters }])
+      .filter(entry => entry?.meters !== 0).map(entry => ({ diameter: String(entry?.diameter ?? ''), meters: entry?.meters }));
+    if (!received.length || received.some(({ meters }) => typeof meters !== 'number' || !Number.isFinite(meters) || roundMeters(meters) <= 0)) throw new CatalogError('Informe quantos metros chegaram: maior que zero.');
+    if (new Set(received.map(entry => entry.diameter)).size !== received.length) throw new CatalogError('Há latão repetido na entrada.');
+    for (const entry of received) entry.meters = roundMeters(entry.meters);
+    const total = roundMeters(received.reduce((sum, entry) => sum + entry.meters, 0));
     const previous = order.events.find(event => event.request_id === requestId);
     if (previous) {
-      if (previous.actor !== actor || previous.meters !== quantity || previous.invoice !== invoice) throw new CatalogError('Identificador de recebimento já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
+      const before = previous.lines ?? [{ diameter: order.lines[0].diameter, meters: previous.meters }];
+      if (previous.actor !== actor || previous.invoice !== invoice || JSON.stringify(before.map(entry => [entry.diameter, entry.meters])) !== JSON.stringify(received.map(entry => [entry.diameter, entry.meters]))) throw new CatalogError('Identificador de recebimento já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
       return { order, idempotent: true };
     }
     if (order.version !== version) throw new CatalogError('A ordem de compra mudou. Reabra antes de receber.', 'PO_STALE', 409);
     if (!['open', 'partial'].includes(order.status)) throw new CatalogError('Somente ordens abertas podem ser recebidas.');
-    const line = order.lines[0], remaining = roundMeters(line.quantity - line.received_quantity);
-    if (quantity > remaining) throw new CatalogError(`${line.sku}: recebimento maior que o pendente (${remaining.toLocaleString('pt-BR')} m).`);
-    const credits = await moveLatao(client, [{ diameter: line.diameter, delta: quantity }], { type: 'entrada', actor, reference: order.number, invoice, notes });
-    line.received_quantity = roundMeters(line.received_quantity + quantity);
-    order.status = line.received_quantity >= line.quantity ? 'received' : 'partial';
+    for (const entry of received) {
+      const line = order.lines.find(item => item.diameter === entry.diameter);
+      if (!line) throw new CatalogError('Latão não pertence a esta ordem de compra.');
+      const remaining = roundMeters(line.quantity - line.received_quantity);
+      if (entry.meters > remaining) throw new CatalogError(`${line.sku}: recebimento maior que o pendente (${remaining.toLocaleString('pt-BR')} m).`);
+      line.received_quantity = roundMeters(line.received_quantity + entry.meters);
+      entry.sku = line.sku;
+    }
+    const credits = await moveLatao(client, received.map(entry => ({ diameter: entry.diameter, delta: entry.meters })), { type: 'entrada', actor, reference: order.number, invoice, notes });
+    order.status = order.lines.every(line => line.received_quantity >= line.quantity) ? 'received' : 'partial';
     order.version++;
     const at = new Date().toISOString();
-    order.events.push({ action: 'receive', request_id: requestId, actor, at, invoice, notes, meters: quantity, credits: credits.map(({ diameter, previous: before, current }) => ({ diameter, previous: before, current })) });
+    order.events.push({ action: 'receive', request_id: requestId, actor, at, invoice, notes, meters: total, lines: received, credits: credits.map(({ diameter, previous: before, current }) => ({ diameter, previous: before, current })) });
     if (order.status === 'received') order.received_at = at;
     await saveOrder(client, key, order);
-    await audit(client, key, 'RECEIVE_PO', order.version, { number: order.number, invoice, meters: quantity, credits, notes }, actor);
+    await audit(client, key, 'RECEIVE_PO', order.version, { number: order.number, invoice, meters: total, credits, notes }, actor);
     return { order, idempotent: false };
   });
 }
