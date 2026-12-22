@@ -263,7 +263,8 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 @media (max-width: 900px) { .pcp-slots { grid-template-columns: 1fr; } }
 /* Análise de Hélices — versão enxuta: totais, uma barra de controles e explicações em ícones. */
 #page-subtitle:empty { display: none; }
-.helice-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.helice-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 600px) { .helice-summary { grid-template-columns: 1fr; } }
 .helice-summary .stock-stat strong { font-variant-numeric: tabular-nums; }
 .helice-toolbar .ba-search { margin: 0; }
 .helice-average { display: flex; align-items: end; }
