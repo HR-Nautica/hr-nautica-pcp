@@ -11,11 +11,14 @@ test('cobertura reproduz a planilha e separa os dois horizontes', () => {
   assert.equal(result.virtual_quantity, 30);
   assert.equal(result.prio2, 1.6);
   assert.equal(result.coverage_months, 2.5);
-  assert.equal(result.suggested_op, 10);
+  // Giro baixo (média < 50): Colocar OP repõe até 5 meses, 12 × 5 − 30. A partir de 50 vale o horizonte salvo.
+  assert.deepEqual([result.suggested_op, result.production_months], [30, 5]);
+  const horizon = (monthly_average, productionMonths) => { const { suggested_op, production_months } = calculateHeliceCoverage({ ...item, monthly_average }, { targetMonths: 2, averageFactor: 1, productionMonths }); return [suggested_op, production_months]; };
+  assert.deepEqual([horizon(50, 3), horizon(49, 3), horizon(49, 6)], [[120, 3], [220, 5], [270, 6]]);
   assert.equal(result.target_stock_quantity, 4);
   const future = calculateHeliceCoverage(item, { targetMonths: 4, productionMonths: 3, averageFactor: 1 });
   assert.equal(future.target_stock_quantity, 28);
-  assert.equal(future.suggested_op, 10);
+  assert.equal(future.suggested_op, 30);
   assert.equal(item.virtual_quantity, undefined);
 });
 

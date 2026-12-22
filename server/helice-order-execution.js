@@ -5,26 +5,26 @@ import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
 import { consumeLatao } from './latao-stock.js';
 import { readHeliceCoverage } from './helice-analysis.js';
 import { boardStageOf } from './production-board.js';
-import { PAINT_STAGE, paintPlan } from './paint-rule.js';
+import { FLOW_GATES, flowPlan } from './stage-flow.js';
 import { buchaStageOf, currentBuchaOrder, withRework, withWaitingMaterial } from './production-stages.js';
 
 // start: bucha sai de Aguardando matéria-prima para Usinagem; hold: volta (só antes de qualquer apontamento).
 const AUDIT_ACTIONS = { report: 'REPORT_OP_STAGE', release: 'RELEASE_OP_LOT', start: 'START_BUCHA_OP', hold: 'HOLD_BUCHA_OP' };
 
-// Hélice no Estoque usinado: quantas peças do lote podem ir para a Pintura agora (regra em paint-rule.js).
-const atPaintGate = order => !order.kind && boardStageOf(order) === PAINT_STAGE;
-async function readPaintPlan(client, order) {
+// Hélice no Estoque bruto ou no Estoque usinado: quantas peças do lote podem seguir agora (regra em stage-flow.js).
+const flowGate = order => order.kind ? null : FLOW_GATES[boardStageOf(order)] ?? null;
+async function readFlowPlan(client, order) {
   const item = await readHeliceCoverage(client, order.product_id);
   if (!item || item.stock_one_quantity === null) return null;
-  const ahead = item.open_orders.filter(other => other.id !== order.id && boardStageOf(other) > PAINT_STAGE).reduce((sum, other) => sum + other.remaining_quantity, 0);
-  return { ...paintPlan({ available: item.stock_one_quantity + ahead, monthly: item.monthly_average, pieces: order.remaining_quantity }), stock: item.stock_one_quantity, ahead, monthly: item.monthly_average };
+  const stage = boardStageOf(order), ahead = item.open_orders.filter(other => other.id !== order.id && boardStageOf(other) > stage).reduce((sum, other) => sum + other.remaining_quantity, 0);
+  return { ...flowPlan({ stage, productionMonths: item.parameters.productionMonths, available: item.stock_one_quantity + ahead, monthly: item.monthly_average, pieces: order.remaining_quantity }), stock: item.stock_one_quantity, ahead, monthly: item.monthly_average };
 }
-export async function getPaintPlan(orderId) {
+export async function getFlowPlan(orderId) {
   if (!/^[0-9a-f-]{36}$/.test(orderId)) throw new CatalogError('Ordem inválida.');
   return withConnection(async client => {
     const row = (await client.query("SELECT value FROM public.app_state WHERE key LIKE 'hrn_helice_order_v1:%' AND value::jsonb->>'id'=$1", [orderId])).rows[0];
     if (!row) throw new CatalogError('OP não encontrada.', 'ORDER_NOT_FOUND', 404);
-    const order = JSON.parse(row.value), plan = atPaintGate(order) ? await readPaintPlan(client, order) : null;
+    const order = JSON.parse(row.value), plan = flowGate(order) ? await readFlowPlan(client, order) : null;
     return plan?.send === undefined ? null : plan;
   });
 }
@@ -51,9 +51,9 @@ function validateAction(input) {
   if (location.length > 100 || (waiting > 0 && !location)) {
     throw new CatalogError('Informe o local do estoque temporário com até 100 caracteres.');
   }
-  const paintReason = String(input.paintReason ?? '').trim();
-  if (paintReason.length > 300) throw new CatalogError('O motivo deve ter até 300 caracteres.');
-  return { ...command, approved, scrap, waiting, ...(held ? { held } : {}), ...(paintReason ? { paintReason } : {}), ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location: waiting ? location : '' };
+  const limitReason = String(input.limitReason ?? '').trim();
+  if (limitReason.length > 300) throw new CatalogError('O motivo deve ter até 300 caracteres.');
+  return { ...command, approved, scrap, waiting, ...(held ? { held } : {}), ...(limitReason ? { limitReason } : {}), ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location: waiting ? location : '' };
 }
 
 export async function executeHeliceOrder(orderId, input, actor) {
@@ -126,10 +126,10 @@ export async function executeHeliceOrder(orderId, input, actor) {
       const step = order.routing[stageIndex];
       if (order.status !== 'open' || !step) throw new CatalogError('A OP precisa estar em produção e ter uma etapa pendente.');
       if (buchaStage === 'aguardando') throw new CatalogError('Esta OP aguarda matéria-prima. Use Iniciar usinagem.');
-      const { approved, scrap, waiting, rework = 0, extra = 0, held = 0, paintReason, location } = command;
-      const paintGate = atPaintGate(order);
-      if ((held || paintReason) && !paintGate) throw new CatalogError('Só a hélice no Estoque usinado pode ter peças seguradas antes da Pintura.');
-      if (held && held === order.remaining_quantity) throw new CatalogError('Todas as peças continuam no Estoque usinado: não há o que registrar.');
+      const { approved, scrap, waiting, rework = 0, extra = 0, held = 0, limitReason, location } = command;
+      const gate = flowGate(order);
+      if ((held || limitReason) && !gate) throw new CatalogError('Só a hélice no Estoque bruto ou no Estoque usinado pode ter peças seguradas.');
+      if (held && held === order.remaining_quantity) throw new CatalogError(`Todas as peças continuam no ${gate.here}: não há o que registrar.`);
       if (rework && !['usinagem', 'vulcanizacao'].includes(buchaStage)) throw new CatalogError('Retrabalho só pode ser separado na Usinagem ou na Vulcanização da bucha.');
       // Peças a mais (decisão do responsável em 22/12/2026): a contagem real pode passar da OP em bruto e bucha. Na hélice usinada
       // não: cada peça a mais usaria um bruto que não foi baixado na abertura.
@@ -139,15 +139,15 @@ export async function executeHeliceOrder(orderId, input, actor) {
         throw new CatalogError(`Distribua as ${counted} peças entre aprovadas, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
       }
       Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location });
-      // Só vai para a Pintura o que a cobertura pede; acima disso, apenas com motivo registrado.
-      const paint = paintGate && approved ? await readPaintPlan(client, order) : null;
-      if (paint?.send !== undefined) {
-        const above = approved > paint.send;
-        if (above && !paintReason) {
-          throw new CatalogError(paint.send ? `Só ${paint.send} peças podem ir para a Pintura agora. Deixe as demais no Estoque usinado ou informe o motivo.`
-            : 'Este item ainda tem estoque suficiente e não deve ir para a Pintura agora. Deixe no Estoque usinado ou informe o motivo.', 'PAINT_LIMIT', 409);
+      // Só segue o que a cobertura pede; acima disso, apenas com motivo registrado.
+      const plan = gate && approved ? await readFlowPlan(client, order) : null;
+      if (plan?.send !== undefined) {
+        const above = approved > plan.send;
+        if (above && !limitReason) {
+          throw new CatalogError(plan.send ? `Só ${plan.send} peças podem ir para a ${gate.next} agora. Deixe as demais no ${gate.here} ou informe o motivo.`
+            : `Este item já tem peças suficientes e não deve ir para a ${gate.next} agora. Deixe no ${gate.here} ou informe o motivo.`, 'STAGE_LIMIT', 409);
         }
-        event.paint = { limit: paint.send, coverage: paint.coverage, monthly: paint.monthly, ...(above ? { reason: paintReason } : {}) };
+        event.flow = { limit: plan.send, coverage: plan.coverage, monthly: plan.monthly, ...(above ? { reason: limitReason } : {}) };
       }
       if (held) {
         const child = splitLot({ quantity: held, status: 'open' });

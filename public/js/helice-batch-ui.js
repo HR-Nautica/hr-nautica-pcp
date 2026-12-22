@@ -2,6 +2,11 @@
 // Análise de Hélices → Colocar OP: várias OPs de uma vez, com a quantidade de cada hélice (como a OC dos brutos).
 // O bruto é compartilhado entre hélices: o saldo mostrado já desconta tudo o que foi preenchido na tela.
 
+// "3 meses (5 meses para média abaixo de 50 pç/mês)": os horizontes que o servidor usou.
+function heliceHorizon({ items, parameters }) {
+  const months = value => coverageNumber(value) + (value < 2 ? ' mês' : ' meses'), longest = Math.max(0, ...items.map(item => item.production_months ?? 0));
+  return months(parameters.productionMonths) + (longest > parameters.productionMonths ? ' (' + months(longest) + ' para média abaixo de 50 pç/mês)' : '');
+}
 // Quanto sobra de cada bruto com as quantidades preenchidas (Map id da hélice → peças).
 function heliceBatchBalance(items, quantities) {
   const balance = new Map();
@@ -52,7 +57,7 @@ async function renderHeliceBatch() {
   const items = data.items, byId = new Map(items.map(item => [item.id, item]));
   const { lines, blocked, others } = heliceBatchGroups(items), urgentTag = '<span class="helice-urgent-tag">Urgente</span>';
   const urgentLines = lines.filter(HeliceTableView.needsUrgentOrder), urgentBlocked = blocked.filter(HeliceTableView.needsUrgentOrder).length;
-  const horizon = coverageNumber(data.parameters.productionMonths) + (data.parameters.productionMonths < 2 ? ' mês' : ' meses');
+  const horizon = heliceHorizon(data);
   const rowMarkup = item => `<tr data-row="${escapeHtml(item.id)}"><td class="stock-number">${item.priority ?? '—'}</td>
     <td class="ba-name"><strong>${escapeHtml(item.sku)}</strong>${HeliceTableView.needsUrgentOrder(item) ? urgentTag : ''}<small>${escapeHtml(item.description)}</small></td>
     <td class="stock-number">${poPieces(item.incoming_quantity ?? 0)}</td><td class="stock-number">${poMonths(item.coverage_months)}</td>
@@ -109,7 +114,8 @@ async function renderHeliceBatch() {
         cell.className = left < 0 || (left === 0 && !(quantity > 0)) ? 'hb-short' : '';
       });
       row.querySelector('[data-covers]').innerHTML = !(quantity > 0) ? '' : !item.monthly_average || item.virtual_quantity === null ? 'sem média ou saldo'
-        : '<strong>' + poMonths((item.virtual_quantity + quantity) / item.monthly_average) + ' meses</strong>';
+        : '<strong>' + poMonths((item.virtual_quantity + quantity) / item.monthly_average) + ' meses</strong>'
+          + (quantity > Math.max(0, item.suggested_op ?? 0) ? '<small class="hb-short">acima do total de ' + poMonths(item.production_months) + '</small>' : '');
     });
     const filled = [...quantities.values()].filter(quantity => quantity > 0);
     $('hb-total').textContent = filled.length ? filled.length + (filled.length === 1 ? ' OP' : ' OPs') + ' · ' + poPieces(filled.reduce((sum, value) => sum + value, 0)) + ' pç' : 'Nenhuma hélice preenchida';

@@ -1,3 +1,4 @@
+import { productionHorizon } from './stage-flow.js';
 // Tradução das fórmulas de 3-Cobertura, células I7:P7.
 export const COVERAGE_DEFAULTS = Object.freeze({ targetMonths: 2, averageFactor: 1, productionMonths: 3 });
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
@@ -24,10 +25,12 @@ export function calculateHeliceCoverage(item, parameters = COVERAGE_DEFAULTS) {
   const prio2 = prio2FromStock(stockOne, monthly, item.description, virtual);
   // A planilha retorna 6 quando a média é zero (1 + 5), não infinito.
   const coverage = monthly === null ? null : monthly === 0 ? 6 : virtual === null ? null : virtual / monthly;
-  const deficit = virtual === null || monthly === null ? null : monthly * parameters.productionMonths - virtual;
+  // Meses do Colocar OP: a planilha usa um só horizonte; o giro baixo repõe até 5 (responsável, 22/12/2026).
+  const horizon = monthly === null ? null : productionHorizon(monthly, parameters.productionMonths);
+  const deficit = virtual === null || monthly === null ? null : monthly * horizon - virtual;
   const suggested = /^COQ/.test(item.description || '') ? 0 : deficit === null ? null : Math.max(0, Math.ceil(deficit / 10) * 10);
   return { ...item, monthly_average: monthly, stock_one_quantity: stockOne, virtual_quantity: virtual,
-    prio2, coverage_months: coverage, suggested_op: suggested,
+    prio2, coverage_months: coverage, suggested_op: suggested, production_months: horizon,
     target_stock_quantity: monthly === null || stockOne === null ? null : Math.max(0, monthly * parameters.targetMonths - stockOne) };
 }
 

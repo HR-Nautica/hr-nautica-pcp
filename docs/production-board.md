@@ -118,11 +118,21 @@ Ao desativar um produto, a opção **Ocultar este item das telas** grava `source
 
 ## Envio do Estoque usinado para a Pintura (22/12/2026)
 
-Pedido do responsável: não faltar hélice e não gastar com pintura sem necessidade. Regra em `server/paint-rule.js`, a mesma no quadro, na tela da OP e no registro.
+Pedido do responsável: não faltar hélice e não gastar com pintura sem necessidade. Regra em `server/stage-flow.js`, a mesma no quadro, na tela da OP e no registro.
 
 - **Cobertura** = (físico − vendido + peças do item da Pintura à Gravação) ÷ média mensal, truncada em uma casa.
 - **Média ≥ 50 pç/mês** (limites do responsável): envia com 2 meses ou menos; repõe até 3; o lote segue inteiro se não passar de 3,5.
-- **Média < 50 pç/mês** (proposta do sistema, a confirmar no uso): envia com 3 meses ou menos; repõe até 5; o lote segue inteiro se não passar de 6. Venda irregular exige folga maior; reposição maior reduz envios pequenos.
+- **Média < 50 pç/mês** (confirmado pelo responsável): envia com 3 meses ou menos; repõe até 5; o lote segue inteiro se não passar de 6. Venda irregular exige folga maior; reposição maior reduz envios pequenos.
 - Quantidade parcial em dezenas, mínimo 10. Vendido acima do estoque sempre envia. Sem saldo, ou sem média e sem falta, não há recomendação nem bloqueio; média zero sem falta: segurar.
 - Lotes do mesmo item dividem a mesma necessidade, na ordem da fila. Quem pode seguir fica no topo da coluna 5.
-- Ao registrar a etapa 5, as peças seguradas (`held`) viram um lote aberto na mesma etapa e continuam em Entradas previstas. Enviar acima do limite exige motivo, gravado no evento (`paint.reason`); sem ele o servidor recusa (`PAINT_LIMIT`, 409).
+- Ao registrar a etapa 5, as peças seguradas (`held`) viram um lote aberto na mesma etapa e continuam em Entradas previstas. Enviar acima do limite exige motivo, gravado no evento (`flow.reason`; `paint.reason` nos primeiros registros); sem ele o servidor recusa (`STAGE_LIMIT`, 409).
+
+## Bruto espera no Estoque bruto (CODAN) — 22/12/2026
+
+Decisão do responsável: 2 meses prontos; o restante do total fica no Estoque usinado; o bruto fica polido na etapa 3 e só segue para completar esse total.
+
+- **Total** (estoque livre + produção): 3 meses para média ≥ 50 pç/mês (Horizonte de produção, editável) e 5 meses para média < 50. **Colocar OP** = média × total − estoque virtual. Abrir a OP é o que tira o bruto do Estoque bruto.
+- **Etapa 3, OP de hélice**: enviar = média × total − (estoque livre + peças da CODAN usinagem à Gravação), em dezenas; o lote segue inteiro se não passar de 0,5 mês (1 mês no giro baixo) além do total. Mesmo registro da etapa 5: `held`, limite e motivo.
+- **Etapa 3, saldo de bruto**: enviar = Colocar OP das hélices que usam o bruto, até o saldo. É indicação; a tela Colocar OP avisa quando a quantidade passa do total, sem bloquear.
+- Etapas 1 e 2 não têm trava: o bruto segue até ficar polido.
+- Como a demanda das hélices de giro baixo aumentou, Produzir (brutos próprios) e a prioridade das OPs de bruto acompanham.

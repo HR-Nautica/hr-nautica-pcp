@@ -312,9 +312,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ba-table tr.hb-group th { position: static; padding: 10px 12px; background: var(--panel2); color: var(--text); font-size: 13px; text-align: left; text-transform: none; letter-spacing: 0; }
 .hb-group small { margin-left: 8px; color: #ffb2b8; font-weight: 400; }
 .hb-blocked .helice-urgent-tag { margin-left: 8px; }
-/* Estoque usinado → Pintura */
-.pb-paint--send { color: #4ade80; border-color: rgba(74, 222, 128, .35); }
-.pb-paint--hold { color: var(--muted); border-color: var(--line); }
-.pb-col-head .pb-paint-total { margin-top: 2px; color: var(--text); }
-.op-paint { flex-basis: 100%; margin: 0; color: #83e1ab; }
-.op-paint--hold { color: #f6ce78; }
+/* Estoque bruto → Usinagem e Estoque usinado → Pintura */
+.pb-flow--send { color: #4ade80; border-color: rgba(74, 222, 128, .35); }
+.pb-flow--hold { color: var(--muted); border-color: var(--line); }
+.pb-col-head .pb-flow-total { margin-top: 2px; color: var(--text); }
+.op-flow { flex-basis: 100%; margin: 0; color: #83e1ab; }
+.op-flow--hold { color: #f6ce78; }
