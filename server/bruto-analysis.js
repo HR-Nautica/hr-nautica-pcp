@@ -133,6 +133,8 @@ export function rankBrutoRows(rows) {
 // Linhas = todos os códigos de bruto da planilha (aba Cobertura, coluna Código Bruto: 40 na PCP_18.12.26)
 // mais os 23 modelos de produção própria. Colunas como a aba BRUTO:
 // Estoque = saldo físico + coquilhas em polimento (coluna D); Em fundição = OPs de bruto/lotes na etapa 1 (coluna G).
+// Prazo do NR até virar hélice em estoque: 1 mês no fornecedor + 1 mês de produção interna (responsável, 22/12/2026).
+export const SUPPLIER_LEAD_MONTHS = 2;
 export function buildBrutoRows(context) {
   const models = new Set(BRUTO_MODEL_CODES);
   const listed = new Set([...BRUTO_MODEL_CODES, ...(context.codes ?? []).map(normalizeIdentifier)]);
@@ -144,11 +146,11 @@ export function buildBrutoRows(context) {
     const months = context.targetMonths ?? 2;
     // Regras do responsável (21/12/2026):
     // - Próprio: Produzir = média × meses + Colocar OP das hélices que usam o bruto − estoque − em fundição, em centenas.
-    // - NR: comprar só para hélices com cobertura < 1 mês na Análise de Hélices; quantidade = média dessas hélices × meses
+    // - NR: comprar só para hélices com cobertura < SUPPLIER_LEAD_MONTHS na Análise de Hélices; quantidade = média dessas hélices × meses
     //   − estoque − em pedido, arredondada para a peça inteira.
     const onOrder = own ? 0 : Number(context.onOrder?.get(group.key) ?? 0);
     const heliceOp = group.users.reduce((sum, item) => sum + Math.max(0, Number(item.suggested_op ?? 0) || 0), 0);
-    const triggers = own ? [] : group.users.filter(item => item.coverage_months !== null && item.coverage_months !== undefined && Number(item.coverage_months) < 1);
+    const triggers = own ? [] : group.users.filter(item => item.coverage_months !== null && item.coverage_months !== undefined && Number(item.coverage_months) < SUPPLIER_LEAD_MONTHS);
     const triggerAverage = sumAverages(triggers);
     const produce = !own || group.monthly === null ? null
       : Math.ceil(Math.max(0, group.monthly * months + heliceOp - group.stock) / 100) * 100;
