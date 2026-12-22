@@ -103,6 +103,7 @@ async function renderHeliceAnalysis() {
     ['Prio.', 'general_priority', 'Prioridade geral: menor Prio2 primeiro; empate pelo SKU.'],
     ['Produto', 'description'], ['SKU', 'primary_sku'], ['Bruto', 'raw_code', 'Código do bruto usado pela hélice (BOM).'],
     ['Em produção', 'incoming_quantity', 'Entradas previstas: saldo das OPs de hélice em aberto.'],
+    ['Localização', 'location', 'Etapa mais adiantada em que há peças desta hélice nas OPs em aberto.'],
     ['Vendido', 'expected_outgoing_quantity', 'Saídas previstas: peças vendidas da planilha de vendas.'],
     ['Estoque físico', 'physical_quantity', 'Saldo físico da planilha do Tiny.'],
     ['Estoque 1', 'stock_one_quantity', 'Estoque físico − vendido.'],
@@ -117,6 +118,8 @@ async function renderHeliceAnalysis() {
   const params = new URLSearchParams(location.search);
   let visible = HeliceTableView.visibleColumns(labels.map(([,key])=>key),params.get('helice_columns'));
   let statusFilter='all';
+  const urgent=new Set(data.items.filter(HeliceTableView.needsUrgentOrder).map(item=>item.id));
+  const places=new Map(data.items.map(item=>[item.id,HeliceTableView.location(item)]));
   const statuses=new Map(data.items.map(item=>[item.id,HeliceTableView.stockStatus(item,data.parameters.targetMonths)]));
   const expanded=new Set(),structures=new Map();
   const persistColumns=()=>{const url=new URL(location.href);url.searchParams.set('helice_columns',visible.join(','));history.replaceState(null,'',url);};
@@ -133,6 +136,7 @@ async function renderHeliceAnalysis() {
     + '<div class="stock-stat"><small>Hélices vendidas <span id="pcp-position"></span></small><strong id="helice-total-sold">' + brutoPieces(totals.sold) + (totals.sold === null ? '' : ' pç') + '</strong></div>'
     + '<div class="stock-stat"><small>Entrar estoque para ' + goal + ' ' + infoIcon(entryTip, 'Entrar estoque') + '</small><strong id="helice-total-entry">' + (totals.entry === null ? '—' : brutoPieces(Math.round(totals.entry)) + ' pç') + '</strong></div>'
     + '<div class="stock-stat"><small>Colocar OP ' + infoIcon(suggestedTip, 'Colocar OP') + '</small><strong id="helice-total-suggested">' + brutoPieces(totals.suggested) + (totals.suggested === null ? '' : ' pç') + '</strong></div></section>'
+    + (urgent.size ? '<section class="helice-urgent" role="status"><strong>Gerar OP urgente: ' + urgent.size + (urgent.size === 1 ? ' hélice' : ' hélices') + '</strong>' + infoIcon('Menos de ' + HeliceTableView.leadMonths + ' mês em estoque (físico − vendido) e nenhuma peça em produção. A hélice leva cerca de 1 mês para entrar no estoque.', 'OP urgente') + '<button type="button" class="secondary" id="helice-urgent-view" aria-pressed="false">Ver hélices</button></section>' : '')
     + '<section class="query-toolbar ba-toolbar helice-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="helice-search" type="search" placeholder="Produto, SKU ou bruto" autocomplete="off"></label>'
     + '<div class="helice-average"><label>Média de venda<select id="average-source"><option value="planilha"' + (source.source === 'planilha' ? ' selected' : '') + '>Planilha</option><option value="tiny"' + (source.source === 'planilha' ? '' : ' selected') + '>Tiny</option></select></label>' + infoIcon(averageSourceTip(source), 'Média de venda') + '</div>'
     + '<details class="analysis-columns"><summary>Colunas <span id="analysis-column-count"></span></summary><div class="analysis-column-panel"><div class="analysis-view-presets"><button type="button" class="secondary" id="analysis-essential">Essenciais</button><button type="button" class="secondary" id="analysis-all">Todas</button></div>'
@@ -143,8 +147,9 @@ async function renderHeliceAnalysis() {
     + '<div class="card table-wrap helice-analysis-wrap" tabindex="0" role="region" aria-label="Análise de Hélices; role horizontalmente para ver todas as colunas"><table class="stock-table helice-analysis-table"><thead><tr></tr></thead><tbody></tbody></table></div>';
   showPcpPosition(soldTip);
   const table = $('content').querySelector('.helice-analysis-table'), tools = $('content').querySelector('.analysis-columns');
-  const widths={general_priority:112,description:310,primary_sku:160,raw_code:155,period_outgoing_quantity:165,target_stock_quantity:160,coverage_months:145};
+  const widths={general_priority:112,description:310,primary_sku:160,raw_code:155,location:170,period_outgoing_quantity:165,target_stock_quantity:160,coverage_months:145};
   const renderFilters=()=>{
+    if($('helice-urgent-view')){const on=statusFilter==='urgent';$('helice-urgent-view').textContent=on?'Ver todas':'Ver hélices';$('helice-urgent-view').setAttribute('aria-pressed',String(on));}
     const groups=[['all','Todas'],['missing','Em falta','danger'],['low',`Abaixo de ${goal}`,'warning'],['covered',`${goal} ou mais`,'success'],['no-demand','Sem venda média'],['unknown','Sem informação']];
     $('analysis-status-filters').innerHTML=groups.map(([key,label,tone])=>`<button type="button" class="analysis-filter ${tone?`analysis-legend analysis-legend--${tone}`:''} ${key===statusFilter?'is-selected':''}" data-stock-status="${key}" aria-pressed="${key===statusFilter}">${label}<span>${key==='all'?data.items.length:data.items.filter(item=>statuses.get(item.id).key===key).length}</span></button>`).join('');
     $('analysis-status-filters').querySelectorAll('[data-stock-status]').forEach(button=>button.onclick=()=>{statusFilter=button.dataset.stockStatus;renderFilters();refresh();$('analysis-status-filters').querySelector(`[data-stock-status="${statusFilter}"]`).focus();});
@@ -152,10 +157,11 @@ async function renderHeliceAnalysis() {
   const refresh = () => {
     if(!visible.includes(sort)){sort='general_priority';descending=false;}
     const normalize = CatalogQuery.normalize, query = normalize($('helice-search').value);
-    const items = data.items.filter(item => (statusFilter==='all'||statuses.get(item.id).key===statusFilter)&&(!query || [item.description, item.primary_sku, item.raw_code].some(value => normalize(value).includes(query))));
+    const items = data.items.filter(item => (statusFilter==='all'||(statusFilter==='urgent'?urgent.has(item.id):statuses.get(item.id).key===statusFilter))&&(!query || [item.description, item.primary_sku, item.raw_code].some(value => normalize(value).includes(query))));
     const textFields = ['description', 'primary_sku', 'raw_code'];
     items.sort((a, b) => {
-      const av = a[sort], bv = b[sort], missing = v => v === null || v === undefined || v === '';
+      const value = item => sort === 'location' ? places.get(item.id).step : item[sort];
+      const av = value(a), bv = value(b), missing = v => v === null || v === undefined || v === '';
       if (missing(av) !== missing(bv)) return missing(av) ? 1 : -1;
       const compared = textFields.includes(sort) ? String(av ?? '').localeCompare(String(bv ?? ''), 'pt-BR') : Number(av ?? 0) - Number(bv ?? 0);
       return (descending ? -compared : compared) || a.primary_sku.localeCompare(b.primary_sku, 'pt-BR');
@@ -164,10 +170,12 @@ async function renderHeliceAnalysis() {
     const columns=labels.filter(([,key])=>visible.includes(key));
     $('analysis-column-count').textContent=`(${columns.length}/${labels.length})`;
     table.style.width=(columns.reduce((sum,[,key])=>sum+(widths[key]||132),0))+'px';table.style.minWidth='100%';
-    table.querySelector('thead tr').innerHTML = columns.map(([label, key, tip]) => `<th data-column-key="${key}" class="${['general_priority','description','primary_sku','raw_code'].includes(key)?'':'stock-number'}" style="width:${widths[key]||132}px" aria-sort="${sort === key ? (descending ? 'descending' : 'ascending') : 'none'}"><span class="ba-th"><button class="stock-sort" data-analysis-sort="${key}" aria-label="Ordenar por ${escapeHtml(label)}"><span>${escapeHtml(label)}</span><span aria-hidden="true">${sort === key ? (descending ? '↓' : '↑') : '↕'}</span></button>${infoIcon(tip, label)}</span></th>`).join('');
+    table.querySelector('thead tr').innerHTML = columns.map(([label, key, tip]) => `<th data-column-key="${key}" class="${['general_priority','description','primary_sku','raw_code','location'].includes(key)?'':'stock-number'}" style="width:${widths[key]||132}px" aria-sort="${sort === key ? (descending ? 'descending' : 'ascending') : 'none'}"><span class="ba-th"><button class="stock-sort" data-analysis-sort="${key}" aria-label="Ordenar por ${escapeHtml(label)}"><span>${escapeHtml(label)}</span><span aria-hidden="true">${sort === key ? (descending ? '↓' : '↑') : '↕'}</span></button>${infoIcon(tip, label)}</span></th>`).join('');
     table.querySelector('tbody').innerHTML = items.map(item => `<tr class="analysis-row analysis-row--${statuses.get(item.id).tone}">${columns.map(([, key]) => {
+      const place=places.get(item.id);
       if (key === 'general_priority') return `<td data-column-key="general_priority"><div class="analysis-priority-cell"><button type="button" class="analysis-expand" data-expand-product="${item.id}" aria-expanded="${expanded.has(item.id)}" aria-controls="structure-${item.id}" aria-label="${expanded.has(item.id)?'Recolher':'Expandir'} BOM de ${escapeHtml(item.primary_sku)}">${analysisChevron}</button><span class="analysis-rank">${item.general_priority??'—'}</span></div></td>`;
-      if (key === 'description') return `<td class="analysis-product" data-column-key="description"><div class="analysis-product-title"><button class="analysis-product-link" data-analysis-product="${item.id}">${escapeHtml(item.description)}</button></div><div class="analysis-product-meta">${!visible.includes('primary_sku')?`<span class="analysis-sku">${escapeHtml(item.primary_sku)}</span>`:''}<span class="analysis-stock-state analysis-stock-state--${statuses.get(item.id).tone}">${statuses.get(item.id).label}</span>${item.open_orders?.length?`<span class="analysis-production-hint">${item.incoming_quantity.toLocaleString('pt-BR')} peças em ${item.open_orders.length} OP(s)</span>`:''}</div></td>`;
+      if (key === 'description') return `<td class="analysis-product" data-column-key="description"><div class="analysis-product-title"><button class="analysis-product-link" data-analysis-product="${item.id}">${escapeHtml(item.description)}</button></div><div class="analysis-product-meta">${!visible.includes('primary_sku')?`<span class="analysis-sku">${escapeHtml(item.primary_sku)}</span>`:''}<span class="analysis-stock-state analysis-stock-state--${statuses.get(item.id).tone}">${statuses.get(item.id).label}</span>${urgent.has(item.id)?'<span class="helice-urgent-tag">Gerar OP urgente</span>':''}${place.name?`<span class="analysis-production-hint"${place.others?` tabindex="0" data-tip="${escapeHtml(place.detail)}"`:''}>${brutoPieces(place.pieces)} pç em ${escapeHtml(place.name)}${place.others?` e mais ${place.others} ${place.others===1?'etapa':'etapas'}`:''}</span>`:''}</div></td>`;
+      if (key === 'location') return `<td data-column-key="location"${place.others?` title="${escapeHtml(place.detail)}"`:''}>${escapeHtml(place.name ?? '—')}</td>`;
       if (key === 'primary_sku' || key === 'raw_code') return `<td>${escapeHtml(item[key] || 'Não vinculado')}</td>`;
       if (key === 'incoming_quantity' && item[key] == null) return '<td class="stock-number"></td>';
       return `<td data-column-key="${key}" class="stock-number ${['physical_quantity','stock_one_quantity','virtual_quantity'].includes(key)&&item[key]!=null&&Number(item[key])<0?'analysis-negative':''} ${item[key] == null ? 'is-unknown' : ''}">${key === 'general_priority' ? (item[key] ?? '—') : quantity(item[key])}</td>`;
@@ -192,6 +200,7 @@ async function renderHeliceAnalysis() {
     table.querySelectorAll('[data-structure-product]').forEach(button=>button.onclick=()=>showProductDetail(button.dataset.structureProduct));
     table.querySelectorAll('[data-structure-order]').forEach(button=>button.onclick=()=>navigateErpPage('orders-helices', button.dataset.structureOrder));
   };
+  if($('helice-urgent-view'))$('helice-urgent-view').onclick=()=>{statusFilter=statusFilter==='urgent'?'all':'urgent';renderFilters();refresh();};
   $('helice-search').oninput = refresh;
   tools.querySelectorAll('[data-column]').forEach(input=>input.onchange=()=>{visible=HeliceTableView.visibleColumns(labels.map(([,key])=>key),[...tools.querySelectorAll('[data-column]:checked')].map(control=>control.dataset.column).join(','));persistColumns();refresh();});
   const setView=keys=>{visible=HeliceTableView.visibleColumns(labels.map(([,key])=>key),keys.join(','));tools.querySelectorAll('[data-column]').forEach(input=>input.checked=visible.includes(input.dataset.column));persistColumns();refresh();};

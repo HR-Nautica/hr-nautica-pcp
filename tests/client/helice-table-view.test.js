@@ -62,3 +62,14 @@ assert.match(closed,/90 pç<\/strong><small>OP de 100/);assert.match(closed,/e m
 assert.equal(open.match(/data-op-view/g).length,3);assert.match(open,/Em espera: <strong>30/);assert.match(open,/Concluídas: <strong>8/);
 assert.match(c.opRowMarkup(simple,{expanded:false,rank:{priority:2,level:'alta'}}),/op-rank"><strong>2<\/strong><small>Alta/);assert.match(c.opRowMarkup(simple,{expanded:false,rank:null}),/op-rank">—/);
 });
+test('OP urgente: menos de 1 mês em estoque e nenhuma peça em produção, inclusive em espera',()=>{
+const urgent=(stock,average,open_orders=[])=>view.needsUrgentOrder({stock_one_quantity:stock,monthly_average:average,open_orders});
+assert.equal(urgent(9,10),true);assert.equal(urgent(0,10),true);assert.equal(urgent(-1,0),true);assert.equal(urgent(-1,null),true);
+assert.equal(urgent(10,10),false);assert.equal(urgent(0,0),false);assert.equal(urgent(0,null),false);assert.equal(urgent(null,10),false);
+assert.equal(urgent(0,10,[{status:'open'}]),false);assert.equal(urgent(0,10,[{status:'waiting'}]),false);assert.equal(view.needsUrgentOrder({stock_one_quantity:0,monthly_average:1}),true);
+});
+test('localização é a etapa mais adiantada, com as peças de cada etapa',()=>{
+const routing=['Usinagem','Pintura','Gravação'].map(name=>({name})),lot=(completed_stage_count,remaining_quantity,status='open')=>({completed_stage_count,remaining_quantity,status,routing});
+assert.deepEqual({...view.location({open_orders:[lot(0,40,'waiting'),lot(1,80),lot(0,10)]})},{name:'Pintura',step:1,others:1,pieces:130,detail:'Pintura: 80 pç · Usinagem: 50 pç (40 em espera)'});
+assert.equal(view.location({}).name,null);assert.equal(view.location({open_orders:[{status:'open',remaining_quantity:5}]}).name,'Sem roteiro');
+});
