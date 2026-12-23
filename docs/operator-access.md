@@ -1,0 +1,20 @@
+# Acesso restrito por operação — 23/12/2026
+
+Pedido do responsável: o CODAN e o fornecedor Danilo entram e veem só o que é da operação deles, com prioridade, quantidade e o que é urgente. Os dois consultam e registram.
+
+| Perfil | Vê | Registra |
+|---|---|---|
+| **CODAN** | Hélices no Estoque usinado (enviar para a pintura), na CODAN usinagem e no Estoque bruto; saldo de bruto polido só para consulta | Saída da própria etapa e liberação de lote em espera |
+| **Danilo** | Buchas em Vulcanização | Peças prontas, refugo, retrabalho e espera; as prontas entram no estoque de buchas |
+
+- **Outras peças do Danilo** (suprimentos): serão incluídas quando o responsável definir. Entram em `OPERATOR_PROFILES` (`server/operator-access.js`) e em `server/operator-board.js`.
+- **Urgente**: hélice com menos de 1 mês de cobertura, contando estoque livre e peças mais adiantadas; a quantidade é a que a regra de fluxo permite enviar. Bucha: mesma urgência do quadro das buchas.
+- **Limite**: o operador não envia acima do recomendado, nem com motivo; só a administração faz isso, pela tela da OP.
+- **Dados**: estoque, venda, média e cobertura não são enviados a esses usuários.
+
+## Segurança
+
+- Depois da sessão, `/api/operator` é a única área do operador; `requireAdmin` protege todo o restante da API. O perfil vem da sessão, nunca do endereço.
+- `auth_users` só aceita o papel `admin` (V002). Sem migration, a conta do operador fica com `active=false` e o acesso vem do registro `hrn_operator_v1:<usuário>`. Sem registro válido ninguém entra; uma versão anterior do sistema também nega o acesso.
+- **Cadastros → Usuários** (administrador): criar, nova senha temporária, bloquear e liberar, com auditoria sem senha. A senha é trocada no primeiro acesso; bloqueio e nova senha encerram as sessões abertas.
+- O sistema só responde na rede interna ou VPN. Fornecedor externo precisa desse acesso.

@@ -32,6 +32,7 @@ Nenhum item abaixo autoriza que o agente escolha a regra sem aprovação. Ao imp
 
 - Quem pode importar, editar catálogo, definir parâmetro de simulação global, aprovar ajuste e criar/cancelar OP.
 - **Status:** preservar permissões atuais até política aprovada.
+- **23/12/2026:** aprovado pelo responsável o acesso restrito do CODAN e do Danilo (`docs/operator-access.md`). Demais papéis seguem pendentes.
 
 ## D-006 — Análise, apontamento por etapa e fracionamento de OP
 
