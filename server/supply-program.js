@@ -166,7 +166,7 @@ export async function importSupplySheet(buffer, { actor, fileName, preview = tru
     if (preview) return summary;
     if (planToken !== expectedPlan) throw new CatalogError('Os dados mudaram desde a conferência. Analise a planilha novamente.', 'SUPPLY_IMPORT_STALE', 409);
     const source = { file_name: name, file_hash: fileHash, imported_by: actor, imported_at: new Date().toISOString() };
-    await save(client, SUPPLY_PROGRAM_KEY, { ...source, target_months: summary.months, items: parsed.items, averages: parsed.averages, kits: parsed.kits }, 'SUP_PLANILHA', { ...source, items: summary.items, averages: summary.averages }, actor);
+    await save(client, SUPPLY_PROGRAM_KEY, { ...source, target_months: summary.months, ...(program?.stock_months ? { stock_months: program.stock_months } : {}), items: parsed.items, averages: parsed.averages, kits: parsed.kits }, 'SUP_PLANILHA', { ...source, items: summary.items, averages: summary.averages }, actor);
     const history = withReceived ? [...orders.history.filter(item => !item.sheet), ...parsed.received.toSorted((a, b) => b.day.localeCompare(a.day))].slice(0, MAX_HISTORY) : orders.history;
     if (withOrders) await save(client, SUPPLY_ORDERS_KEY, { ...orders, history, sequence: parsed.sequence, secondary: parsed.secondary, lines: parsed.lines.map(line => ({ id: randomUUID(), ...line })) }, 'SUP_CARGA', { ...source, lines: parsed.lines, secondary: parsed.secondary, received: history.length }, actor);
     else if (withReceived) await save(client, SUPPLY_ORDERS_KEY, { ...orders, history }, 'SUP_CARGA', { ...source, received: parsed.received.length }, actor);
@@ -197,19 +197,24 @@ export function supplyNeed({ physical, sold, incoming, monthly, months }) {
 }
 
 // Mesma lógica das hélices (decisão do responsável em 23/12/2026): 2 meses no estoque e de 1 a 1,5 mês em produção.
-// Do que está em aberto: `urgent` completa 1 mês de estoque, `stock` completa 2 meses e `ready` fica pré-pronto para o terceiro.
+// Os meses no estoque e em produção são escolhidos na Necessidade PCP. Do que está em aberto: `urgent` completa 1 mês de estoque, `stock` completa os meses
+// de estoque, `ready` fica pré-pronto até os meses de produção e `extra` passa disso: não precisa agora.
 export const SUPPLY_FLOW = Object.freeze({ urgent: 1, stock: 2 });
+export function supplyMonths(program) {
+  const total = program?.target_months ?? 0, stock = Math.min(program?.stock_months ?? SUPPLY_FLOW.stock, total);
+  return { total, stock, production: round(total - stock), urgent: Math.min(SUPPLY_FLOW.urgent, stock) };
+}
 // O pedido mais antigo do item atende primeiro. Sem saldo, ou sem média e sem falta, não há regra; material segue as OPs, não a venda.
-export function splitSupplyLines(lines, rows, kits = {}) {
-  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), taken = new Map(), split = new Map();
+export function splitSupplyLines(lines, rows, program) {
+  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), taken = new Map(), split = new Map(), months = supplyMonths(program), kits = program?.kits ?? {};
   for (const line of lines.toSorted((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))) {
     const sku = supplySku(line.sku), row = line.kit ? bySku.get(line.kit) : bySku.get(sku) ?? bySku.get(sku.replace(/\.$/, ''));
     if (!row || row.free === null || !(row.monthly > 0) && !(row.sold > 0 && row.free < 0) || lineOrigin(line) === 'material') continue;
     const per = line.kit ? kits[line.kit]?.find(part => supplySku(part.sku) === sku)?.per_kit ?? 1 : 1, up = value => line.kit || isPieceUnit(line.unit) ? Math.ceil(value) : value;
     const key = (line.kit ?? '') + '|' + sku, before = (taken.get(key) ?? 0) + (line.stock_used ?? 0);
-    const reach = months => Math.min(line.pending, Math.max(0, round(up(round(months * row.monthly - row.free)) * per - before)));
-    const urgent = reach(SUPPLY_FLOW.urgent), target = reach(SUPPLY_FLOW.stock);
-    split.set(line, { urgent, stock: round(target - urgent), ready: round(line.pending - target) });
+    const reach = target => Math.min(line.pending, Math.max(0, round(up(round(target * row.monthly - row.free)) * per - before)));
+    const urgent = reach(months.urgent), stock = reach(months.stock), total = reach(months.total);
+    split.set(line, { urgent, stock: round(stock - urgent), ready: round(total - stock), extra: round(line.pending - total) });
     taken.set(key, round(before + line.pending));
   }
   return split;
@@ -276,16 +281,28 @@ const findLine = (orders, id, pending) => {
   if (line.pending !== pending) throw new CatalogError('A quantidade pendente mudou. Recarregue a tela.', 'SUPPLY_LINE_STALE', 409);
   return line;
 };
-// Recebimento não mexe no estoque: o físico vem do Tiny no Atualizar PCP. Menos que o pendente mantém o restante em aberto; mais encerra a linha.
-export async function receiveSupplyLine(id, input, actor) {
-  const quantity = validAmount(input?.quantity, 'Recebido');
-  return change({ requestId: input.requestId, id, pending: input.pending, quantity }, actor, 'SUP_RECEBER', ({ orders, at }) => {
-    const line = findLine(orders, id, input.pending);
-    if (isPieceUnit(line.unit)) validQuantity(quantity, 'Recebido');
-    const left = Math.max(0, round(line.pending - quantity));
-    orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left }, ...orders.history];
-    if (left) line.pending = left; else orders.lines = orders.lines.filter(item => item !== line);
-    return { sku: line.sku, quantity, left };
+function settleLine(orders, line, quantity, at, actor) {
+  const left = Math.max(0, round(line.pending - quantity));
+  orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left }, ...orders.history];
+  if (left) line.pending = left; else orders.lines = orders.lines.filter(item => item !== line);
+  return left;
+}
+// Recebimento não mexe no estoque: o físico vem do Tiny no Atualizar PCP. Menos que o pendente mantém o restante em aberto; mais encerra.
+// A entrada é do item: baixa as OPs em aberto dele, da mais antiga para a mais nova. O que passar do total fica na última.
+export async function receiveSupplyItem(input, actor) {
+  const quantity = validAmount(input?.quantity, 'Recebido'), wanted = Array.isArray(input?.lines) ? input.lines.map(line => ({ id: String(line?.id ?? ''), pending: line?.pending })) : [];
+  if (!wanted.length || wanted.length > 200 || new Set(wanted.map(line => line.id)).size !== wanted.length) throw new CatalogError('Escolha o que está recebendo.');
+  return change({ requestId: input.requestId, lines: wanted, quantity }, actor, 'SUP_RECEBER', ({ orders, at }) => {
+    const lines = wanted.map(({ id, pending }) => findLine(orders, id, pending)).sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')));
+    if (lines.some(line => supplySku(line.sku) !== supplySku(lines[0].sku) || line.kit !== lines[0].kit)) throw new CatalogError('A entrada junta só OPs do mesmo item.');
+    if (lines.some(line => isPieceUnit(line.unit))) validQuantity(quantity, 'Recebido');
+    let rest = quantity, left = 0;
+    lines.forEach((line, index) => {
+      const take = index === lines.length - 1 ? rest : Math.min(line.pending, rest);
+      rest = round(rest - take);
+      left = round(left + (take > 0 ? settleLine(orders, line, take, at, actor) : line.pending));
+    });
+    return { sku: lines[0].sku, quantity, left };
   });
 }
 export async function cancelSupplyLine(id, input, actor) {
@@ -316,13 +333,14 @@ export async function saveSupplySecondary(input, actor) {
 }
 export async function saveSupplyMonths(input, actor) {
   validActor(actor);
-  const months = input?.months;
-  if (typeof months !== 'number' || !Number.isFinite(months) || months < 0.5 || months > 24) throw new CatalogError('Cobertura: informe de 0,5 a 24 meses.');
+  const { stock, production } = input ?? {}, valid = (value, least) => typeof value === 'number' && value >= least && value <= 12;
+  if (!valid(stock, 0.5)) throw new CatalogError('Meses no estoque: informe de 0,5 a 12.');
+  if (!valid(production, 0)) throw new CatalogError('Meses em produção: informe de 0 a 12.');
   return transaction(async client => {
     await client.query(LOCK);
     const { program } = await readSupplyState(client);
     if (!program) throw new CatalogError('Envie primeiro a planilha de suprimentos.');
-    await save(client, SUPPLY_PROGRAM_KEY, { ...program, target_months: months }, 'SUP_COBERTURA', { previous: program.target_months, months }, actor);
-    return { months };
+    await save(client, SUPPLY_PROGRAM_KEY, { ...program, stock_months: stock, target_months: round(stock + production) }, 'SUP_COBERTURA', { previous: supplyMonths(program), stock, production }, actor);
+    return { stock, production };
   });
 }

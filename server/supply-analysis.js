@@ -1,5 +1,5 @@
 import { withConnection } from './database.js';
-import { HELICE_LINE_TYPES, incomingBySku, lineOrigin, readSupplyState, splitSupplyLines, SUPPLY_FLOW, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
+import { HELICE_LINE_TYPES, incomingBySku, lineOrigin, readSupplyState, splitSupplyLines, supplyMonths, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 
 // Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
@@ -19,15 +19,17 @@ const compare = (a, b) => a.programmed !== b.programmed ? (a.programmed ? -1 : 1
   : loose(a) - loose(b) || (loose(a) < 2 ? a.free - b.free : 0) || (b.sold ?? 0) - (a.sold ?? 0) || a.description.localeCompare(b.description, 'pt-BR');
 
 export function buildSupplyRows(items, { program = null, lines = [], averages = null } = {}) {
-  const planned = new Map((program?.items ?? []).map(item => [supplySku(item.sku), item])), incoming = incomingBySku(lines, program?.kits), months = program?.target_months ?? 0;
+  const planned = new Map((program?.items ?? []).map(item => [supplySku(item.sku), item])), incoming = incomingBySku(lines, program?.kits), months = supplyMonths(program);
   return items.filter(item => !HELICE_LINE_TYPES.includes(item.item_type)).map(item => {
     const key = supplySku(item.primary_sku), entry = planned.get(key), monthly = averages?.averages?.[key] ?? program?.averages?.[key] ?? 0;
     const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0;
-    const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months });
+    const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months: months.total }), moves = need.free !== null && (monthly > 0 || sold > 0 && need.free < 0);
     return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, on_order, monthly, ...need,
       buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0,
       // Falta para 1 mês de estoque mesmo quando chegar tudo o que está em aberto: precisa de OP ou OC urgente.
-      urgent: entry && need.virtual !== null && (monthly > 0 || sold > 0) ? Math.max(0, Math.ceil(Math.round((SUPPLY_FLOW.urgent * monthly - need.virtual) * 1000) / 1000)) : 0, programmed: Boolean(entry), origin: entry ? supplyOrigin(entry) : null,
+      urgent: entry && need.virtual !== null && (monthly > 0 || sold > 0) ? Math.max(0, Math.ceil(Math.round((months.urgent * monthly - need.virtual) * 1000) / 1000)) : 0,
+      // Do que está em aberto, quanto falta mandar para completar os meses de estoque.
+      send: moves ? Math.min(on_order, Math.max(0, Math.ceil(Math.round((months.stock * monthly - need.free) * 1000) / 1000))) : 0, programmed: Boolean(entry), origin: entry ? supplyOrigin(entry) : null,
       responsible: entry?.responsible ?? null, has_bom: Boolean(item.has_bom), kit: program?.kits?.[key]?.map(part => ({ sku: part.sku, per_kit: part.per_kit })) ?? null };
   }).sort(compare).map((row, index) => ({ ...row, rank: row.programmed ? index + 1 : null }));
 }
@@ -41,7 +43,7 @@ export async function readSupplies(client) {
   const { program, orders, averages, units } = await readSupplyState(client);
   return { program, orders, averages, units, rows: buildSupplyRows(items, { program, lines: orders.lines, averages }) };
 }
-const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, months: program.target_months } : null;
+const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, ...(({ total, stock, production }) => ({ months: total, stock, production }))(supplyMonths(program)) } : null;
 
 export async function getSupplyAnalysis() {
   return withConnection(async client => {
@@ -55,7 +57,7 @@ export async function getSupplyAnalysis() {
 export async function getSupplyOrders() {
   return withConnection(async client => {
     const { program, orders, rows } = await readSupplies(client), rank = new Map(rows.map(row => [supplySku(row.sku), row.rank]));
-    const split = splitSupplyLines(orders.lines, rows, program?.kits);
+    const split = splitSupplyLines(orders.lines, rows, program);
     const lines = orders.lines.map(line => ({ ...line, split: split.get(line) ?? null, origin: lineOrigin(line), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
       .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || String(a.date ?? '').localeCompare(String(b.date ?? '')) || a.description.localeCompare(b.description, 'pt-BR'));
     const parts = new Map(Object.values(program?.kits ?? {}).flat().map(part => [supplySku(part.sku), { sku: part.sku, description: part.description, quantity: orders.secondary[supplySku(part.sku)] ?? 0 }]));

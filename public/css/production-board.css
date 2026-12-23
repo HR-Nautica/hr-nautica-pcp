@@ -381,7 +381,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .sp-tag { font-weight: 600; }
 .sp-produzido { color: #6cb8ff; }
 .sp-revenda { color: #c4a6ff; }
-.sp-toolbar .sp-months input { width: 64px; padding-inline: 8px; }
+.sp-toolbar .sp-months { width: 76px; line-height: 1.2; }
+.sp-toolbar .sp-months input { width: 100%; padding-inline: 8px; }
+.sp-toolbar:has(.sp-months) select { max-width: 146px; }
 .sp-confirm { max-height: 46vh; overflow: auto; }
 .sp-confirm .ba-table { min-width: 0; }
 .sp-confirm .po-qty { width: 72px; padding-inline: 8px; }
@@ -407,6 +409,10 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .sp-tag { white-space: nowrap; }
 .app .sp-table .sp-steps { font-size: 13px; white-space: nowrap; }
 .sp-step { display: block; color: var(--muted); }
+.sp-ops span { display: block; font-size: 13px; white-space: nowrap; color: var(--muted); }
+.sp-ops b { color: var(--text); font-variant-numeric: tabular-nums; }
+.sp-sub td { background: rgba(255, 255, 255, .03); }
+.sp-step--extra b { color: var(--muted); }
 .sp-step b { color: var(--text); font-variant-numeric: tabular-nums; }
 .sp-step--urgent, .sp-step--urgent b { color: #ff9aa4; }
 .sp-table .stock-number small { display: block; }
