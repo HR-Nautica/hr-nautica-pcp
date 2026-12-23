@@ -1,29 +1,55 @@
 import { withConnection } from './database.js';
+import { incomingBySku, nextNumber, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 
-// Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha. Só leitura.
-// Livre = físico − vendido, como o Estoque 1 das hélices. Sem média mensal desses itens não há cobertura nem sugestão de OP.
+// Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
+// Livre = físico − vendido, como o Estoque 1 das hélices. Média, responsável e pedidos vêm da programação (supply-program.js).
 export const HELICE_LINE_TYPES = Object.freeze(['Hélice usinada', 'Hélice bruta', 'Bucha']);
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
-// Primeiro o vendido sem saldo; depois o físico negativo sem venda, que é acerto de saldo na origem e não falta de produção.
-const rank = row => row.free === null || row.free >= 0 ? 2 : row.sold > 0 ? 0 : 1;
-export function buildSupplyRows(items) {
+// Ordem da planilha: maior Comprar primeiro e depois a menor PRIO. Fora da programação: vendido sem saldo, físico negativo e o resto.
+const loose = row => row.free === null || row.free >= 0 ? 2 : row.sold > 0 ? 0 : 1;
+const compare = (a, b) => a.programmed !== b.programmed ? (a.programmed ? -1 : 1) : a.programmed
+  ? (b.buy ?? 0) - (a.buy ?? 0) || (a.priority ?? Infinity) - (b.priority ?? Infinity) || (b.monthly ?? 0) - (a.monthly ?? 0) || a.description.localeCompare(b.description, 'pt-BR')
+  : loose(a) - loose(b) || (loose(a) < 2 ? a.free - b.free : 0) || (b.sold ?? 0) - (a.sold ?? 0) || a.description.localeCompare(b.description, 'pt-BR');
+
+export function buildSupplyRows(items, { program = null, lines = [] } = {}) {
+  const planned = new Map((program?.items ?? []).map(item => [supplySku(item.sku), item])), incoming = incomingBySku(lines, program?.kits), months = program?.target_months ?? 0;
   return items.filter(item => !HELICE_LINE_TYPES.includes(item.item_type)).map(item => {
-    const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity);
-    return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold,
-      free: physical === null || sold === null ? null : Math.round((physical - sold) * 1000) / 1000, has_bom: Boolean(item.has_bom), has_routing: Boolean(item.has_routing) };
-  }).sort((a, b) => rank(a) - rank(b) || (rank(a) < 2 ? a.free - b.free : 0) || (b.sold ?? 0) - (a.sold ?? 0) || a.description.localeCompare(b.description, 'pt-BR'));
+    const key = supplySku(item.primary_sku), entry = planned.get(key), monthly = program?.averages?.[key] ?? 0;
+    const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0;
+    const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months });
+    return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, on_order, monthly, ...need,
+      buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0, programmed: Boolean(entry), origin: entry ? supplyOrigin(entry.description) : null,
+      responsible: entry?.responsible ?? null, kit: program?.kits?.[key]?.map(part => ({ sku: part.sku, per_kit: part.per_kit })) ?? null };
+  }).sort(compare);
 }
+
+async function readSupplies(client) {
+  const items = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,s.physical_quantity,s.stock_authority
+    FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
+    WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))`, [HELICE_LINE_TYPES])).rows;
+  await attachTinyStockMetrics(client, items);
+  const { program, orders } = await readSupplyState(client);
+  return { program, orders, rows: buildSupplyRows(items, { program, lines: orders.lines }) };
+}
+const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, months: program.target_months } : null;
 
 export async function getSupplyAnalysis() {
   return withConnection(async client => {
-    const items = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,s.physical_quantity,s.stock_authority,
-      EXISTS(SELECT 1 FROM public.product_bom_lines b WHERE b.parent_product_id=i.id) AS has_bom,
-      EXISTS(SELECT 1 FROM public.product_routing_steps r WHERE r.product_id=i.id) AS has_routing
-      FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
-      WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))`, [HELICE_LINE_TYPES])).rows;
-    await attachTinyStockMetrics(client, items);
-    return { rows: buildSupplyRows(items) };
+    const { program, orders, rows } = await readSupplies(client), found = new Set(rows.map(row => supplySku(row.sku)));
+    return { rows, program: sourceOf(program), nextOrder: program ? nextNumber(orders.sequence, new Date()).number : null,
+      missing: (program?.items ?? []).filter(item => !found.has(supplySku(item.sku))).map(item => item.sku) };
+  });
+}
+
+// Pedidos em aberto na ordem de prioridade da análise (PRIO2 da planilha). "HR JJY 006." é a peça do kit "HR JJY 006".
+export async function getSupplyOrders() {
+  return withConnection(async client => {
+    const { program, orders, rows } = await readSupplies(client), rank = new Map(rows.filter(row => row.programmed).map((row, index) => [supplySku(row.sku), index + 1]));
+    const lines = orders.lines.map(line => ({ ...line, origin: supplyOrigin(line.description), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
+      .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || String(a.date ?? '').localeCompare(String(b.date ?? '')) || a.description.localeCompare(b.description, 'pt-BR'));
+    const parts = new Map(Object.values(program?.kits ?? {}).flat().map(part => [supplySku(part.sku), { sku: part.sku, description: part.description, quantity: orders.secondary[supplySku(part.sku)] ?? 0 }]));
+    return { lines, history: orders.history.slice(0, 50), program: sourceOf(program), secondary: [...parts.values()].sort((a, b) => a.description.localeCompare(b.description, 'pt-BR')) };
   });
 }
