@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildBuchaBoard } from '../../server/bucha-board.js';
-import { buchaRouting, withRework } from '../../server/production-stages.js';
+import { buchaRouting, withReceipt, withRework } from '../../server/production-stages.js';
 
 const row = (code, extra) => ({ code, product_id: code, registered: true, description: code, finalizada: 0, consumption: 100, critical: 0, coverage: 0, priority: 1, latao: [{ diameter: '1"', per_piece_mm: 100 }], ...extra });
 const op = (id, code, count, quantity, extra) => ({ id, kind: 'bucha', number: 'OPBU-' + id, product_id: code, sku: code, status: 'open', routing: buchaRouting(), completed_stage_count: count, quantity, remaining_quantity: quantity, events: [], ...extra });
@@ -13,7 +13,7 @@ test('quadro das buchas: colunas, fila por urgência e cobertura considerando o 
   const orders = [op('1', 'A', 1, 10), op('2', 'B', 1, 10), op('3', 'A', 2, 300), op('4', 'C', 1, 10),
     op('5', 'B', 3, 7, { routing: withRework(buchaRouting(), 2) }), op('6', 'X', 1, 5), op('7', 'A', 1, 5, { status: 'completed' })];
   const board = buildBuchaBoard({ rows, latao: latao(null), orders });
-  assert.deepEqual(board.stages.map(stage => stage.name), ['Aguardando matéria-prima', 'Usinagem', 'Vulcanização', 'Estoque', 'Em retrabalho']);
+  assert.deepEqual(board.stages.map(stage => stage.name), ['Aguardando matéria-prima', 'Usinagem', 'Vulcanização', 'Aguardando recebimento', 'Estoque', 'Em retrabalho']);
   // B é urgente (80 + 7 em retrabalho < 200); A tem 300 na vulcanização à frente; C não tem consumo.
   assert.deepEqual(column(board, 'usinagem').cards.map(card => [card.sku, card.stage_rank, card.ahead, card.stage_priority, card.urgent]), [['B', 1, 7, 0.8, true], ['A', 2, 300, 3.5, false], ['C', 3, 0, null, false]]);
   assert.deepEqual(column(board, 'retrabalho').cards.map(card => [card.sku, card.next_stage]), [['B', 'Estoque']]);
@@ -24,6 +24,11 @@ test('quadro das buchas: colunas, fila por urgência e cobertura considerando o 
 test('retrabalho vindo da usinagem ainda passa pela vulcanização e não conta à frente dela', () => {
   const board = buildBuchaBoard({ rows: [row('A')], latao: latao(null), orders: [op('1', 'A', 2, 10), op('2', 'A', 2, 40, { routing: withRework(buchaRouting(), 1) })] });
   assert.deepEqual([column(board, 'vulcanizacao').cards[0].ahead, column(board, 'retrabalho').cards[0].ahead, column(board, 'retrabalho').cards[0].next_stage], [0, 10, 'Vulcanização']);
+});
+
+test('aguardando recebimento: fora do estoque, mas conta à frente da vulcanização', () => {
+  const board = buildBuchaBoard({ rows: [row('A', { finalizada: 5 })], latao: latao(null), orders: [op('1', 'A', 2, 10), op('2', 'A', 3, 40, { routing: withReceipt(buchaRouting()) })] });
+  assert.deepEqual([column(board, 'recebimento').pieces, column(board, 'recebimento').cards[0].ahead, column(board, 'vulcanizacao').cards[0].ahead, column(board, 'estoque').pieces], [40, 0, 40, 5]);
 });
 
 test('matéria-prima: distribui latão livre e comprado na ordem da fila', () => {

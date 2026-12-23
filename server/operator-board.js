@@ -14,7 +14,7 @@ const SECTIONS = {
   3: { title: 'Próximos para usinar', next: 'Usinagem', here: 'Estoque bruto' },
   4: { title: 'Usinar', next: 'Estoque usinado' },
   5: { title: 'Enviar para a pintura', next: 'Pintura', here: 'Estoque usinado' },
-  vulcanizacao: { title: 'Vulcanizar', next: 'Estoque da HR' }
+  vulcanizacao: { title: 'Vulcanizar', next: 'Recebimento da HR' }
 };
 const stageOf = order => order.kind === 'bucha' ? buchaStageOf(order) : boardStageOf(order);
 const allowed = (profile, order) => (order.kind ?? 'helice') === profile.kind && profile.stages.includes(stageOf(order));
@@ -53,7 +53,9 @@ export function buildOperatorBoard({ profile: key, stages, versions }) {
   // Bruto polido no CODAN: só consulta; vira lote para usinar quando a HR abre a OP.
   const raws = profile.stages.includes(3) ? (stages.find(entry => entry.stage === 3)?.cards ?? []).filter(card => card.kind === 'bruto_stock').map(card => ({ sku: card.sku, pieces: card.pieces }))
     .sort((a, b) => a.sku.localeCompare(b.sku, 'pt-BR', { numeric: true })) : [];
-  return { profile: { key, label: profile.label, summary: profile.summary }, sections, raws };
+  // Já registrado e ainda não confirmado pela HR: só acompanha.
+  const sent = profile.follow ? (stages.find(entry => entry.key === profile.follow)?.cards ?? []).map(card => ({ sku: card.sku, number: card.number, pieces: card.pieces })) : [];
+  return { profile: { key, label: profile.label, summary: profile.summary }, sections, raws, sent };
 }
 
 function profileOf(key) {
@@ -84,7 +86,7 @@ export async function executeOperatorAction(key, orderId, input, actor) {
     if (profile.kind === 'bucha') command.rework = input.rework ?? 0; else command.held = input.held ?? 0;
   }
   try {
-    const { idempotent = false } = await executeHeliceOrder(orderId, command, actor);
+    const { idempotent = false } = await executeHeliceOrder(orderId, command, actor, { receipt: profile.kind === 'bucha' });
     return { idempotent };
   } catch (error) {
     if (error.code === 'STAGE_LIMIT') throw new CatalogError(error.message.replace(/ ou informe o motivo\.$/, '. Para enviar mais, fale com a HR.'), error.code, error.status);

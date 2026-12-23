@@ -35,13 +35,17 @@ export const BUCHA_STAGES = Object.freeze({
   aguardando: { code: 'BUC-00', name: 'Aguardando matéria-prima' },
   usinagem: { code: 'BUC-01', name: 'Usinagem' },
   vulcanizacao: { code: 'BUC-02', name: 'Vulcanização' },
-  retrabalho: { code: 'BUC-03', name: 'Em retrabalho' }
+  retrabalho: { code: 'BUC-03', name: 'Em retrabalho' },
+  recebimento: { code: 'BUC-04', name: 'Aguardando recebimento' }
 });
 const buchaSteps = stages => stages.map((stage, index) => ({ id: null, ...BUCHA_STAGES[stage], sequence: index + 1, instructions: null }));
 const resequence = routing => routing.map((item, index) => ({ ...item, sequence: index + 1 }));
 export const buchaRouting = () => buchaSteps(['aguardando', 'usinagem', 'vulcanizacao']);
 // Roteiro com um retrabalho encaixado logo após a etapa em que o problema apareceu.
 export const withRework = (routing, stageIndex) => resequence([...routing.slice(0, stageIndex + 1), ...buchaSteps(['retrabalho']), ...routing.slice(stageIndex + 1)]);
+// Vulcanização registrada pelo fornecedor (decisão do responsável em 23/12/2026): as peças só entram no estoque
+// quando a HR confirma o recebimento. Registrada pela própria HR, continua entrando direto.
+export const withReceipt = routing => resequence([...routing, ...buchaSteps(['recebimento'])]);
 export const withWaitingMaterial = routing => resequence([...buchaSteps(['aguardando']), ...routing]);
 export function buchaStageOf(order) {
   if (!['open', 'waiting'].includes(order.status)) return null;

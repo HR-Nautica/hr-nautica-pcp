@@ -30,6 +30,8 @@
 .ov-card > button { min-height: 44px; }
 .ov-raws { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .ov-raws li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.ov-sent { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.ov-sent small { display: block; color: var(--muted); }
 .ov-dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); }
 .ov-dialog::backdrop { background: rgba(2, 6, 14, .72); }
 .ov-dialog h2 { margin: 2px 0 6px; }

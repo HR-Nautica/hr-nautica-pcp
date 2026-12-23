@@ -6,7 +6,7 @@ import { consumeLatao } from './latao-stock.js';
 import { readHeliceCoverage } from './helice-analysis.js';
 import { boardStageOf } from './production-board.js';
 import { FLOW_GATES, flowPlan } from './stage-flow.js';
-import { buchaStageOf, currentBuchaOrder, withRework, withWaitingMaterial } from './production-stages.js';
+import { buchaStageOf, currentBuchaOrder, withReceipt, withRework, withWaitingMaterial } from './production-stages.js';
 
 // start: bucha sai de Aguardando matéria-prima para Usinagem; hold: volta (só antes de qualquer apontamento).
 const AUDIT_ACTIONS = { report: 'REPORT_OP_STAGE', release: 'RELEASE_OP_LOT', start: 'START_BUCHA_OP', hold: 'HOLD_BUCHA_OP' };
@@ -56,7 +56,8 @@ function validateAction(input) {
   return { ...command, approved, scrap, waiting, ...(held ? { held } : {}), ...(limitReason ? { limitReason } : {}), ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location: waiting ? location : '' };
 }
 
-export async function executeHeliceOrder(orderId, input, actor) {
+// receipt: apontamento do fornecedor; a última etapa da bucha passa a aguardar o recebimento da HR em vez de creditar o estoque.
+export async function executeHeliceOrder(orderId, input, actor, { receipt = false } = {}) {
   const command = validateAction(input);
   if (!/^[0-9a-f-]{36}$/.test(orderId) || !actor?.trim()) throw new CatalogError('Ordem ou usuário inválido.');
   return transaction(async client => {
@@ -128,9 +129,10 @@ export async function executeHeliceOrder(orderId, input, actor) {
       if (buchaStage === 'aguardando') throw new CatalogError('Esta OP aguarda matéria-prima. Use Iniciar usinagem.');
       const { approved, scrap, waiting, rework = 0, extra = 0, held = 0, limitReason, location } = command;
       const gate = flowGate(order);
-      if ((held || limitReason) && !gate) throw new CatalogError('Só a hélice no Estoque bruto ou no Estoque usinado pode ter peças seguradas.');
-      if (held && held === order.remaining_quantity) throw new CatalogError(`Todas as peças continuam no ${gate.here}: não há o que registrar.`);
-      if (rework && !['usinagem', 'vulcanizacao'].includes(buchaStage)) throw new CatalogError('Retrabalho só pode ser separado na Usinagem ou na Vulcanização da bucha.');
+      const receiving = buchaStage === 'recebimento';
+      if ((held && !gate && !receiving) || (limitReason && !gate)) throw new CatalogError('Só a hélice no Estoque bruto ou no Estoque usinado pode ter peças seguradas.');
+      if (held && held === order.remaining_quantity) throw new CatalogError(receiving ? 'Nenhuma peça chegou: não há o que confirmar.' : `Todas as peças continuam no ${gate.here}: não há o que registrar.`);
+      if (rework && !['usinagem', 'vulcanizacao', 'recebimento'].includes(buchaStage)) throw new CatalogError('Retrabalho só pode ser separado na Usinagem, na Vulcanização ou no recebimento da bucha.');
       // Peças a mais (decisão do responsável em 22/12/2026): a contagem real pode passar da OP em bruto e bucha. Na hélice usinada
       // não: cada peça a mais usaria um bruto que não foi baixado na abertura.
       if (extra && !['bruto', 'bucha'].includes(order.kind)) throw new CatalogError('Peças a mais só podem ser apontadas em OP de bruto ou de bucha.');
@@ -162,6 +164,8 @@ export async function executeHeliceOrder(orderId, input, actor) {
         const child = splitLot({ quantity: rework, status: 'open', routing, completed_stage_count: stageIndex + 1, current_stage: routing[stageIndex + 1] });
         Object.assign(event, { rework_id: child.id, rework_number: child.number });
       }
+      // Só este lote ganha a etapa; os separados acima seguem o próprio roteiro.
+      if (receipt && buchaStage === 'vulcanizacao' && approved && !order.routing[stageIndex + 1]) order.routing = withReceipt(order.routing);
       order.completed_stage_count++;
       order.current_stage = order.routing[stageIndex + 1] ?? null;
       order.remaining_quantity = order.current_stage ? approved : 0;
