@@ -60,7 +60,7 @@ Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BR
 
 Pedido do responsável: ver na aba Brutos quanto de liga a produção vai consumir e quanto há em estoque; dar entrada em toneladas a cada chegada; janela com o que há para produzir, o consumo de liga e a previsão de compra.
 
-- Análise de Brutos → painel **Liga de alumínio** e janela **Previsão de compra** (`server/liga-stock.js`, `public/js/liga-ui.js`). Um único estoque de liga, em kg (`hrn_liga_stock_v1`); a tela mostra e recebe toneladas.
+- Análise de Brutos → linha **Liga** (compacta; avisos nos ícones) e janela **Previsão de compra** (`server/liga-stock.js`, `public/js/liga-ui.js`). Um único estoque de liga, em kg (`hrn_liga_stock_v1`); a tela mostra e recebe toneladas.
 - **Peso por peça**: coluna Peso da aba BRUTO da PCP_18.12.26, alterável em **Pesos por peça** (`hrn_liga_pesos_v1`). A COQUILHA 23 está sem peso na planilha: fica fora da conta, com aviso, até ser informada.
 - **Em produção vai consumir** = peças em Produzindo fundido (OPs, lotes sem OP e lotes em espera nessa etapa) × peso. Confere com "Liga OPs abertas" da planilha (3.087,42 kg nas OPs abertas).
 - **OPs a abrir vão consumir** = coluna Produzir × peso. **Comprar** = em produção + a abrir − estoque, nunca negativo. Quantidade exata: a planilha não tem perda de fundição nem lote de compra.
