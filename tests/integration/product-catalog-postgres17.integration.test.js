@@ -1259,14 +1259,19 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   const base={items:[['SPK 1','KIT DE JUNTAS - RV','ALBERTO'],['SPM 1','MANGUEIRA COMPLETA','SHEILA'],['SPX 1','SEM CADASTRO - RV','ALBERTO']],averages:[['SPM 1',10]],kits:[['SPK 1','CABEÇOTE - RV','SPP 1',1,4],['SPK 1','JOGO - RV','SPK 1.',1,null]],open:[{sku:'SPM 1',description:'MANGUEIRA COMPLETA',pending:12,responsible:'SHEILA',order:last}],last};
   await assert.rejects(sendSupplyOrder({requestId:id(),lines:[{sku:'SPM 1',quantity:1}]},'lucas'),/planilha/);
   const file=supplySheet(base),plan=await importSupplySheet(file,who);
-  assert.deepEqual([plan.items,plan.made,plan.resale,plan.withOrders,plan.nextOrder.slice(0,3),plan.unknown.map(item=>item.sku)],[3,1,2,true,'010',['SPX 1']]);
+  assert.deepEqual([plan.items,plan.made,plan.resale,plan.withOrders,plan.unknown.map(item=>item.sku)],[3,1,2,true,['SPX 1']]);
   assert.equal((await getSupplyAnalysis()).program,null);
   await importSupplySheet(file,{...who,preview:false,expectedPlan:plan.planToken});
   await assert.rejects(importSupplySheet(file,{...who,preview:false,expectedPlan:plan.planToken}),error=>error.code==='SUPPLY_IMPORT_STALE');
   let analysis=await getSupplyAnalysis();
   assert.deepEqual([analysis.missing,analysis.rows.find(row=>row.sku==='SPM 1').on_order,analysis.rows.find(row=>row.sku==='SPM 1').origin],[['SPX 1'],12,'produzido']);
   const send={requestId:id(),lines:[{sku:'SPK 1',quantity:6},{sku:'SPM 1',quantity:5}]},sent=await sendSupplyOrder(send,'lucas');
-  assert.deepEqual([sent.number.slice(0,3),sent.lines,(await sendSupplyOrder(send,'lucas')).idempotent],['010',3,true]);
+  const again_=await sendSupplyOrder(send,'lucas');
+  assert.deepEqual([sent.ops,sent.oc,sent.lines,again_.ops,again_.idempotent],[['OPS-000001'],'OCS-000001',3,['OPS-000001'],true]);
+  // Dois envios ao mesmo tempo não repetem número.
+  const pair=await Promise.all([1,2].map(()=>sendSupplyOrder({requestId:id(),lines:[{sku:'SPM 1',quantity:1}]},'lucas')));
+  assert.deepEqual(pair.map(item=>item.ops[0]).sort(),['OPS-000002','OPS-000003']);
+  for(const line of (await getSupplyOrders()).lines.filter(line=>['OPS-000002','OPS-000003'].includes(line.order)))await admin.query("UPDATE app_state SET value=(jsonb_set(value::jsonb,'{lines}',(SELECT jsonb_agg(x) FROM jsonb_array_elements(value::jsonb->'lines') x WHERE x->>'id'<>$1)))::text WHERE key='hrn_suprimentos_pedidos_v1'",[line.id]);
   await assert.rejects(sendSupplyOrder({...send,lines:[{sku:'SPM 1',quantity:9}]},'lucas'),error=>error.code==='SUPPLY_REQUEST_CONFLICT');
   let orders=await getSupplyOrders();
   assert.equal(orders.lines.length,4);
@@ -1312,10 +1317,10 @@ test('suprimentos: Entradas OK da planilha, materiais pela BOM, compra de materi
   await assert.rejects(sendSupplyOrder({requestId:id(),lines:[],materials:[{sku:'SME 1',quantity:1.5}]},'lucas'),/inteira/);
   await assert.rejects(sendSupplyOrder({requestId:id(),lines:[],materials:[{sku:'NAO EXISTE',quantity:1}]},'lucas'),/sem cadastro/);
   const sent=await sendSupplyOrder({requestId:id(),lines:[{sku:'SMC 1',quantity:10}],materials:[{sku:'SML 1',quantity:0.5},{sku:'SME 1',quantity:20},{sku:'SMP 1',quantity:10}]},'lucas');
-  assert.equal(sent.lines,4);
+  assert.deepEqual([sent.lines,sent.ops.length,/^OCS-\d{6}$/.test(sent.oc)],[4,2,true]);
   // Depois do primeiro pedido feito aqui, reenviar a planilha não repete o histórico.
   assert.equal((await importSupplySheet(file,who)).received,0);
-  const lines=(await getSupplyOrders()).lines.filter(line=>line.order===sent.number),brass=lines.find(line=>line.sku==='SML 1');
+  const lines=(await getSupplyOrders()).lines.filter(line=>[sent.oc,...sent.ops].includes(line.order)),brass=lines.find(line=>line.sku==='SML 1');
   assert.deepEqual(Object.fromEntries(lines.map(line=>[line.sku,line.origin])),{'SMC 1':'produzido','SML 1':'material','SME 1':'material','SMP 1':'produzido'});
   // Tudo pedido: as OPs abertas não têm mais falta.
   assert.ok((await getSupplyMaterials({})).items.filter(row=>row.sku.startsWith('SM')).every(row=>row.missing===0));

@@ -68,9 +68,8 @@ function openSupplyOpenMaterials() {
   supplyModal('Materiais das OPs em aberto', '<div id="sp-mat"></div>', async () => {
     const materials = list.materials();
     if (!materials.length) throw new Error('Preencha a coluna Pedir.');
-    const result = await request(SUPPLY_API + '/orders', { method: 'POST', body: JSON.stringify({ requestId, lines: [], materials }) });
-    return 'Pedido ' + result.number + ' enviado com ' + result.lines + (result.lines === 1 ? ' material.' : ' materiais.');
-  });
+    return supplyOrderMessage(await request(SUPPLY_API + '/orders', { method: 'POST', body: JSON.stringify({ requestId, lines: [], materials }) }));
+  }, { label: 'Gerar OC' });
   const list = supplyMaterialList($('sp-mat'), { order: true });
   list.load([]);
 }
@@ -82,9 +81,9 @@ async function renderSupplyReceived() {
   installInfoTips();
   if (!entries.length) { $('content').innerHTML = '<div class="card compact-empty sp-orders"><strong>Nenhuma entrada registrada.</strong><p>Quando você der entrada em um item das Entradas Previstas, ele aparece aqui.</p></div>'; return; }
   const months = [...new Set(entries.map(item => item.day?.slice(0, 7)).filter(Boolean))].sort().reverse(), whos = [...new Set(entries.map(item => item.responsible ?? ''))].sort((a, b) => a.localeCompare(b, 'pt-BR')).map(who => [who || '-', supplyWho(who)]);
-  $('content').innerHTML = '<section class="lg-strip" id="sp-stats" aria-label="Resumo das entradas"></section><section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="sp-search" type="search" placeholder="Item, SKU ou nº do pedido" autocomplete="off"></label>'
+  $('content').innerHTML = '<section class="lg-strip" id="sp-stats" aria-label="Resumo das entradas"></section><section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="sp-search" type="search" placeholder="Item, SKU ou número" autocomplete="off"></label>'
     + '<label>Mês<select id="sp-month">' + supplyOptions('Todos', months.map(month => [month, month.split('-').reverse().join('/')])) + '</select></label><label>Quem faz<select id="sp-who">' + supplyOptions('Todos', whos) + '</select></label><label>Mostrar<select id="sp-show">' + supplyOptions('Recebidos', [['partial', 'Só parciais'], ['cancelled', 'Cancelados']]) + '</select></label><span class="ba-count" id="sp-count" role="status" aria-live="polite"></span></div></section>'
-    + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Entradas recebidas" tabindex="0"><table class="ba-table"><thead><tr><th>Entrega</th><th>Item</th><th>Quem faz</th><th>Pedido</th><th class="stock-number">Pedida</th><th class="stock-number">Recebida</th><th class="stock-number">Ficou pendente</th><th class="stock-number">Dias p/ chegar</th><th class="stock-number">Atraso</th></tr></thead><tbody id="sp-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="sp-more" hidden>Mostrar mais</button>';
+    + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Entradas recebidas" tabindex="0"><table class="ba-table"><thead><tr><th>Entrega</th><th>Item</th><th>Quem faz</th><th>OP / OC</th><th class="stock-number">Pedida</th><th class="stock-number">Recebida</th><th class="stock-number">Ficou pendente</th><th class="stock-number">Dias p/ chegar</th><th class="stock-number">Atraso</th></tr></thead><tbody id="sp-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="sp-more" hidden>Mostrar mais</button>';
   let limit = SUPPLY_PAGE;
   const mean = list => list.length ? list.reduce((sum, value) => sum + value, 0) / list.length : null, percent = (part, whole) => whole ? supplyNumber(Math.round(part / whole * 100)) + '%' : '—';
   const paint = () => {
