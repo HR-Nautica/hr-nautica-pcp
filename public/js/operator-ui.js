@@ -61,13 +61,14 @@ window.OperatorView = (() => {
   const day = value => value ? value.split('-').reverse().join('/') : '';
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
   const amount = (value, unit) => `${Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}${unit && !/^(pç|pc|un)$/i.test(unit) ? ' ' + esc(unit.toLowerCase()) : ''}`;
+  const figure = (value, label, unit, tone = '') => value ? `<span class="ov-figure${tone}"><strong>${amount(value, unit)}</strong><small>${label}</small></span>` : '';
   function suppliesMarkup(items, name) {
     const now = today(), who = item => name === 'Sheila' && item.responsible !== 'SHEILA' ? '<small>Danilo e Montagem</small>' : '';
     return `<section class="ov-section" aria-labelledby="ov-supplies"><header><h2 id="ov-supplies">Ordens de suprimentos</h2><p>${items.length ? `${pieces(items.length)} ${items.length === 1 ? 'item' : 'itens'}` : 'Nenhuma ordem em aberto'}</p></header>
       ${items.length ? `<ol class="ov-list" aria-label="Itens a entregar, por prioridade">${items.map(item => `<li class="ov-card ov-card--item ov-card--${item.urgent ? 'urgent' : 'normal'}"><span class="ov-rank" aria-label="Prioridade ${item.priority}">${item.priority}</span>
         <div class="ov-item"><strong>${esc(item.description)}</strong>${item.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(item.sku)}</span>${who(item)}</div>
-        <div class="ov-figures"><span class="ov-figure${item.urgent ? ' ov-figure--urgent' : ''}"><strong>${amount(item.pending, item.unit)}</strong><small>a entregar</small></span></div>
-        <ul class="ov-lots">${item.orders.map(order => `<li><div>${item.orders.length > 1 || order.pending !== order.ordered ? `<b>${amount(order.pending, item.unit)}</b> ${order.pending !== order.ordered ? `de ${amount(order.ordered, item.unit)} pedidas` : 'pedidas'} · ` : ''}${order.number ? (/^O[PC]S-/.test(order.number) ? '' : 'Pedido ') + esc(order.number) : 'Pedido sem número'}${order.date ? ' de ' + day(order.date) : ''}${order.due ? order.due < now ? ` · <span class="ov-now">atrasado, previsto ${day(order.due)}</span>` : ' · entregar até ' + day(order.due) : ''}</div></li>`).join('')}</ul></li>`).join('')}</ol>` : ''}</section>`;
+        <div class="ov-figures">${item.planned ? figure(item.urgent, 'urgente', item.unit, ' ov-figure--urgent') + figure(item.stock, 'para o estoque', item.unit) + figure(item.ready, 'deixar pré-pronto', item.unit) : figure(item.pending, 'a entregar', item.unit)}</div>
+        <ul class="ov-lots">${item.orders.map(order => `<li><div>${item.planned || item.orders.length > 1 || order.pending !== order.ordered ? `<b>${amount(order.pending, item.unit)}</b> ${order.pending !== order.ordered ? `de ${amount(order.ordered, item.unit)} pedidas` : 'pedidas'} · ` : ''}${order.number ? (/^O[PC]S-/.test(order.number) ? '' : 'Pedido ') + esc(order.number) : 'Pedido sem número'}${order.date ? ' de ' + day(order.date) : ''}${order.due ? order.due < now ? ` · <span class="ov-now">atrasado, previsto ${day(order.due)}</span>` : ' · entregar até ' + day(order.due) : ''}</div></li>`).join('')}</ul></li>`).join('')}</ol>` : ''}</section>`;
   }
 
   function markup(data, readOnly) {

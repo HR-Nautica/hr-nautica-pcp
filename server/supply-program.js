@@ -196,6 +196,25 @@ export function supplyNeed({ physical, sold, incoming, monthly, months }) {
   return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: monthly ? round(virtual / monthly) : null, buy };
 }
 
+// Mesma lógica das hélices (decisão do responsável em 23/12/2026): 2 meses no estoque e de 1 a 1,5 mês em produção.
+// Do que está em aberto: `urgent` completa 1 mês de estoque, `stock` completa 2 meses e `ready` fica pré-pronto para o terceiro.
+export const SUPPLY_FLOW = Object.freeze({ urgent: 1, stock: 2 });
+// O pedido mais antigo do item atende primeiro. Sem saldo, ou sem média e sem falta, não há regra; material segue as OPs, não a venda.
+export function splitSupplyLines(lines, rows, kits = {}) {
+  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), taken = new Map(), split = new Map();
+  for (const line of lines.toSorted((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))) {
+    const sku = supplySku(line.sku), row = line.kit ? bySku.get(line.kit) : bySku.get(sku) ?? bySku.get(sku.replace(/\.$/, ''));
+    if (!row || row.free === null || !(row.monthly > 0) && !(row.sold > 0 && row.free < 0) || lineOrigin(line) === 'material') continue;
+    const per = line.kit ? kits[line.kit]?.find(part => supplySku(part.sku) === sku)?.per_kit ?? 1 : 1, up = value => line.kit || isPieceUnit(line.unit) ? Math.ceil(value) : value;
+    const key = (line.kit ?? '') + '|' + sku, before = (taken.get(key) ?? 0) + (line.stock_used ?? 0);
+    const reach = months => Math.min(line.pending, Math.max(0, round(up(round(months * row.monthly - row.free)) * per - before)));
+    const urgent = reach(SUPPLY_FLOW.urgent), target = reach(SUPPLY_FLOW.stock);
+    split.set(line, { urgent, stock: round(target - urgent), ready: round(line.pending - target) });
+    taken.set(key, round(before + line.pending));
+  }
+  return split;
+}
+
 // ---------- Pedidos ----------
 // Como nos brutos (decisão do responsável em 23/12/2026): produzido gera uma OP por item (OPS-000001) e o que se compra vai junto em uma OC (OCS-000001).
 // Cada tipo tem sequência própria. Os pedidos vindos da planilha mantêm o número dela.

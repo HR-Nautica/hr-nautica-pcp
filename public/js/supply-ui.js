@@ -41,19 +41,20 @@ async function renderSupplyAnalysis() {
   const whos = [...new Set(planned.map(row => row.responsible ?? ''))].sort((a, b) => a.localeCompare(b, 'pt-BR')).map(value => [value || '-', supplyWho(value)]);
   const stat = (label, count, tip, tone = '') => '<span class="lg-item' + (count ? tone : '') + '">' + label + ' <strong>' + supplyNumber(count) + '</strong>' + infoIcon(tip, label) + '</span>';
   const head = (label, tip) => '<th class="stock-number"><span class="ba-th">' + label + (tip ? infoIcon(tip, label) : '') + '</span></th>';
-  const shown = [['need', 'Precisa pedir'], ['short', 'Em falta'], ['order', 'Com pedido em aberto'], ['negative', 'Estoque negativo'], ['out', 'Fora da programação']];
+  const shown = [['urgent', 'Urgentes'], ['need', 'Precisa pedir'], ['short', 'Em falta'], ['order', 'Com pedido em aberto'], ['negative', 'Estoque negativo'], ['out', 'Fora da programação']];
   $('content').innerHTML = (program ? '' : '<p class="card pb-warning">Estoque e vendido já vêm do Atualizar PCP. Envie uma vez a planilha de suprimentos para trazer quem faz cada item, os kits, a média atual e os pedidos em aberto.</p>')
     + (blank ? '<p class="card pb-warning">' + supplyNumber(blank) + (blank === 1 ? ' item está' : ' itens estão') + ' sem estoque ou vendido. Envie as duas planilhas em Atualizar PCP para preencher.</p>' : '')
     + '<section class="lg-strip" aria-label="Resumo dos suprimentos">' + (program ? stat('Produzidos', planned.filter(row => row.origin === 'produzido').length, 'Itens da Sheila e do Danilo sem "- RV" no nome, e o KIT BB (compramos os insumos e produzimos).')
     + stat('Revenda', planned.filter(row => row.origin === 'revenda').length, 'Comprar, embalar e revender: itens com "- RV" no nome e os do Alberto, como as capas de capô.')
     + stat('Precisa pedir', planned.filter(row => row.suggested).length, 'Itens que não chegam à cobertura desejada nem com os pedidos em aberto.') : '')
+    + (program ? stat('Urgente', planned.filter(row => row.urgent).length, 'Precisa de OP ou OC urgente: não chega a 1 mês de estoque nem quando entrar tudo o que está em aberto.', ' lg-short') : '')
     + stat('Em falta', rows.filter(short).length, 'Vendido acima do estoque físico, com ou sem programação.', ' lg-short')
     + (missing.length ? stat('Sem cadastro', missing.length, 'Itens da planilha que não estão ativos em Cadastros → Produtos e por isso não aparecem na lista: ' + missing.slice(0, 40).join(', ') + (missing.length > 40 ? ' e mais ' + (missing.length - 40) : '') + '.', ' lg-short') : '')
     + '<span class="lg-actions">' + (program ? infoIcon('Estoque e vendido: Atualizar PCP. Média mensal: ' + (averages ? 'Atualizar PCP de ' + supplyMoment(averages.updatedAt) : 'planilha de suprimentos') + '. Itens, quem faz e kits: ' + program.fileName + ', enviada por ' + program.importedBy + ' em ' + supplyMoment(program.importedAt) + '.', 'Origem dos dados') : '') + '<button type="button" class="lg-link" id="sp-sheet">Enviar planilha</button></span></section>'
     + '<section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="sp-search" type="search" placeholder="Descrição ou SKU" autocomplete="off"></label>'
     + (program ? '<label>Tipo<select id="sp-origin">' + supplyOptions('Todos', Object.entries(supplyOrigins)) + '</select></label><label>Quem faz<select id="sp-who">' + supplyOptions('Todos', whos) + '</select></label>' : '')
     + '<label>Mostrar<select id="sp-show">' + supplyOptions(program ? 'Programados' : 'Todos', program ? shown : shown.filter(([key]) => ['short', 'negative'].includes(key))) + '</select></label>'
-    + (program ? '<label class="sp-months">Meses<input id="sp-months" type="number" min="0.5" max="24" step="0.5" value="' + program.months + '" aria-label="Cobertura desejada em meses"></label>' : '')
+    + (program ? '<label class="sp-months">Meses<input id="sp-months" type="number" min="0.5" max="24" step="0.5" value="' + program.months + '" title="Total em meses: 2 no estoque e de 1 a 1,5 em produção" aria-label="Cobertura desejada em meses"></label>' : '')
     + '<span class="ba-count" id="sp-count" role="status" aria-live="polite"></span>' + '</div></section>'
     + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Itens de suprimentos" tabindex="0"><table class="ba-table"><thead><tr><th title="Primeiro o que está em falta, pela maior quantidade; depois a menor cobertura; depois o menor estoque. Sem média de venda e zerado fica no fim. 1 é o mais urgente.">Prio</th><th>Item</th><th>Quem faz</th>' + head('Estoque') + head('Vendido') + head('Livre', 'Estoque físico menos o que já foi vendido.')
     + head('Previstas', 'O que falta chegar das OPs e OCs em aberto. Para kit de juntas, quantos kits as peças pedidas completam.') + head('Média mês', averages ? 'Média mensal do Tiny, do último Atualizar PCP que trouxe a coluna preenchida.' : 'Média mensal da planilha de suprimentos. Passa a vir do Atualizar PCP quando a planilha do Tiny trouxer a coluna Média mensal preenchida.')
@@ -64,7 +65,7 @@ async function renderSupplyAnalysis() {
   let limit = SUPPLY_PAGE;
   const filtered = () => {
     const words = supplyWords(value('sp-search')), origin = value('sp-origin'), who = value('sp-who'), show = value('sp-show');
-    const test = { need: row => row.suggested > 0, short, order: row => row.on_order > 0, negative, out: row => !row.programmed }[show] ?? (row => !program || row.programmed);
+    const test = { urgent: row => row.urgent > 0, need: row => row.suggested > 0, short, order: row => row.on_order > 0, negative, out: row => !row.programmed }[show] ?? (row => !program || row.programmed);
     return rows.filter(row => test(row) && (!origin || row.origin === origin) && (!who || row.programmed && (row.responsible ?? '-') === who) && supplyMatch(row, words));
   };
   const paint = () => {
@@ -139,6 +140,10 @@ function supplyLists(lines) {
   return lists.sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'));
 }
 
+// Divisão do que está em aberto, feita no servidor (splitSupplyLines), como na regra das hélices.
+const supplySteps = { urgent: 'Urgente', stock: 'Estoque', ready: 'Pré-pronto' };
+const supplyStepsMarkup = split => !split ? '—' : Object.entries(supplySteps).filter(([key]) => split[key] > 0).map(([key, name]) => '<span class="sp-step sp-step--' + key + '"><b>' + supplyNumber(split[key]) + '</b> ' + name.toLowerCase() + '</span>').join('');
+
 async function renderSupplyOrders() {
   const { lines, secondary, program } = await request(SUPPLY_API + '/orders');
   if (document.querySelector('nav button.active')?.dataset.page !== 'orders-suprimentos') return;
@@ -153,21 +158,21 @@ async function renderSupplyOrders() {
     return;
   }
   $('content').innerHTML = '<section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="sp-search" type="search" placeholder="Item, SKU ou número" autocomplete="off"></label>'
-    + '<label>Lista de<select id="sp-who">' + supplyOptions('Todos', lists.map(([name]) => [name, name])) + '</select></label><label>Tipo<select id="sp-origin">' + supplyOptions('Todos', Object.entries(supplyOrderTypes)) + '</select></label><span class="ba-count" id="sp-count" role="status" aria-live="polite"></span></div></section>'
-    + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Pedidos de suprimentos em aberto" tabindex="0"><table class="ba-table"><thead><tr><th title="Posição do item na Necessidade PCP: 1 é o mais urgente.">Prio</th><th>Item</th><th>Quem faz</th><th>OP / OC</th><th>Previsão</th><th class="stock-number">Dias em aberto</th><th class="stock-number">Pedida</th><th class="stock-number">Falta receber</th><th><span class="sr-only">Ações</span></th></tr></thead><tbody id="sp-rows"></tbody></table></div>';
+    + '<label>Lista de<select id="sp-who">' + supplyOptions('Todos', lists.map(([name]) => [name, name])) + '</select></label><label>Tipo<select id="sp-origin">' + supplyOptions('Todos', Object.entries(supplyOrderTypes)) + '</select></label><label>Mostrar<select id="sp-step">' + supplyOptions('Tudo', Object.entries(supplySteps).map(([key, name]) => [key, name + ' (' + lines.filter(line => line.split?.[key] > 0).length + ')'])) + '</select></label><span class="ba-count" id="sp-count" role="status" aria-live="polite"></span></div></section>'
+    + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Pedidos de suprimentos em aberto" tabindex="0"><table class="ba-table"><thead><tr><th title="Posição do item na Necessidade PCP: 1 é o mais urgente.">Prio</th><th>Item</th><th>Quem faz</th><th>OP / OC</th><th>Previsão</th><th class="stock-number">Falta receber</th><th><span class="ba-th">Mandar para o estoque' + infoIcon('Urgente: completa 1 mês de estoque. Estoque: completa 2 meses. Pré-pronto: o restante, para o terceiro mês. Com mais de um pedido do mesmo item, o mais antigo atende primeiro.', 'Mandar para o estoque') + '</span></th><th><span class="sr-only">Ações</span></th></tr></thead><tbody id="sp-rows"></tbody></table></div>';
   const filtered = () => {
-    const words = supplyWords($('sp-search').value), list = lists.find(([name]) => name === $('sp-who').value), origin = $('sp-origin').value;
-    return lines.filter(line => (!list || list[1](line.responsible)) && (!origin || line.origin === origin) && supplyMatch({ sku: line.sku + ' ' + (line.order ?? ''), description: line.description }, words));
+    const words = supplyWords($('sp-search').value), list = lists.find(([name]) => name === $('sp-who').value), origin = $('sp-origin').value, step = $('sp-step').value;
+    return lines.filter(line => (!step || line.split?.[step] > 0) && (!list || list[1](line.responsible)) && (!origin || line.origin === origin) && supplyMatch({ sku: line.sku + ' ' + (line.order ?? ''), description: line.description }, words));
   };
   const paint = () => {
     const found = filtered(), cell = content => '<td class="stock-number">' + content + '</td>';
     $('sp-count').textContent = supplyNumber(found.length) + ' de ' + supplyNumber(lines.length);
     $('sp-rows').innerHTML = found.map(line => '<tr><td>' + (line.priority ?? '—') + '</td><td class="sp-item"><strong>' + escapeHtml(line.description) + '</strong><small>' + escapeHtml(line.sku) + (line.kit ? ' · kit ' + escapeHtml(line.kit) : '') + '</small></td><td class="sp-who">' + escapeHtml(supplyWho(line.responsible)) + '<small>' + supplyTag(line.origin) + '</small></td>'
-      + '<td>' + escapeHtml(line.order ?? 'Sem número') + '<small>' + (line.date ? supplyDay(line.date) : 'Sem data') + '</small></td><td><input class="sp-due' + (line.due && line.due < supplyToday() ? ' sp-late' : '') + '" type="date" data-due="' + line.id + '" value="' + (line.due ?? '') + '" aria-label="Previsão de entrega de ' + escapeHtml(line.description) + '"></td>' + cell(days(line) ?? '—') + cell(supplyNumber(line.ordered)) + cell('<strong>' + supplyNumber(line.pending) + '</strong> ' + escapeHtml(line.unit ?? ''))
+      + '<td>' + escapeHtml(line.order ?? 'Sem número') + '<small>' + (line.date ? supplyDay(line.date) + '</small><small>há ' + days(line) + (days(line) === 1 ? ' dia' : ' dias') : 'Sem data') + '</small></td><td><input class="sp-due' + (line.due && line.due < supplyToday() ? ' sp-late' : '') + '" type="date" data-due="' + line.id + '" value="' + (line.due ?? '') + '" aria-label="Previsão de entrega de ' + escapeHtml(line.description) + '"></td>' + cell('<strong>' + supplyNumber(line.pending) + '</strong> ' + escapeHtml(line.unit ?? '') + (line.pending !== line.ordered ? '<small>de ' + supplyNumber(line.ordered) + '</small>' : '')) + '<td class="sp-steps">' + supplyStepsMarkup(line.split) + '</td>'
       + '<td class="row-actions"><button class="secondary" data-receive="' + line.id + '">Dar entrada</button><button class="lg-link" data-cancel="' + line.id + '" aria-label="Cancelar ' + escapeHtml(line.description) + '">Cancelar</button></td></tr>').join('')
-      || '<tr><td colspan="9"><div class="compact-empty"><strong>Nenhum pedido para os filtros escolhidos.</strong></div></td></tr>';
+      || '<tr><td colspan="8"><div class="compact-empty"><strong>Nenhum pedido para os filtros escolhidos.</strong></div></td></tr>';
   };
-  $('sp-search').oninput = paint; $('sp-who').onchange = paint; $('sp-origin').onchange = paint;
+  $('sp-search').oninput = paint; $('sp-who').onchange = paint; $('sp-origin').onchange = paint; $('sp-step').onchange = paint;
   $('sp-print').onclick = () => printSupplyList($('sp-who').value, filtered().map(line => ({ ...line, days: days(line) })));
   $('sp-rows').onchange = async event => {
     const input = event.target.closest('[data-due]'), line = lines.find(item => item.id === input?.dataset.due);
@@ -213,7 +218,7 @@ function printSupplyList(name, lines) {
   frame.setAttribute('aria-hidden', 'true'); frame.style.cssText = 'position:fixed;width:0;height:0;border:0';
   frame.onload = () => { const previous = document.title; document.title = title.replace(/[·/]/g, '-'); frame.contentWindow.focus(); frame.contentWindow.print(); document.title = previous; };
   frame.srcdoc = '<!doctype html><title>' + escapeHtml(title) + '</title><style>@page{size:A4 landscape;margin:10mm}body{font:12px Arial}h1{font-size:16px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:4px 6px;text-align:left}tr{break-inside:avoid}</style><h1>' + escapeHtml(title) + '</h1><table><thead><tr>'
-    + ['OP / OC', 'Descrição', 'SKU', 'Qtde', 'UN', 'Prio', 'Quem faz', 'Data do pedido', 'Dias em aberto'].map(text => '<th>' + text + '</th>').join('') + '</tr></thead><tbody>'
-    + lines.map(line => cells([line.order, line.description, line.sku, supplyNumber(line.pending), line.unit, line.priority, supplyWho(line.responsible), line.date ? supplyDay(line.date) : '', line.days])).join('') + '</tbody></table>';
+    + ['OP / OC', 'Descrição', 'SKU', 'Qtde', 'UN', 'Urgente', 'Estoque', 'Pré-pronto', 'Prio', 'Quem faz', 'Data do pedido', 'Dias em aberto'].map(text => '<th>' + text + '</th>').join('') + '</tr></thead><tbody>'
+    + lines.map(line => cells([line.order, line.description, line.sku, supplyNumber(line.pending), line.unit, ...Object.keys(supplySteps).map(key => line.split?.[key] ? supplyNumber(line.split[key]) : ''), line.priority, supplyWho(line.responsible), line.date ? supplyDay(line.date) : '', line.days])).join('') + '</tbody></table>';
   document.body.appendChild(frame);
 }
