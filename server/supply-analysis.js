@@ -20,7 +20,7 @@ export function buildSupplyRows(items, { program = null, lines = [] } = {}) {
     const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0;
     const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months });
     return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, on_order, monthly, ...need,
-      buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0, programmed: Boolean(entry), origin: entry ? supplyOrigin(entry.description) : null,
+      buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0, programmed: Boolean(entry), origin: entry ? supplyOrigin(entry.description, entry.responsible) : null,
       responsible: entry?.responsible ?? null, kit: program?.kits?.[key]?.map(part => ({ sku: part.sku, per_kit: part.per_kit })) ?? null };
   }).sort(compare);
 }
@@ -47,7 +47,7 @@ export async function getSupplyAnalysis() {
 export async function getSupplyOrders() {
   return withConnection(async client => {
     const { program, orders, rows } = await readSupplies(client), rank = new Map(rows.filter(row => row.programmed).map((row, index) => [supplySku(row.sku), index + 1]));
-    const lines = orders.lines.map(line => ({ ...line, origin: supplyOrigin(line.description), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
+    const lines = orders.lines.map(line => ({ ...line, origin: supplyOrigin(line.description, line.responsible), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
       .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || String(a.date ?? '').localeCompare(String(b.date ?? '')) || a.description.localeCompare(b.description, 'pt-BR'));
     const parts = new Map(Object.values(program?.kits ?? {}).flat().map(part => [supplySku(part.sku), { sku: part.sku, description: part.description, quantity: orders.secondary[supplySku(part.sku)] ?? 0 }]));
     return { lines, history: orders.history.slice(0, 50), program: sourceOf(program), secondary: [...parts.values()].sort((a, b) => a.description.localeCompare(b.description, 'pt-BR')) };

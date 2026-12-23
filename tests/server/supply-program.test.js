@@ -14,8 +14,9 @@ test('planilha: itens até a lista de inativar, médias, kits de mais de uma pe�
   assert.deepEqual(sheet.lines.map(line => [line.sku, line.order, line.kit, line.ordered, line.pending, line.date]), [['P1', '008/26', 'KIT 1', 30, 30, '2026-12-15'], ['HR M 1', null, null, 80, 3, '2026-12-15']]);
   assert.throws(() => parseSupplySheet(Buffer.from('x')), /aba|planilha/i);
 });
-test('origem pela marca RV no fim do nome', () => {
-  assert.deepEqual(['VELA B8HS - RV', 'VELA -RV ', 'CAPA P/ CAPÔ', 'MARVEL', null].map(supplyOrigin), ['revenda', 'revenda', 'produzido', 'produzido', 'produzido']);
+test('origem: marca RV no fim do nome ou item do Alberto é revenda', () => {
+  assert.deepEqual([supplyOrigin('CAPA P/ CAPÔ', 'ALBERTO'), supplyOrigin('TAMPA - RV', 'SHEILA'), supplyOrigin('MANGUEIRA', 'SHEILA')], ['revenda', 'revenda', 'produzido']);
+  assert.deepEqual(['VELA B8HS - RV', 'VELA -RV ', 'CAPA P/ CAPÔ', 'MARVEL', null].map(name => supplyOrigin(name)), ['revenda', 'revenda', 'produzido', 'produzido', 'produzido']);
 });
 test('contas da planilha: comprar, coberturas e PRIO', () => {
   const need = (physical, sold, incoming, monthly) => { const row = supplyNeed({ physical, sold, incoming, monthly, months: 3 }); return [row.free, row.virtual, row.buy, row.priority]; };
