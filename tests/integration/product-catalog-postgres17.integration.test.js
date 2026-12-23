@@ -1240,7 +1240,7 @@ test('suprimentos: lista só os produtos ativos fora da linha de hélices',async
   assert.deepEqual([rows.find(row=>row.sku==='SUP 1').free,rows.find(row=>row.sku==='SUP 1').programmed],[null,false]);
 });
 
-import { getSupplyOrders } from '../../server/supply-analysis.js';
+import { getSupplyOrders, getSupplyReceipts } from '../../server/supply-analysis.js';
 import { cancelSupplyLine, importSupplySheet, receiveSupplyLine, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
 import { randomBytes } from 'node:crypto';
@@ -1270,7 +1270,7 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   assert.equal((await receiveSupplyLine(hose.id,{requestId:id(),pending:7,quantity:8},'lucas')).left,0);
   await cancelSupplyLine(part.id,{requestId:id(),pending:2},'lucas');
   orders=await getSupplyOrders();
-  assert.deepEqual([orders.lines.length,orders.secondary.find(item=>item.sku==='SPP 1').quantity,orders.history.map(item=>[item.type,item.by,item.quantity,item.left])],[2,4,[['cancelado','lucas',0,0],['recebido','lucas',8,0],['recebido','lucas',5,7]]]);
+  assert.deepEqual([orders.lines.length,orders.secondary.find(item=>item.sku==='SPP 1').quantity,(await getSupplyReceipts()).entries.map(item=>[item.type,item.by,item.quantity,item.left])],[2,4,[['cancelado','lucas',0,0],['recebido','lucas',8,0],['recebido','lucas',5,7]]]);
   await saveSupplySecondary({requestId:id(),stock:{'SPP 1':9}},'lucas');await saveSupplyMonths({months:4},'lucas');
   await assert.rejects(saveSupplySecondary({requestId:id(),stock:{'SPM 1':9}},'lucas'),/fora dos kits/);
   const again=supplySheet({...base,averages:[['SPM 1',25]]}),second=await importSupplySheet(again,who);
@@ -1280,15 +1280,55 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   assert.deepEqual([analysis.rows.find(row=>row.sku==='SPM 1').monthly,analysis.program.months,(await getSupplyOrders()).lines.length,(await getSupplyOrders()).secondary.find(item=>item.sku==='SPP 1').quantity],[25,4,2,9]);
 });
 
+import { getSupplyMaterials, saveBomConsumption } from '../../server/supply-materials.js';
+import { saveSupplyDue } from '../../server/supply-program.js';
+test('suprimentos: Entradas OK da planilha, materiais pela BOM, compra de material, previsão e baixa',async()=>{
+  const id=()=>randomBytes(16).toString('hex'),who={actor:'lucas',fileName:'sup2.xlsx'},ids={};
+  for(const [sku,unit]of[['SMC 1','UN'],['SMP 1','UN'],['SML 1','KG'],['SME 1','UN']])ids[sku]=(await createProduct({sku,family:'componentes',description:'Item '+sku,unit,itemType:'Componente',status:'active'},'lucas')).id;
+  await addBomLine(ids['SMC 1'],{childProductId:ids['SMP 1'],quantity:1,unit:'UN'},'lucas');await addBomLine(ids['SMC 1'],{childProductId:ids['SME 1'],quantity:2,unit:'UN'},'lucas');
+  await admin.query("INSERT INTO product_bom_lines(parent_product_id,child_product_id,quantity,unit,link_status,source_line_id,source_payload,created_by,updated_by) VALUES($1,$2,NULL,NULL,'pending','sm:1','{\"familyKey\":\"A\"}','t','t'),($1,$2,NULL,NULL,'pending','sm:2','{\"familyKey\":\"B\"}','t','t')",[ids['SMP 1'],ids['SML 1']]);
+  const file=supplySheet({items:[['SMC 1','CONECTOR','SHEILA']],received:[['001/26','CONECTOR','SMC 1',null,'SHEILA',46310,46320,46325,50,30,20,'Parcial',null]]}),plan=await importSupplySheet(file,who);
+  assert.equal(plan.received,1);
+  await importSupplySheet(file,{...who,preview:false,expectedPlan:plan.planToken});
+  const old=(await getSupplyReceipts()).entries.find(item=>item.sheet);
+  assert.deepEqual([old.sku,old.partial,old.days,old.delay,old.ordered],['SMC 1',true,15,5,50]);
+  const ask=()=>getSupplyMaterials({lines:[{sku:'SMC 1',quantity:10}]});
+  let need=await ask();
+  assert.deepEqual([need.items.map(row=>[row.sku,row.need]).sort(),need.undefined.map(row=>row.child.sku)],[[['SME 1',20],['SMP 1',10]],['SML 1']]);
+  const use={parentId:ids['SMP 1'],childId:ids['SML 1'],token:need.undefined[0].token,quantity:50,unit:'g'};
+  await saveBomConsumption(use,'lucas');
+  await assert.rejects(saveBomConsumption(use,'lucas'),error=>error.code==='BOM_STALE');
+  need=await ask();
+  assert.deepEqual([need.undefined.length,need.items.find(row=>row.sku==='SML 1').missing,need.items.find(row=>row.sku==='SML 1').unit],[0,0.5,'KG']);
+  assert.equal(Number((await admin.query("SELECT count(*) FROM audit_log WHERE action='BOM_CONSUMO'")).rows[0].count),1);
+  await assert.rejects(sendSupplyOrder({requestId:id(),lines:[],materials:[{sku:'SME 1',quantity:1.5}]},'lucas'),/inteira/);
+  await assert.rejects(sendSupplyOrder({requestId:id(),lines:[],materials:[{sku:'NAO EXISTE',quantity:1}]},'lucas'),/sem cadastro/);
+  const sent=await sendSupplyOrder({requestId:id(),lines:[{sku:'SMC 1',quantity:10}],materials:[{sku:'SML 1',quantity:0.5},{sku:'SME 1',quantity:20},{sku:'SMP 1',quantity:10}]},'lucas');
+  assert.equal(sent.lines,4);
+  // Depois do primeiro pedido feito aqui, reenviar a planilha não repete o histórico.
+  assert.equal((await importSupplySheet(file,who)).received,0);
+  const lines=(await getSupplyOrders()).lines.filter(line=>line.order===sent.number),brass=lines.find(line=>line.sku==='SML 1');
+  assert.deepEqual(Object.fromEntries(lines.map(line=>[line.sku,line.origin])),{'SMC 1':'produzido','SML 1':'material','SME 1':'material','SMP 1':'produzido'});
+  // Tudo pedido: as OPs abertas não têm mais falta.
+  assert.ok((await getSupplyMaterials({})).items.filter(row=>row.sku.startsWith('SM')).every(row=>row.missing===0));
+  await assert.rejects(saveSupplyDue(brass.id,{requestId:id(),pending:0.5,due:'2026-02-31'},'lucas'),/inválida/);
+  await saveSupplyDue(brass.id,{requestId:id(),pending:0.5,due:'2020-01-01'},'lucas');
+  assert.equal((await receiveSupplyLine(brass.id,{requestId:id(),pending:0.5,quantity:0.25},'lucas')).left,0.25);
+  await assert.rejects(receiveSupplyLine(lines.find(line=>line.sku==='SME 1').id,{requestId:id(),pending:20,quantity:1.5},'lucas'),/inteira/);
+  const [got]=(await getSupplyReceipts()).entries;
+  assert.deepEqual([got.sku,got.partial,got.days,got.due,got.delay>0,got.origin],['SML 1',true,0,'2020-01-01',true,'material']);
+});
+
 test('Atualizar PCP: estoque, vendido e média dos suprimentos vêm da mesma planilha das hélices',async()=>{
   const both=['physical_quantity','expected_outgoing_quantity'];
   await createProduct({sku:'SPT 1',family:'componentes',description:'MANGUEIRA',unit:'UN',itemType:'Componente',status:'active',tinyImportFields:both},'pcp');
   const helice=await createProduct({sku:'SPT H',family:'helices',description:'HELICE',unit:'UN',itemType:'Hélice usinada',status:'active',tinyImportFields:both},'pcp');
-  const export_=rows=>{const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Estoque físico','Média mensal'],...rows]),'Sheet1');return XLSX.write(book,{type:'buffer',bookType:'xlsx'});};
+  const export_=rows=>{const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Estoque físico','Média mensal','Un'],...rows.map(row=>[...row,'Kg'])]),'Sheet1');return XLSX.write(book,{type:'buffer',bookType:'xlsx'});};
   const run=async(rows,digit)=>{const options={actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['SPT 1',4]]),salesFileName:'v.xls',requestId:digit.repeat(32)},file=export_(rows),plan=await syncTinyStock(file,{...options,preview:true});return [plan.supplyAverages,(await syncTinyStock(file,{...options,expectedPlan:plan.planChecksum})).supplyAverages];};
   const read=async()=>{const row=(await getSupplyAnalysis()).rows.find(item=>item.sku==='SPT 1');return [row.physical,row.sold,row.monthly,row.coverage];};
   assert.deepEqual(await run([['M','SPT 1',24,10],['H','SPT H',5,99]],'a'),[1,1]);
   assert.deepEqual(await read(),[24,4,10,2]);
+  assert.deepEqual(JSON.parse((await admin.query("SELECT value FROM app_state WHERE key='hrn_suprimentos_unidades_v1'")).rows[0].value),{units:{'SPT 1':'KG'}});
   assert.equal((await listProducts({query:'SPT H'})).items.find(item=>item.id===helice.id).monthly_average,null);
   // Exportação sem período: média vazia mantém a última.
   assert.deepEqual(await run([['M','SPT 1',14,null],['H','SPT H',5,null]],'b'),[null,null]);

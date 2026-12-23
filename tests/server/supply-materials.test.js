@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildBomGraph, buildMaterials, unitFactor } from '../../server/supply-materials.js';
+
+let next = 0;
+const line = (parent, child, quantity, extra = {}) => ({ id: 'l' + ++next, version: 1, parent_product_id: parent, child_product_id: child, quantity, unit: 'UN', link_status: quantity === null ? 'pending' : 'active', family: 'F1', ...extra });
+const item = (id, free, extra = {}) => ({ sku: id, description: id, unit: 'PÇ', free, on_order: 0, resale: false, available: Math.max(0, free ?? 0) + (extra.on_order ?? 0), ...extra });
+const book = (...list) => new Map(list.map(entry => [entry.sku, entry]));
+const pick = (result, ...keys) => Object.fromEntries(result.items.map(row => [row.id, keys.map(key => row[key])]));
+
+test('materiais: conector pede mola e esfera, e latão só para o corpo que falta', () => {
+  const graph = buildBomGraph([line('CON', 'CORPO', '1'), line('CON', 'MOLA', '1'), line('CON', 'ESFERA', '3'), line('CORPO', 'LATAO', '50', { unit: 'G' })]);
+  const items = book(item('CON', 0), item('CORPO', 40), item('MOLA', 500), item('ESFERA', 100), item('LATAO', 1, { unit: 'KG' }));
+  const result = buildMaterials({ entries: [{ id: 'CON', quantity: 100 }], open: [], graph, items });
+  assert.deepEqual(pick(result, 'kind', 'need', 'missing'), { CORPO: ['produzir', 100, 60], MOLA: ['comprar', 100, 0], ESFERA: ['comprar', 300, 200], LATAO: ['comprar', 3, 2] });
+  assert.deepEqual([result.undefined, result.without], [[], []]);
+});
+
+test('materiais: OPs em aberto usam o estoque antes do novo pedido', () => {
+  const graph = buildBomGraph([line('CON', 'MOLA', '2')]), items = book(item('CON', 0), item('MOLA', 100));
+  const open = [{ id: 'CON', quantity: 45 }], now = buildMaterials({ entries: [{ id: 'CON', quantity: 10 }], open, graph, items });
+  assert.deepEqual(pick(now, 'need', 'reserved', 'missing'), { MOLA: [20, 90, 10] });
+  assert.deepEqual(pick(buildMaterials({ entries: [], open, graph, items }), 'need', 'missing'), { MOLA: [90, 0] });
+});
+
+test('materiais: componente pedido junto, compartilhado, comprado pronto e com saldo negativo', () => {
+  const graph = buildBomGraph([line('MANG', 'BULBO', '1'), line('MANG', 'CON', '2'), line('CON', 'MOLA', '1'), line('BULBO', 'MOLA', '1'), line('MANG', 'RV', '1'), line('RV', 'MOLA', '9')]);
+  const items = book(item('MANG', 0), item('BULBO', 0), item('CON', -500), item('RV', 0, { resale: true }), item('MOLA', null));
+  const result = buildMaterials({ entries: [{ id: 'MANG', quantity: 10 }, { id: 'BULBO', quantity: 10 }], open: [], graph, items });
+  // 10 bulbos do próprio pedido + 20 conectores; a revenda não abre a lista dela e o saldo negativo conta como zero.
+  assert.deepEqual(pick(result, 'kind', 'need', 'missing'), { BULBO: ['produzir', 10, 0], CON: ['produzir', 20, 20], RV: ['comprar', 10, 10], MOLA: ['comprar', 30, 30] });
+});
+
+test('BOM: vínculo repetido por família conta uma vez; sem quantidade, divergente ou em revisão vira consumo não informado', () => {
+  const graph = buildBomGraph([line('A', 'X', '2'), line('A', 'X', '2.0000', { family: 'F2' }), line('A', 'Y', null), line('A', 'Z', '1'), line('A', 'Z', '3', { family: 'F2' }), line('A', 'W', '4', { link_status: 'review' }), line('A', 'V', '1'), line('A', 'V', '2'), line('A', 'N', '7', { link_status: 'inactive' })]);
+  const result = buildMaterials({ entries: [{ id: 'A', quantity: 5 }, { id: 'SEM', quantity: 1 }], open: [], graph, items: book(...['A', 'X', 'Y', 'Z', 'W', 'V', 'N', 'SEM'].map(id => item(id, 0))) });
+  assert.deepEqual(pick(result, 'need'), { X: [10], V: [15] });
+  assert.deepEqual(result.undefined.map(edge => [edge.childId, edge.hint, edge.conflict]), [['Y', null, false], ['Z', 1, true], ['W', 4, false]]);
+  assert.deepEqual(result.without.map(entry => entry.id), ['SEM']);
+});
+
+test('BOM: unidade diferente não é comparada e ciclo não trava', () => {
+  assert.deepEqual([unitFactor('UN', 'PÇ'), unitFactor('g', 'Kg'), unitFactor('MM', 'MT'), unitFactor('M', 'KG'), unitFactor(null, 'KG')], [1, 0.001, 0.001, null, 1]);
+  const graph = buildBomGraph([line('A', 'B', '2', { unit: 'M' }), line('B', 'A', '1')]);
+  const [row] = buildMaterials({ entries: [{ id: 'A', quantity: 3 }], open: [], graph, items: book(item('A', 0), item('B', 9, { unit: 'KG' })) }).items;
+  assert.deepEqual([row.id, row.need, row.unit, row.comparable, row.missing], ['B', 6, 'M', false, null]);
+});

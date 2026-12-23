@@ -5,7 +5,7 @@ import { CatalogError } from './product-catalog.js';
 import { TINY_STOCK_METRICS, attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { tinyImportFields } from './tiny-import-policy.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
-import { HELICE_LINE_TYPES, saveSupplyAverages } from './supply-program.js';
+import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
 
 // Atualizar PCP (decisão do responsável em 22/12/2026): duas planilhas, sempre juntas.
 //  - Tiny (Necessidade de compra): Código (SKU) e Estoque físico. A Média mensal, quando vem preenchida, vale só para
@@ -57,6 +57,12 @@ export function parseTinyAverages(buffer) {
   const averages = new Map();
   for (const row of rows.slice(1)) if (!blank(row[sku]) && validQuantity(row[column]) && row[column] >= 0) averages.set(skuKey(row[sku]), row[column]);
   return [...averages.values()].some(value => value > 0) ? averages : null;
+}
+
+// Unidade de cada item no Tiny, para comparar o consumo da BOM com o saldo dos suprimentos.
+export function parseTinyUnits(buffer) {
+  const { rows, sku } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.'), headers = (rows[0] ?? []).map(headerKey), column = headers.findIndex(title => ['un', 'unidade'].includes(title));
+  return new Map(column < 0 ? [] : rows.slice(1).filter(row => !blank(row[sku]) && !blank(row[column])).map(row => [skuKey(row[sku]), String(row[column]).trim().toUpperCase().slice(0, 20)]));
 }
 
 // Uma linha por produto; se o SKU se repetir, as quantidades são somadas.
@@ -151,10 +157,12 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       result.updated++;
     }
     // Média dos suprimentos: grava junto com o estoque; sem média no arquivo, a última continua valendo.
-    let averages = null;
+    let averages = null, units = null;
     if (sales && scope === 'all') {
       const parsed = parseTinyAverages(buffer);
-      averages = parsed && Object.fromEntries(catalog.filter(product => product.status === 'active' && !HELICE_LINE_TYPES.includes(product.item_type) && parsed.has(product.primary_sku_normalized))
+      const supplies = catalog.filter(product => product.status === 'active' && !HELICE_LINE_TYPES.includes(product.item_type)), byUnit = parseTinyUnits(buffer);
+      units = Object.fromEntries(supplies.filter(product => byUnit.has(product.primary_sku_normalized)).map(product => [product.primary_sku, byUnit.get(product.primary_sku_normalized)]));
+      averages = parsed && Object.fromEntries(supplies.filter(product => parsed.has(product.primary_sku_normalized))
         .map(product => [product.primary_sku, parsed.get(product.primary_sku_normalized)]));
       result.supplyAverages = averages ? Object.keys(averages).length : null;
     }
@@ -167,6 +175,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     }
     const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify(result)]);
     if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);
+    if (units && Object.keys(units).length) await saveSupplyUnits(client, units, actor);
     if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated };
     return result;
   });

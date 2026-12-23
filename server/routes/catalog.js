@@ -6,8 +6,9 @@ import { saveCapacity } from '../production-forecast.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
-import { getSupplyAnalysis, getSupplyOrders } from '../supply-analysis.js';
-import { cancelSupplyLine, importSupplySheet, receiveSupplyLine, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
+import { getSupplyMaterials, saveBomConsumption } from '../supply-materials.js';
+import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply-analysis.js';
+import { cancelSupplyLine, importSupplySheet, receiveSupplyLine, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
@@ -111,12 +112,18 @@ for (const preview of [true, false]) {
     try { const { buffer, fileName, expectedPlan } = fileBody(req); res.json({ ok: true, ...await importSupplySheet(buffer, { actor: actor(req), fileName, preview, expectedPlan }) }); } catch (error) { reply(error, res, next); }
   });
 }
-for (const [method, path, action] of [['post', 'orders', sendSupplyOrder], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
+router.get('/analysis/suprimentos/received', async (_req, res, next) => {
+  try { res.json({ ok: true, ...await getSupplyReceipts() }); } catch (error) { reply(error, res, next); }
+});
+router.post('/analysis/suprimentos/materials', async (req, res, next) => {
+  try { res.json({ ok: true, ...await getSupplyMaterials(req.body) }); } catch (error) { reply(error, res, next); }
+});
+for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['post', 'orders', sendSupplyOrder], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
   router[method]('/analysis/suprimentos/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
-for (const [path, action] of [['receive', receiveSupplyLine], ['cancel', cancelSupplyLine]]) {
+for (const [path, action] of [['receive', receiveSupplyLine], ['cancel', cancelSupplyLine], ['due', saveSupplyDue]]) {
   router.post('/analysis/suprimentos/orders/:id/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
