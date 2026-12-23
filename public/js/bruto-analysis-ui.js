@@ -145,10 +145,10 @@ async function renderBrutoAnalysis() {
     });
     $('ba-rows').innerHTML = sorted(rows).map(row => {
       const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
-      // NR cadastrado: botão sempre disponível; com sugestão, já mostra a quantidade.
-      const action = row.supplier ? (row.registered && !row.issue ? '<button class="secondary" data-bruto-po="' + escapeHtml(row.key) + '">' + (row.need > 0 ? 'Gerar OC de ' + brutoPieces(row.need) : 'Gerar OC') + '</button>' : infoIcon(row.issue, 'Pendência', 'warn'))
+      // NR cadastrado: botão sempre disponível. A quantidade sugerida está na coluna ao lado e já vem preenchida.
+      const action = row.supplier ? (row.registered && !row.issue ? '<button class="secondary" data-bruto-po="' + escapeHtml(row.key) + '" aria-label="Gerar OC de ' + (row.need > 0 ? brutoPieces(row.need) + ' ' : '') + escapeHtml(row.sku) + '">Gerar OC</button>' : infoIcon(row.issue, 'Pendência', 'warn'))
         : row.need > 0 && row.registered && !row.issue
-        ? '<button class="secondary" data-bruto-op="' + escapeHtml(row.product_id) + '" data-quantity="' + row.need + '">Abrir OP de ' + brutoPieces(row.need) + '</button>'
+        ? '<button class="secondary" data-bruto-op="' + escapeHtml(row.product_id) + '" data-quantity="' + row.need + '" aria-label="Abrir OP de ' + brutoPieces(row.need) + ' ' + escapeHtml(row.sku) + '">Abrir OP</button>'
         : row.need > 0 ? infoIcon(row.issue, 'Pendência', 'warn') : '';
       const parts = [[row.physical, 'saldo'], [row.polishing, 'polimento']].filter(([value]) => value > 0);
       const stockTip = parts.length > 1 ? parts.map(([value, label]) => label + ' ' + brutoPieces(value)).join(' · ') : '';
@@ -161,7 +161,7 @@ async function renderBrutoAnalysis() {
         + '<td class="stock-number"><span class="pb-rank">' + row.priority + '</span></td>'
         + '<td class="ba-name"><strong>' + escapeHtml(row.sku) + '</strong>' + tags + infoIcon(row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + row.sku) + '</td>'
         + '<td class="stock-number">' + brutoPieces(row.stock) + infoIcon(stockTip, 'Composição do estoque') + '</td>'
-        + '<td class="stock-number">' + brutoPieces(row.supplier ? row.on_order : row.casting) + (row.own_production && row.casting && ligaOf.get(row.sku)?.casting_kg ? '<br><small>' + ligaKg(ligaOf.get(row.sku).casting_kg) + ' de liga</small>' : '') + '</td>'
+        + '<td class="stock-number">' + brutoPieces(row.supplier ? row.on_order : row.casting) + (row.own_production && row.casting && ligaOf.get(row.sku)?.casting_kg ? infoIcon('Vai consumir ' + ligaKg(ligaOf.get(row.sku).casting_kg) + ' de liga.', 'Liga de ' + row.sku) : '') + '</td>'
         + '<td class="stock-number">' + brutoPieces(row.monthly) + infoIcon(averageTip, 'Origem da média') + '</td>'
         + '<td class="stock-number"><strong>' + brutoMonths(row.coverage) + '</strong></td>'
         + '<td class="stock-number">' + brutoMonths(row.virtual_coverage) + '</td>'

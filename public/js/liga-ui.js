@@ -13,13 +13,16 @@ function ligaWarnings(liga) {
 }
 const ligaProductionTip = 'Peças das OPs em Produzindo fundido × peso de liga por peça. As que já passaram para o polimento saíram do estoque.';
 
+// Na Análise de Brutos a liga ocupa uma linha só; detalhes e avisos ficam nos ícones e na janela de previsão.
 function ligaPanelMarkup(liga) {
-  const short = liga.after_production_kg !== null && liga.after_production_kg < 0;
-  return '<section class="card lg-panel" aria-label="Liga de alumínio"><header><h2>Liga de alumínio</h2><div><button type="button" id="lg-in">Dar entrada</button>' + (liga.stock_kg === null ? '<button type="button" class="secondary" id="lg-adjust">Ajustar estoque</button>' : '') + '<button type="button" class="secondary" id="lg-open">Previsão de compra</button></div></header>'
-    + '<div class="lg-stats">' + ligaStat('Em estoque', liga.stock_kg === null ? 'Não informado' : ligaTons(liga.stock_kg), 'Entradas menos o que já foi fundido. Muda na entrada, no registro da fundição e no ajuste.')
-    + ligaStat('Em produção vai consumir', ligaTons(liga.production_kg), ligaProductionTip)
-    + ligaStat(short ? 'Falta para a produção' : 'Sobra depois da produção', ligaTons(liga.after_production_kg === null ? null : Math.abs(liga.after_production_kg)), 'Estoque menos o que está em produção vai consumir.', short ? ' lg-short' : '') + '</div>'
-    + ligaWarnings(liga) + '</section>';
+  const known = liga.stock_kg !== null, short = known && liga.after_production_kg < 0;
+  const item = (label, value, tip, tone = '') => '<span class="lg-item' + tone + '">' + label + ' <strong>' + value + '</strong>' + infoIcon(tip, 'Liga: ' + label) + '</span>';
+  return '<section class="lg-strip" aria-label="Liga de alumínio"><h2>Liga</h2>'
+    + (known ? item('Estoque', ligaTons(liga.stock_kg), 'Entradas menos o que já foi fundido. Muda na entrada, no registro da fundição e no ajuste.') : '<button type="button" class="lg-link" id="lg-adjust">Informar estoque</button>')
+    + item('Produção consome', ligaTons(liga.production_kg), ligaProductionTip)
+    + (known ? item(short ? 'Falta' : 'Sobra', ligaTons(Math.abs(liga.after_production_kg)), 'Estoque menos o que está em produção vai consumir.', short ? ' lg-short' : '') : '')
+    + (liga.without_weight.length ? infoIcon('Sem peso cadastrado, fora da conta: ' + liga.without_weight.join(', ') + '. Informe em Previsão de compra → Pesos por peça.', 'Peso de liga pendente', 'warn') : '')
+    + '<span class="lg-actions"><button type="button" class="lg-link" id="lg-in">Dar entrada</button><button type="button" class="lg-link" id="lg-open">Previsão de compra</button></span></section>';
 }
 function bindLigaPanel(liga) {
   $('lg-in').onclick = () => openLigaEntry(liga);
