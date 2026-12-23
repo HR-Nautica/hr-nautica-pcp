@@ -54,5 +54,17 @@ Pedido do responsável: separar a produção de hélices da produção de suprim
 - **Hélices**: Análise de Produção (Hélices, Brutos, Buchas) e Ordens de Produção (Quadro de prioridades, Hélices, Brutos, Buchas).
 - **Suprimentos**: Análise de Produção e Ordens de Produção dos demais produtos. Substitui as telas vazias de Componentes.
 - **Estoque e Compras**: a antiga categoria Suprimentos (Estoque Geral, Atualizar PCP, Ordens de Compra).
-- Análise de Suprimentos (`GET /api/catalog/analysis/suprimentos`, `server/supply-analysis.js`): somente leitura; todo produto ativo cujo tipo não é Hélice usinada, Hélice bruta nem Bucha. Livre = físico − vendido.
-- **Em aberto** (não presumir): quais itens são produzidos aqui, etapas, consumo de material, crédito em estoque e fonte da média mensal. O Tiny e a PCP_18.12.26 não trazem média desses itens; por isso não há cobertura, sugestão nem OP.
+- Análise de Suprimentos (`GET /api/catalog/analysis/suprimentos`, `server/supply-analysis.js`): todo produto ativo cujo tipo não é Hélice usinada, Hélice bruta nem Bucha. Livre = físico − vendido.
+- **Em aberto** (não presumir): etapas internas, consumo de material e crédito em estoque da produção de suprimentos.
+
+### Programação de suprimentos (`server/supply-program.js`)
+
+Reproduz a planilha "Necessidade PCP … Suprimentos", conferida item a item (630 itens, sem diferença).
+
+- **Planilha** (Análise → Enviar planilha, com conferência antes de gravar): abas NECESSIDADE PCP (itens até "ITENS PARA INATIVAR" e responsável em Fornecedor Padrão), media mensal, Juntas, EntradasPrevistas e Config. Grava `hrn_suprimentos_programa_v1`. Os pedidos em aberto, o estoque secundário e a numeração só entram enquanto nada foi registrado no sistema; depois, `hrn_suprimentos_pedidos_v1` é do ERP.
+- **Produzido × revenda**: nome terminado em "- RV" é revenda (compra, embala e revende); os demais são produzidos. O responsável é informação separada.
+- **Contas**: livre = físico − vendido; virtual = livre + em pedido; comprar = meses × média − virtual (mínimo 0), sugestão arredondada para cima; PRIO = −1 se livre negativo, 4 se média menor que 1, senão livre ÷ média. Ordem: maior comprar, depois menor PRIO. Meses: 3 da planilha, alterável na tela.
+- **Pedido**: numeração 010/26 em sequência por ano. Kit de juntas vira o pedido das peças, usando antes o estoque secundário; "em pedido" do kit é quantos kits as peças completam.
+- **Recebimento**: parcial mantém o restante; a mais encerra a linha. **Não altera estoque físico**, que continua vindo do Tiny pelo Atualizar PCP. Cancelar sem recebimento devolve o estoque secundário usado.
+- Registros com `requestId` (não duplicam) e no `audit_log`: SUP_PLANILHA, SUP_CARGA, SUP_ENVIAR, SUP_RECEBER, SUP_CANCELAR, SUP_JUNTAS, SUP_COBERTURA.
+- **Impressão**: listas como os PDFs da planilha; "Danilo e Montagem" sai na lista do Danilo e na da Sheila.

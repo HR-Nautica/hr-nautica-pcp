@@ -363,14 +363,32 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 @media (max-width: 700px) { .lg-strip ~ .ba-table-wrap .row-actions button { min-height: 44px; } .lg-actions { margin-left: 0; } .lg-link { min-height: 44px; } }
 
 /* Suprimentos: produtos fora da linha de hélices */
-.sp-summary { gap: 10px; margin-bottom: 10px; }
-.sp-summary .stock-stat { padding: 8px 14px; }
 .sp-toolbar { margin-bottom: 10px; padding: 8px 14px; }
 .sp-toolbar label { margin: 0; }
-.sp-table .ba-table { min-width: 720px; }
-.sp-table .ba-table th, .sp-table .ba-table td { padding: 7px 10px; }
-.sp-table .sp-item { min-width: 260px; }
-.sp-table .sp-item strong { white-space: normal; }
+.app .sp-table .ba-table { min-width: 820px; }
+.app .sp-table .ba-table th, .app .sp-table .ba-table td { padding: 5px 6px; }
+.sp-table .ba-table th { font-size: 11px; letter-spacing: 0; white-space: normal; line-height: 1.25; }
+.app .sp-table .sp-who { white-space: normal; font-size: 13px; }
+.sp-table .row-actions .lg-link { padding-inline: 4px; }
+.sp-toolbar .ba-bar { gap: 8px 10px; }
+.sp-toolbar .ba-search { flex: 1 1 130px; }
+.sp-toolbar select { padding-right: 24px; max-width: 170px; }
+.sp-table .stock-number strong { display: inline; }
+.sp-toolbar .ba-count { flex: 0 0 auto; }
+.sp-table .po-qty { width: 70px; min-height: 34px; padding: 4px 8px; }
+.sp-table .sp-low { color: #fbbf24; }
+.sp-table .row-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+.sp-tag { font-weight: 600; }
+.sp-produzido { color: #6cb8ff; }
+.sp-revenda { color: #c4a6ff; }
+.sp-toolbar .sp-months input { width: 64px; padding-inline: 8px; }
+.sp-confirm { max-height: 46vh; overflow: auto; }
+.sp-confirm .ba-table { min-width: 0; }
+.sp-confirm .po-qty { width: 92px; }
+.sp-history { margin-top: 14px; }
+@media (max-width: 700px) { .sp-table .row-actions button, .sp-table .po-qty { min-height: 44px; } }
+.app .sp-table .sp-item { width: 34%; min-width: 220px; white-space: normal; overflow-wrap: anywhere; }
+.app .sp-table .sp-item strong { display: block; white-space: normal; font-size: 13px; line-height: 1.25; }
 .sp-table .sp-short .stock-number strong { color: #ff9aa4; }
 .sp-more { margin-top: 12px; }
 .sp-orders { padding: 32px 20px; text-align: center; }

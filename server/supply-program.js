@@ -1,0 +1,252 @@
+import { createHash, randomUUID } from 'node:crypto';
+import XLSX from 'xlsx';
+import { transaction } from './database.js';
+import { CatalogError } from './product-catalog.js';
+
+// Programação de suprimentos (23/12/2026), com as regras da planilha "Necessidade PCP … Suprimentos":
+// itens programados, responsável, média mensal, kits de juntas e pedidos em aberto. O estoque físico continua vindo só do Atualizar PCP.
+export const SUPPLY_PROGRAM_KEY = 'hrn_suprimentos_programa_v1', SUPPLY_ORDERS_KEY = 'hrn_suprimentos_pedidos_v1';
+const LOCK = "SELECT pg_advisory_xact_lock(hashtext('suprimentos-v1'))";
+const MAX_HISTORY = 500, MAX_QUANTITY = 1e6, DEFAULT_MONTHS = 3;
+const round = value => Math.round(Number(value) * 1000) / 1000;
+export const supplySku = value => String(value ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+// Na planilha, o nome terminado em "- RV" marca a revenda (compra, embala e revende); sem a marca, é produzido.
+export const supplyOrigin = description => /-\s*RV\s*$/i.test(String(description ?? '')) ? 'revenda' : 'produzido';
+
+// ---------- Leitura da planilha ----------
+const label = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const amount = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
+const words = (value, max = 200) => String(value ?? '').trim().slice(0, max);
+function serialDate(value) {
+  const date = typeof value === 'number' && value > 0 ? XLSX.SSF.parse_date_code(value) : null;
+  return date ? `${date.y}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}` : null;
+}
+function readTable(book, sheet, required) {
+  const name = book.SheetNames.find(item => label(item) === label(sheet));
+  if (!name) throw new CatalogError(`A planilha precisa da aba "${sheet}".`);
+  const rows = XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, defval: null, raw: true });
+  const start = rows.slice(0, 15).findIndex(row => required.every(title => row.some(cell => label(cell) === label(title))));
+  if (start < 0) throw new CatalogError(`Aba "${name}": não encontrei as colunas ${required.join(', ')}.`);
+  const header = rows[start].map(label);
+  return { rows: rows.slice(start + 1), top: rows.slice(0, start), get: (row, title) => { const at = header.indexOf(label(title)); return at < 0 ? null : row[at] ?? null; } };
+}
+
+export function parseSupplySheet(buffer) {
+  let book;
+  try { book = XLSX.read(buffer, { type: 'buffer', cellFormula: false }); }
+  catch { throw new CatalogError('Não foi possível ler a planilha. Envie o arquivo .xlsx ou .xlsm original.'); }
+  const need = readTable(book, 'NECESSIDADE PCP', ['Produto', 'Código (SKU)', 'Fornecedor Padrão']);
+  const items = [], seen = new Set();
+  for (const row of need.rows) {
+    if (row.some(cell => label(cell) === 'itens para inativar')) break;
+    const sku = words(need.get(row, 'Código (SKU)')), key = supplySku(sku), description = words(need.get(row, 'Produto'));
+    if (!key || !description || seen.has(key)) continue;
+    seen.add(key);
+    items.push({ sku, description, unit: words(need.get(row, 'Un'), 20).toUpperCase() || null, responsible: words(need.get(row, 'Fornecedor Padrão'), 60).toUpperCase() || null });
+  }
+  if (!items.length) throw new CatalogError('A aba "NECESSIDADE PCP" não tem itens.');
+  const months = need.top.flatMap(row => row.map((cell, at) => label(cell).startsWith('cobertura') ? amount(row.slice(at + 1).find(value => amount(value) !== null)) : null)).find(value => value > 0) ?? DEFAULT_MONTHS;
+
+  const averageSheet = book.SheetNames.find(item => label(item).startsWith('media mensal'));
+  if (!averageSheet) throw new CatalogError('A planilha precisa da aba "media mensal".');
+  const average = readTable(book, averageSheet, ['Código (SKU)', 'Média mensal']), averages = {};
+  for (const row of average.rows) {
+    const key = supplySku(average.get(row, 'Código (SKU)')), value = amount(average.get(row, 'Média mensal'));
+    if (key && value > 0 && !Object.hasOwn(averages, key)) averages[key] = round(value);
+  }
+
+  // Kit = código com mais de uma peça na aba Juntas, como a coluna "É kit?". O pedido do kit vira o pedido das peças.
+  const kitTable = readTable(book, 'Juntas', ['KIT', 'Código (SKU)', 'Qtde por kit']), kits = {}, secondary = {};
+  for (const row of kitTable.rows) {
+    const kit = supplySku(kitTable.get(row, 'KIT')), sku = words(kitTable.get(row, 'Código (SKU)'));
+    if (!kit || !sku) continue;
+    (kits[kit] ??= []).push({ sku, description: words(kitTable.get(row, 'Produto')), per_kit: Math.max(1, amount(kitTable.get(row, 'Qtde por kit')) ?? 1) });
+    const spare = amount(kitTable.get(row, 'Estoque secundario'));
+    if (spare > 0) secondary[supplySku(sku)] = spare;
+  }
+  for (const kit of Object.keys(kits)) if (kits[kit].length < 2) delete kits[kit];
+  const parts = new Set(Object.values(kits).flat().map(part => supplySku(part.sku)));
+  for (const key of Object.keys(secondary)) if (!parts.has(key)) delete secondary[key];
+
+  const open = readTable(book, 'EntradasPrevistas', ['Código (SKU)', 'Qtde', 'Local/Forn.']), lines = [];
+  for (const row of open.rows) {
+    const sku = words(open.get(row, 'Código (SKU)')), pending = amount(open.get(row, 'QTDE PENDENTE')) ?? amount(open.get(row, 'Qtde'));
+    if (!sku || !(pending > 0)) continue;
+    lines.push({ order: words(open.get(row, 'Nº PEDIDO'), 20) || null, sku, description: words(open.get(row, 'Descrição')), unit: words(open.get(row, 'UN'), 20).toUpperCase() || null,
+      responsible: words(open.get(row, 'Local/Forn.'), 60).toUpperCase() || null, kit: supplySku(open.get(row, 'KIT ORIGEM')) || null, stock_used: Math.max(0, amount(open.get(row, 'ESTOQUE USADO')) ?? 0),
+      ordered: Math.max(pending, amount(open.get(row, 'QTDE PEDIDA')) ?? 0), pending, date: serialDate(open.get(row, 'DATA PEDIDO')), due: serialDate(open.get(row, 'DATA ENTREGA')) });
+  }
+  const sequence = lines.reduce((last, line) => { const match = /^(\d{1,6})\/(\d{2})$/.exec(line.order ?? ''); return match && (match[2] > last.year || match[2] === last.year && Number(match[1]) > last.last) ? { year: match[2], last: Number(match[1]) } : last; }, { year: '', last: 0 });
+  const config = book.SheetNames.find(item => label(item) === 'config');
+  for (const row of config ? XLSX.utils.sheet_to_json(book.Sheets[config], { header: 1, defval: null }) : []) {
+    const match = label(row[0]).startsWith('ultimo no pedido') || label(row[0]).startsWith('ultimo nº pedido') ? /^(\d{1,6})\/(\d{2})$/.exec(String(row[1] ?? '').trim()) : null;
+    if (match && (match[2] > sequence.year || match[2] === sequence.year && Number(match[1]) > sequence.last)) Object.assign(sequence, { year: match[2], last: Number(match[1]) });
+  }
+  return { items, averages, months, kits, secondary, lines, sequence };
+}
+
+// ---------- Estado ----------
+export async function readSupplyState(client) {
+  const rows = (await client.query('SELECT key,value,version FROM public.app_state WHERE key=ANY($1::text[])', [[SUPPLY_PROGRAM_KEY, SUPPLY_ORDERS_KEY]])).rows;
+  const read = key => { const row = rows.find(item => item.key === key); return row ? { ...JSON.parse(row.value), version: Number(row.version) } : null; };
+  return { program: read(SUPPLY_PROGRAM_KEY), orders: read(SUPPLY_ORDERS_KEY) ?? { version: 0, native: false, sequence: { year: '', last: 0 }, secondary: {}, lines: [], history: [], requests: [] } };
+}
+const validActor = actor => { if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.'); };
+const validRequest = value => { if (!/^[a-f0-9]{32}$/.test(String(value ?? ''))) throw new CatalogError('Identificador da solicitação inválido.'); return String(value); };
+const validQuantity = (value, name) => { if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_QUANTITY) throw new CatalogError(`${name}: informe uma quantidade inteira, de 1 a 1.000.000.`); return value; };
+async function save(client, key, value, action, payload, actor) {
+  const { version: _version, ...data } = value;
+  const { version } = (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [key, JSON.stringify(data)])).rows[0];
+  await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [key, action, version, JSON.stringify(payload), actor]);
+}
+// Toda gravação de pedido: uma por vez, idempotente pelo requestId, com o histórico completo no audit_log.
+async function change(input, actor, action, apply) {
+  validActor(actor);
+  const requestId = validRequest(input?.requestId), hash = createHash('sha256').update(JSON.stringify([action, actor, { ...input, requestId: null }])).digest('hex');
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { program, orders } = await readSupplyState(client), previous = orders.requests.find(item => item.id === requestId);
+    if (previous) {
+      if (previous.hash !== hash) throw new CatalogError('Identificador já usado em outro registro.', 'SUPPLY_REQUEST_CONFLICT', 409);
+      return { ...previous.result, idempotent: true };
+    }
+    const result = apply({ program, orders, at: new Date().toISOString() });
+    orders.native = true;
+    orders.requests = [{ id: requestId, hash, result }, ...orders.requests].slice(0, 100);
+    orders.history = orders.history.slice(0, MAX_HISTORY);
+    await save(client, SUPPLY_ORDERS_KEY, orders, action, { ...input, result }, actor);
+    return { ...result, idempotent: false };
+  });
+}
+
+// ---------- Importação ----------
+// Médias, itens, responsáveis e kits são atualizados sempre. Os pedidos em aberto só vêm da planilha enquanto nada foi registrado aqui.
+export async function importSupplySheet(buffer, { actor, fileName, preview = true, expectedPlan } = {}) {
+  validActor(actor);
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new CatalogError('Arquivo vazio.');
+  const parsed = parseSupplySheet(buffer), fileHash = createHash('sha256').update(buffer).digest('hex'), name = words(fileName) || 'planilha';
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { program, orders } = await readSupplyState(client), withOrders = !orders.native;
+    const planToken = createHash('sha256').update([fileHash, program?.version ?? 0, orders.version].join('|')).digest('hex');
+    const known = new Set((await client.query('SELECT primary_sku FROM public.master_items')).rows.map(row => supplySku(row.primary_sku)));
+    const summary = { fileName: name, planToken, items: parsed.items.length, made: parsed.items.filter(item => supplyOrigin(item.description) === 'produzido').length,
+      resale: parsed.items.filter(item => supplyOrigin(item.description) === 'revenda').length, averages: Object.keys(parsed.averages).length, months: program?.target_months ?? parsed.months, kits: Object.keys(parsed.kits).length,
+      openLines: parsed.lines.length, withOrders, nextOrder: withOrders ? nextNumber(parsed.sequence, new Date()).number : null, unknown: parsed.items.filter(item => !known.has(supplySku(item.sku))).map(item => ({ sku: item.sku, description: item.description })) };
+    if (preview) return summary;
+    if (planToken !== expectedPlan) throw new CatalogError('Os dados mudaram desde a conferência. Analise a planilha novamente.', 'SUPPLY_IMPORT_STALE', 409);
+    const source = { file_name: name, file_hash: fileHash, imported_by: actor, imported_at: new Date().toISOString() };
+    await save(client, SUPPLY_PROGRAM_KEY, { ...source, target_months: summary.months, items: parsed.items, averages: parsed.averages, kits: parsed.kits }, 'SUP_PLANILHA', { ...source, items: summary.items, averages: summary.averages }, actor);
+    if (withOrders) await save(client, SUPPLY_ORDERS_KEY, { ...orders, sequence: parsed.sequence, secondary: parsed.secondary, lines: parsed.lines.map(line => ({ id: randomUUID(), ...line })) }, 'SUP_CARGA', { ...source, lines: parsed.lines, secondary: parsed.secondary }, actor);
+    return summary;
+  });
+}
+
+// ---------- Contas da planilha ----------
+// Kit pedido em peças: entram os kits que as peças pendentes completam (coluna "Kits possíveis").
+export function incomingBySku(lines, kits = {}) {
+  const loose = new Map(), parts = new Map();
+  for (const line of lines) {
+    const key = supplySku(line.sku);
+    if (!line.kit) loose.set(key, round((loose.get(key) ?? 0) + line.pending));
+    else { const id = line.kit + '|' + key, part = parts.get(id) ?? { pending: 0, used: 0 }; part.pending += line.pending; part.used += line.stock_used ?? 0; parts.set(id, part); }
+  }
+  for (const [kit, components] of Object.entries(kits)) {
+    const possible = components.map(part => ({ part, sum: parts.get(kit + '|' + supplySku(part.sku)) })).filter(item => item.sum).map(({ part, sum }) => Math.floor((sum.pending + sum.used) / part.per_kit));
+    if (possible.length) loose.set(kit, round((loose.get(kit) ?? 0) + Math.min(...possible)));
+  }
+  return loose;
+}
+// Comprar = meses × média − (físico − vendido + pedidos), arredondado para cima. PRIO = livre ÷ média; menos de 1 por mês fica 4.
+export function supplyNeed({ physical, sold, incoming, monthly, months }) {
+  if (physical === null || sold === null) return { free: null, virtual: null, coverage: null, coverage_incoming: null, buy: null, priority: null };
+  const free = round(physical - sold), virtual = round(free + incoming), buy = Math.max(0, round(months * monthly - virtual));
+  return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: monthly ? round(virtual / monthly) : null, buy,
+    priority: free < 0 ? -1 : monthly < 1 ? 4 : Math.trunc(round(free / monthly * 10)) / 10 };
+}
+
+// ---------- Pedidos ----------
+export function nextNumber(sequence, now) {
+  const year = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', year: '2-digit' }).format(now), last = sequence.year === year ? sequence.last + 1 : 1;
+  return { sequence: { year, last }, number: String(last).padStart(3, '0') + '/' + year };
+}
+const today = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date(at));
+
+export function buildSupplyOrder({ program, orders, entries, at }) {
+  if (!program) throw new CatalogError('Envie primeiro a planilha de suprimentos.');
+  const items = new Map(program.items.map(item => [supplySku(item.sku), item])), { sequence, number } = nextNumber(orders.sequence, new Date(at));
+  const secondary = { ...orders.secondary }, lines = [], used = [];
+  for (const { sku, quantity } of entries) {
+    const key = supplySku(sku), item = items.get(key), kit = program.kits[key];
+    if (!item) throw new CatalogError(`${sku}: item fora da programação de suprimentos.`);
+    const base = { order: number, date: today(at), due: null };
+    if (!kit) { lines.push({ id: randomUUID(), ...base, sku: item.sku, description: item.description, unit: item.unit, responsible: item.responsible, kit: null, stock_used: 0, ordered: quantity, pending: quantity }); continue; }
+    // Kit: usa primeiro o estoque secundário de cada peça e pede só o que falta.
+    for (const part of kit) {
+      const partKey = supplySku(part.sku), need = quantity * part.per_kit, take = Math.min(secondary[partKey] ?? 0, need), owner = items.get(partKey) ?? items.get(partKey.replace(/\.$/, '')) ?? item;
+      if (take > 0) { secondary[partKey] = round(secondary[partKey] - take); used.push({ sku: part.sku, quantity: take }); }
+      if (need - take > 0) lines.push({ id: randomUUID(), ...base, sku: part.sku, description: part.description, unit: owner.unit, responsible: owner.responsible, kit: key, stock_used: take, ordered: round(need - take), pending: round(need - take) });
+    }
+  }
+  return { number, sequence, secondary, lines, used };
+}
+export async function sendSupplyOrder(input, actor) {
+  const list = Array.isArray(input?.lines) ? input.lines : [];
+  if (!list.length || list.length > 700) throw new CatalogError('Marque ao menos um item para enviar.');
+  const entries = list.map(line => ({ sku: words(line?.sku), quantity: validQuantity(line?.quantity, words(line?.sku) || 'Item') }));
+  if (new Set(entries.map(entry => supplySku(entry.sku))).size !== entries.length) throw new CatalogError('Item repetido no pedido.');
+  return change({ requestId: input.requestId, lines: entries }, actor, 'SUP_ENVIAR', ({ program, orders, at }) => {
+    const order = buildSupplyOrder({ program, orders, entries, at });
+    Object.assign(orders, { sequence: order.sequence, secondary: order.secondary, lines: [...orders.lines, ...order.lines.map(line => ({ ...line, by: actor }))] });
+    return { number: order.number, lines: order.lines.length, used: order.used };
+  });
+}
+
+const findLine = (orders, id, pending) => {
+  const line = orders.lines.find(item => item.id === id);
+  if (!line) throw new CatalogError('Este pedido já foi concluído ou cancelado. Recarregue a tela.', 'SUPPLY_LINE_GONE', 409);
+  if (line.pending !== pending) throw new CatalogError('A quantidade pendente mudou. Recarregue a tela.', 'SUPPLY_LINE_STALE', 409);
+  return line;
+};
+// Recebimento não mexe no estoque: o físico vem do Tiny no Atualizar PCP. Menos que o pendente mantém o restante em aberto; mais encerra a linha.
+export async function receiveSupplyLine(id, input, actor) {
+  const quantity = validQuantity(input?.quantity, 'Recebido');
+  return change({ requestId: input.requestId, id, pending: input.pending, quantity }, actor, 'SUP_RECEBER', ({ orders, at }) => {
+    const line = findLine(orders, id, input.pending), left = Math.max(0, round(line.pending - quantity));
+    orders.history = [{ type: 'recebido', at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left }, ...orders.history];
+    if (left) line.pending = left; else orders.lines = orders.lines.filter(item => item !== line);
+    return { sku: line.sku, quantity, left };
+  });
+}
+export async function cancelSupplyLine(id, input, actor) {
+  return change({ requestId: input?.requestId, id, pending: input?.pending }, actor, 'SUP_CANCELAR', ({ orders, at }) => {
+    const line = findLine(orders, id, input.pending), key = supplySku(line.sku);
+    // Sem nenhum recebimento, as peças separadas do estoque secundário voltam para ele.
+    if (line.stock_used && line.pending === line.ordered) orders.secondary[key] = round((orders.secondary[key] ?? 0) + line.stock_used);
+    orders.history = [{ type: 'cancelado', at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity: 0, left: 0 }, ...orders.history];
+    orders.lines = orders.lines.filter(item => item !== line);
+    return { sku: line.sku, cancelled: line.pending };
+  });
+}
+export async function saveSupplySecondary(input, actor) {
+  const entries = Object.entries(input?.stock ?? {}).map(([sku, value]) => [supplySku(sku), value]);
+  if (!entries.length || entries.some(([, value]) => !Number.isSafeInteger(value) || value < 0 || value > MAX_QUANTITY)) throw new CatalogError('Informe quantidades inteiras, a partir de zero.');
+  return change({ requestId: input.requestId, stock: Object.fromEntries(entries) }, actor, 'SUP_JUNTAS', ({ program, orders }) => {
+    const parts = new Set(Object.values(program?.kits ?? {}).flat().map(part => supplySku(part.sku)));
+    if (entries.some(([sku]) => !parts.has(sku))) throw new CatalogError('Peça fora dos kits de juntas.');
+    orders.secondary = { ...orders.secondary, ...Object.fromEntries(entries) };
+    return { saved: entries.length };
+  });
+}
+export async function saveSupplyMonths(input, actor) {
+  validActor(actor);
+  const months = input?.months;
+  if (typeof months !== 'number' || !Number.isFinite(months) || months < 0.5 || months > 24) throw new CatalogError('Cobertura: informe de 0,5 a 24 meses.');
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { program } = await readSupplyState(client);
+    if (!program) throw new CatalogError('Envie primeiro a planilha de suprimentos.');
+    await save(client, SUPPLY_PROGRAM_KEY, { ...program, target_months: months }, 'SUP_COBERTURA', { previous: program.target_months, months }, actor);
+    return { months };
+  });
+}
