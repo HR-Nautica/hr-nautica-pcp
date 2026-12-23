@@ -189,12 +189,11 @@ export function incomingBySku(lines, kits = {}) {
   }
   return loose;
 }
-// Comprar = meses × média − (físico − vendido + pedidos), arredondado para cima. PRIO = livre ÷ média; menos de 1 por mês fica 4.
+// Comprar = meses × média − (físico − vendido + pedidos), arredondado para cima.
 export function supplyNeed({ physical, sold, incoming, monthly, months }) {
-  if (physical === null || sold === null) return { free: null, virtual: null, coverage: null, coverage_incoming: null, buy: null, priority: null };
+  if (physical === null || sold === null) return { free: null, virtual: null, coverage: null, coverage_incoming: null, buy: null };
   const free = round(physical - sold), virtual = round(free + incoming), buy = Math.max(0, round(months * monthly - virtual));
-  return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: monthly ? round(virtual / monthly) : null, buy,
-    priority: free < 0 ? -1 : monthly < 1 ? 4 : Math.trunc(round(free / monthly * 10)) / 10 };
+  return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: monthly ? round(virtual / monthly) : null, buy };
 }
 
 // ---------- Pedidos ----------
