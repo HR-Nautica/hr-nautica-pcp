@@ -1,5 +1,5 @@
 import { withConnection } from './database.js';
-import { HELICE_LINE_TYPES, incomingBySku, nextNumber, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
+import { HELICE_LINE_TYPES, incomingBySku, lineOrigin, nextNumber, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 
 // Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
@@ -21,17 +21,18 @@ export function buildSupplyRows(items, { program = null, lines = [], averages = 
     const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months });
     return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, on_order, monthly, ...need,
       buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0, programmed: Boolean(entry), origin: entry ? supplyOrigin(entry) : null,
-      responsible: entry?.responsible ?? null, kit: program?.kits?.[key]?.map(part => ({ sku: part.sku, per_kit: part.per_kit })) ?? null };
-  }).sort(compare);
+      responsible: entry?.responsible ?? null, has_bom: Boolean(item.has_bom), kit: program?.kits?.[key]?.map(part => ({ sku: part.sku, per_kit: part.per_kit })) ?? null };
+  }).sort(compare).map((row, index) => ({ ...row, rank: row.programmed ? index + 1 : null }));
 }
 
-async function readSupplies(client) {
-  const items = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,s.physical_quantity,s.stock_authority
+export async function readSupplies(client) {
+  const items = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,s.physical_quantity,s.stock_authority,
+    EXISTS(SELECT 1 FROM public.product_bom_lines b WHERE b.parent_product_id=i.id AND b.link_status<>'inactive') AS has_bom
     FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
     WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))`, [HELICE_LINE_TYPES])).rows;
   await attachTinyStockMetrics(client, items);
-  const { program, orders, averages } = await readSupplyState(client);
-  return { program, orders, averages, rows: buildSupplyRows(items, { program, lines: orders.lines, averages }) };
+  const { program, orders, averages, units } = await readSupplyState(client);
+  return { program, orders, averages, units, rows: buildSupplyRows(items, { program, lines: orders.lines, averages }) };
 }
 const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, months: program.target_months } : null;
 
@@ -46,10 +47,17 @@ export async function getSupplyAnalysis() {
 // Pedidos em aberto na ordem de prioridade da análise (PRIO2 da planilha). "HR JJY 006." é a peça do kit "HR JJY 006".
 export async function getSupplyOrders() {
   return withConnection(async client => {
-    const { program, orders, rows } = await readSupplies(client), rank = new Map(rows.filter(row => row.programmed).map((row, index) => [supplySku(row.sku), index + 1]));
-    const lines = orders.lines.map(line => ({ ...line, origin: supplyOrigin(line), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
+    const { program, orders, rows } = await readSupplies(client), rank = new Map(rows.map(row => [supplySku(row.sku), row.rank]));
+    const lines = orders.lines.map(line => ({ ...line, origin: lineOrigin(line), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
       .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || String(a.date ?? '').localeCompare(String(b.date ?? '')) || a.description.localeCompare(b.description, 'pt-BR'));
     const parts = new Map(Object.values(program?.kits ?? {}).flat().map(part => [supplySku(part.sku), { sku: part.sku, description: part.description, quantity: orders.secondary[supplySku(part.sku)] ?? 0 }]));
-    return { lines, history: orders.history.slice(0, 50), program: sourceOf(program), secondary: [...parts.values()].sort((a, b) => a.description.localeCompare(b.description, 'pt-BR')) };
+    return { lines, program: sourceOf(program), secondary: [...parts.values()].sort((a, b) => a.description.localeCompare(b.description, 'pt-BR')) };
   });
+}
+
+// Entradas OK: o que chegou, total ou parcial, com os mesmos dias da planilha. Sem data do pedido ou previsão, o campo fica vazio.
+const daysBetween = (from, to) => from && to ? Math.round((Date.parse(to) - Date.parse(from)) / 86400000) : null;
+export const buildSupplyReceipts = history => history.map(item => ({ ...item, origin: lineOrigin(item), partial: item.left > 0, days: daysBetween(item.date, item.day), delay: daysBetween(item.due, item.day) }));
+export async function getSupplyReceipts() {
+  return withConnection(async client => ({ entries: buildSupplyReceipts((await readSupplyState(client)).orders.history) }));
 }

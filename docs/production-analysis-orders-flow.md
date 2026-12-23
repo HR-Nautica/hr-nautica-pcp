@@ -52,7 +52,7 @@ Consultar também `docs/hr-open-decisions.md`, em especial D-001 e D-006. Este r
 Pedido do responsável: separar a produção de hélices da produção de suprimentos (os outros itens).
 
 - **Hélices**: Análise de Produção (Hélices, Brutos, Buchas) e Ordens de Produção (Quadro de prioridades, Hélices, Brutos, Buchas).
-- **Suprimentos**: Análise de Produção e Ordens de Produção dos demais produtos. Substitui as telas vazias de Componentes.
+- **Suprimentos**: Necessidade PCP, Entradas Previstas e Entradas OK (nomes da planilha) dos demais produtos. Substitui as telas vazias de Componentes.
 - **Estoque e Compras**: a antiga categoria Suprimentos (Estoque Geral, Atualizar PCP, Ordens de Compra).
 - Análise de Suprimentos (`GET /api/catalog/analysis/suprimentos`, `server/supply-analysis.js`): todo produto ativo cujo tipo não é Hélice usinada, Hélice bruta nem Bucha. Livre = físico − vendido.
 - **Em aberto** (não presumir): etapas internas, consumo de material e crédito em estoque da produção de suprimentos.
@@ -69,3 +69,16 @@ Reproduz a planilha "Necessidade PCP … Suprimentos", conferida item a item (63
 - **Recebimento**: parcial mantém o restante; a mais encerra a linha. **Não altera estoque físico**, que continua vindo do Tiny pelo Atualizar PCP. Cancelar sem recebimento devolve o estoque secundário usado.
 - Registros com `requestId` (não duplicam) e no `audit_log`: SUP_PLANILHA, SUP_CARGA, SUP_ENVIAR, SUP_RECEBER, SUP_CANCELAR, SUP_JUNTAS, SUP_COBERTURA.
 - **Impressão**: listas como os PDFs da planilha; "Danilo e Montagem" sai na lista do Danilo e na da Sheila.
+
+## Suprimentos: Entradas OK e materiais pela BOM — 23/12/2026
+
+Fluxo da planilha: **Necessidade PCP** (o que produzir/comprar, com prioridade) → **Entradas Previstas** (OPs e OCs em aberto) → **Entradas OK** (o que chegou, total ou parcial).
+
+- Dar entrada não credita estoque: o físico continua vindo do Tiny no Atualizar PCP. Entrada parcial mantém o restante em aberto.
+- Entradas OK guarda as últimas 3.000 linhas em `hrn_suprimentos_pedidos_v1`; o registro completo fica no `audit_log`. A aba "Entradas OK" da planilha entra uma vez.
+- Previsão de entrega por linha (`SUP_PREVISAO`) alimenta "No prazo" e "Atraso".
+- Materiais (`server/supply-materials.js`): necessidade = quantidade × BOM. Componente fabricado aqui desconta o próprio saldo livre e o que está em pedido; só o que falta dele gera necessidade dos materiais dele. Saldo negativo conta como zero. OPs em aberto usam o estoque antes do novo pedido. Nada é reservado nem baixado.
+- Vínculo repetido em várias famílias da importação conta uma vez. Pendente, em revisão, sem quantidade ou com valores divergentes aparece como "consumo não informado"; ao salvar, vira vínculo ativo (`BOM_CONSUMO` no `audit_log`, com o valor anterior).
+- Unidade do estoque: coluna Un do Tiny, lida no Atualizar PCP (`hrn_suprimentos_unidades_v1`). Unidades que não se convertem (metro × kg) mostram "Conferir", sem inventar a falta.
+- Material pedido entra no mesmo pedido como OC · Material, ou OP quando o componente tem BOM própria.
+- Limite atual: as OCs de latão da tela Ordens de Compra (em metros, para buchas) não entram no "Em pedido" dos materiais.
