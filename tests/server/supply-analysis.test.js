@@ -24,6 +24,8 @@ test('suprimentos: prioridade começa pelo que falta em maior quantidade, depois
   const program = { target_months: 3, items: data.map(([sku]) => ({ sku, description: sku, unit: 'PÇ', responsible: 'SHEILA' })), averages: Object.fromEntries(data.map(([sku, , , monthly]) => [sku, monthly])), kits: {} };
   const rows = buildSupplyRows(data.map(([sku, physical, sold]) => item(sku, physical, sold)), { program, lines: [{ sku: 'FALTA 90', kit: null, pending: 300, stock_used: 0 }] });
   assert.deepEqual(rows.map(row => row.sku), ['FALTA 90', 'FALTA 4', 'VENDIDO SEM MEDIA', 'ZERADO', 'ZERADO POUCO', 'MANGUEIRA', 'GRANDE', 'EIXO', 'PARADO 5', 'NEGATIVO PARADO', 'PARADO 0', 'SEM DADO']);
+  // FALTA 90 tem 300 a caminho: manda 204 para completar 2 meses.
+  assert.deepEqual(rows.filter(row => row.send).map(row => [row.sku, row.send]), [['FALTA 90', 204]]);
   // Urgente: não chega a 1 mês nem com os pedidos em aberto (FALTA 90 tem 300 a caminho).
   assert.deepEqual(rows.filter(row => row.urgent).map(row => [row.sku, row.urgent]), [['FALTA 4', 5], ['VENDIDO SEM MEDIA', 2], ['ZERADO', 20], ['ZERADO POUCO', 1], ['MANGUEIRA', 9]]);
   assert.deepEqual(rows.map(row => row.rank), rows.map((_, index) => index + 1));

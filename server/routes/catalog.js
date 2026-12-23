@@ -8,7 +8,7 @@ import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, 
 import { adjustLataoStock } from '../latao-stock.js';
 import { getSupplyMaterials, saveBomConsumption } from '../supply-materials.js';
 import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply-analysis.js';
-import { cancelSupplyLine, importSupplySheet, receiveSupplyLine, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
+import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
@@ -118,12 +118,12 @@ router.get('/analysis/suprimentos/received', async (_req, res, next) => {
 router.post('/analysis/suprimentos/materials', async (req, res, next) => {
   try { res.json({ ok: true, ...await getSupplyMaterials(req.body) }); } catch (error) { reply(error, res, next); }
 });
-for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['post', 'orders', sendSupplyOrder], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
+for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['post', 'orders', sendSupplyOrder], ['post', 'orders/receive', receiveSupplyItem], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
   router[method]('/analysis/suprimentos/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
-for (const [path, action] of [['receive', receiveSupplyLine], ['cancel', cancelSupplyLine], ['due', saveSupplyDue]]) {
+for (const [path, action] of [['cancel', cancelSupplyLine], ['due', saveSupplyDue]]) {
   router.post('/analysis/suprimentos/orders/:id/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });

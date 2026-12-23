@@ -1249,9 +1249,10 @@ test('suprimentos: lista só os produtos ativos fora da linha de hélices',async
 });
 
 import { getSupplyOrders, getSupplyReceipts } from '../../server/supply-analysis.js';
-import { cancelSupplyLine, importSupplySheet, receiveSupplyLine, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../../server/supply-program.js';
+import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
 import { randomBytes } from 'node:crypto';
+const receiveSupplyLine=(line,{requestId,pending,quantity},actor)=>receiveSupplyItem({requestId,quantity,lines:[{id:line,pending}]},actor);
 test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e reenvio sem perder pedidos',async()=>{
   const id=()=>randomBytes(16).toString('hex'),who={actor:'lucas',fileName:'sup.xlsx'};
   const last='009/'+new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',year:'2-digit'}).format(new Date());
@@ -1284,13 +1285,21 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   await cancelSupplyLine(part.id,{requestId:id(),pending:2},'lucas');
   orders=await getSupplyOrders();
   assert.deepEqual([orders.lines.length,orders.secondary.find(item=>item.sku==='SPP 1').quantity,(await getSupplyReceipts()).entries.map(item=>[item.type,item.by,item.quantity,item.left])],[2,4,[['cancelado','lucas',0,0],['recebido','lucas',8,0],['recebido','lucas',5,7]]]);
-  await saveSupplySecondary({requestId:id(),stock:{'SPP 1':9}},'lucas');await saveSupplyMonths({months:4},'lucas');
+  await saveSupplySecondary({requestId:id(),stock:{'SPP 1':9}},'lucas');await saveSupplyMonths({stock:2.5,production:1.5},'lucas');
+  await assert.rejects(saveSupplyMonths({stock:0,production:1},'lucas'),/estoque/);await assert.rejects(saveSupplyMonths({stock:2,production:13},'lucas'),/produção/);
+  // Entrada do item inteiro: baixa a OP mais antiga primeiro e deixa o resto na seguinte.
+  for(const quantity of [10,20])await sendSupplyOrder({requestId:id(),lines:[{sku:'SPM 1',quantity}]},'lucas');
+  const both=(await getSupplyOrders()).lines.filter(line=>line.sku==='SPM 1'&&[10,20].includes(line.pending)),pick=both.map(line=>({id:line.id,pending:line.pending})),other=(await getSupplyOrders()).lines.find(line=>line.sku!=='SPM 1');
+  await assert.rejects(receiveSupplyItem({requestId:id(),quantity:1,lines:[...pick,{id:other.id,pending:other.pending}]},'lucas'),/mesmo item/);
+  const entry={requestId:id(),quantity:12,lines:pick},got=await receiveSupplyItem(entry,'lucas');
+  assert.deepEqual([got.left,(await receiveSupplyItem(entry,'lucas')).idempotent,(await getSupplyOrders()).lines.filter(line=>pick.some(item=>item.id===line.id)).map(line=>line.pending)],[18,true,[18]]);
+  await receiveSupplyItem({requestId:id(),quantity:18,lines:[{id:pick.at(-1).id,pending:18}]},'lucas');
   await assert.rejects(saveSupplySecondary({requestId:id(),stock:{'SPM 1':9}},'lucas'),/fora dos kits/);
   const again=supplySheet({...base,averages:[['SPM 1',25]]}),second=await importSupplySheet(again,who);
   assert.deepEqual([second.withOrders,second.months],[false,4]);
   await importSupplySheet(again,{...who,preview:false,expectedPlan:second.planToken});
   analysis=await getSupplyAnalysis();
-  assert.deepEqual([analysis.rows.find(row=>row.sku==='SPM 1').monthly,analysis.program.months,(await getSupplyOrders()).lines.length,(await getSupplyOrders()).secondary.find(item=>item.sku==='SPP 1').quantity],[25,4,2,9]);
+  assert.deepEqual([analysis.rows.find(row=>row.sku==='SPM 1').monthly,analysis.program.stock,analysis.program.production,analysis.program.months,(await getSupplyOrders()).lines.length,(await getSupplyOrders()).secondary.find(item=>item.sku==='SPP 1').quantity],[25,2.5,1.5,4,2,9]);
 });
 
 import { getSupplyMaterials, saveBomConsumption } from '../../server/supply-materials.js';

@@ -39,6 +39,7 @@
 .ov-figures { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 18px; text-align: right; }
 .ov-figure strong { display: block; font-size: 22px; line-height: 1.1; }
 .ov-figure small { color: var(--muted); }
+.ov-figure--extra strong { color: var(--muted); }
 .ov-figure--urgent strong, .ov-now { color: #ff9aa4; }
 .ov-lots { grid-column: 2 / -1; display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .ov-lots li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-top: 8px; border-top: 1px solid var(--line); }

@@ -92,17 +92,17 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
 }
 
 // Entradas Previstas de quem faz: um item por linha, com os pedidos em aberto. Só consulta; estoque, venda e média não saem do servidor.
-// Mesma divisão das Entradas Previstas: urgente para 1 mês de estoque, estoque até 2 meses e pré-pronto. Urgentes primeiro; depois, a prioridade da Necessidade PCP.
-export function buildOperatorSupplies({ profile: key, lines, rows, kits = {} }) {
+// Mesma divisão das Entradas Previstas: urgente para 1 mês de estoque, os meses de estoque, pré-pronto e o que não precisa agora. Urgentes primeiro; depois, a prioridade da Necessidade PCP.
+export function buildOperatorSupplies({ profile: key, lines, rows, program }) {
   const works = OPERATOR_PROFILES[key].supplies;
   if (!works) return null;
-  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), items = new Map(), splits = splitSupplyLines(lines, rows, kits), add = (a, b) => Math.round((a + b) * 1000) / 1000;
+  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), items = new Map(), splits = splitSupplyLines(lines, rows, program), add = (a, b) => Math.round((a + b) * 1000) / 1000;
   for (const line of lines) {
     if (!works(line.responsible ?? '')) continue;
     const sku = supplySku(line.sku), row = bySku.get(sku), split = splits.get(line);
-    const item = items.get(sku) ?? { sku: line.sku, description: line.description, unit: line.unit, responsible: line.responsible, urgent: 0, stock: 0, ready: 0, planned: false, rank: row?.rank ?? Infinity, pending: 0, orders: [] };
+    const item = items.get(sku) ?? { sku: line.sku, description: line.description, unit: line.unit, responsible: line.responsible, urgent: 0, stock: 0, ready: 0, extra: 0, planned: false, rank: row?.rank ?? Infinity, pending: 0, orders: [] };
     item.pending = add(item.pending, line.pending);
-    if (split) { item.planned = true; for (const part of ['urgent', 'stock', 'ready']) item[part] = add(item[part], split[part]); }
+    if (split) { item.planned = true; for (const part of ['urgent', 'stock', 'ready', 'extra']) item[part] = add(item[part], split[part]); }
     item.orders.push({ number: line.order, date: line.date, due: line.due, ordered: line.ordered, pending: line.pending });
     items.set(sku, item);
   }
@@ -117,7 +117,7 @@ function profileOf(key) {
 
 export async function getOperatorBoard(key) {
   const profile = profileOf(key);
-  const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, kits: program?.kits }); }) : null;
+  const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, program }); }) : null;
   if (!profile.stages.length) return { ...buildOperatorBoard({ profile: key, stages: [], versions: new Map() }), supplies, generatedAt: new Date().toISOString() };
   // Versões lidas antes do quadro: se a OP mudar no meio, o registro é recusado e a tela recarrega.
   const orders = await withConnection(client => readHeliceOrders(client)), versions = new Map(orders.map(order => [order.id, order.version]));
