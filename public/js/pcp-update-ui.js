@@ -15,7 +15,7 @@ const pcpHash = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byt
 function openPcpUpdate() {
   document.querySelectorAll('nav button[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === 'sync'));
   document.querySelectorAll('.nav-category').forEach(category => {
-    const open = category.getAttribute('aria-controls') === 'nav-suprimentos';
+    const open = category.getAttribute('aria-controls') === 'nav-estoque';
     category.setAttribute('aria-expanded', String(open));
     $(category.getAttribute('aria-controls')).hidden = !open;
   });

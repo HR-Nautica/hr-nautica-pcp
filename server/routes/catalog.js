@@ -6,6 +6,7 @@ import { saveCapacity } from '../production-forecast.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
+import { getSupplyAnalysis } from '../supply-analysis.js';
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
@@ -98,6 +99,9 @@ for (const preview of [true, false]) {
     try { res.json({ ok: true, ...await registerBuchaModels({ preview }, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
+router.get('/analysis/suprimentos', async (_req, res, next) => {
+  try { res.json({ ok: true, ...await getSupplyAnalysis() }); } catch (error) { reply(error, res, next); }
+});
 router.get('/analysis/brutos', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
 });

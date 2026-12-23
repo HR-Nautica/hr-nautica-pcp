@@ -1227,3 +1227,15 @@ test('liga: entrada em toneladas, baixa única ao fundir, ajuste e pesos com ver
   const actions=(await admin.query("SELECT action,count(*)::int AS total FROM public.audit_log WHERE action LIKE 'LIGA%' GROUP BY 1 ORDER BY 1")).rows;
   assert.deepEqual(actions,[{action:'LIGA_ADJUST',total:1},{action:'LIGA_IN',total:1},{action:'LIGA_OUT',total:2},{action:'LIGA_PESOS',total:1}]);
 });
+
+import { getSupplyAnalysis } from '../../server/supply-analysis.js';
+test('suprimentos: lista só os produtos ativos fora da linha de hélices',async()=>{
+  const {raw}=await orderFixture('COQUILHA 02');
+  const make=async(sku,itemType,extra={})=>(await createProduct({sku,family:'componentes',description:'Item '+sku,unit:'UN',itemType,status:'active',...extra},'teste'));
+  await make('SUP 1','Componente');await make('SUP 2','Caixa');await make('SUP 3','Componente',{status:'inactive'});
+  const {rows}=await getSupplyAnalysis();
+  const skus=rows.map(row=>row.sku);
+  assert.deepEqual(skus.filter(sku=>sku.startsWith('SUP')),['SUP 1','SUP 2']);
+  assert.ok(!skus.includes(raw.primary_sku)&&rows.every(row=>!['Hélice usinada','Hélice bruta','Bucha'].includes(row.type)));
+  assert.deepEqual([rows.find(row=>row.sku==='SUP 1').free,rows.find(row=>row.sku==='SUP 1').has_bom],[null,false]);
+});

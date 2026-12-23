@@ -7,7 +7,7 @@ Decisão do responsável: do Tiny só interessam **SKU e estoque físico**; as p
 | Necessidade de compra (Tiny), `necessidade-compra_*.xlsx` | Código (SKU), Estoque físico | `product_stock_balances.physical_quantity` |
 | Relatório de vendas, `relatorio-de-vendas_*.xls` | Código (SKU), Quantidade | `expected_outgoing_quantity` (vendido) no snapshot |
 
-- Suprimentos → **Atualizar PCP** (também nos menus das análises). As planilhas são reconhecidas pelas colunas, em qualquer ordem; duas do mesmo tipo são recusadas.
+- Estoque e Compras → **Atualizar PCP** (também nos menus das análises). As planilhas são reconhecidas pelas colunas, em qualquer ordem; duas do mesmo tipo são recusadas.
 - Conferência → confirmação com `planChecksum`: mudança nos cadastros, saldos ou em qualquer arquivo exige nova conferência. Tudo numa transação: erro em uma planilha não grava nenhuma.
 - **Item ausente na planilha de vendidos = zero vendido**, inclusive sem linha no Tiny. SKU repetido em vendidos soma; no Tiny é erro.
 - Item cadastrado sem linha no Tiny mantém o físico anterior e aparece na conferência.
