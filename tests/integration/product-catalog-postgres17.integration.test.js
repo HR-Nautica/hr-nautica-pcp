@@ -1101,6 +1101,14 @@ test('usuário da operação: entra, vê e registra só a própria etapa; o rest
     const lot=board.sections.find(section=>section.stage===4).cards.find(item=>item.id===order.id);
     assert.deepEqual([lot.pieces,lot.version],[100,1]);
     assert.deepEqual((await danilo('/api/operator/board')).data.sections.map(section=>[section.stage,section.lots]),[['vulcanizacao',0]]);
+    // Suprimentos: Danilo e Sheila veem só as próprias ordens; o CODAN, nenhuma. Sheila só consulta.
+    await createOperator({username:'sheila',password:'temporaria-3',profile:'sheila'},'gestor');
+    const sheila=await enter('sheila','temporaria-3','definitiva-3'),file=supplySheet({items:[['OPS 1','TAMPA','SHEILA'],['OPD 1','PINO','DANILO E EMBALAGEM']],open:[{sku:'OPS 1',description:'TAMPA',pending:50,responsible:'SHEILA'},{sku:'OPD 1',description:'PINO',pending:36,responsible:'DANILO E EMBALAGEM'}]});
+    const sheet={actor:'gestor',fileName:'s.xlsx'};await importSupplySheet(file,{...sheet,preview:false,expectedPlan:(await importSupplySheet(file,sheet)).planToken});
+    const seen=async call=>(await call('/api/operator/board')).data.supplies?.map(item=>[item.sku,item.pending])??null;
+    assert.deepEqual([await seen(sheila),await seen(danilo),await seen(codan)],[[['OPS 1',50]],[['OPD 1',36]],null]);
+    for(const path of ['/api/catalog/analysis/suprimentos','/api/catalog/analysis/suprimentos/orders','/api/users'])assert.equal((await sheila(path)).status,403);
+    assert.equal((await sheila('/api/operator/orders/'+order.id+'/execution','POST',{action:'report',requestId:'f'.repeat(32),version:1,approved:1})).status,403);
     const report=(id,version,request,approved,extra={})=>({path:'/api/operator/orders/'+id+'/execution',body:{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...extra}});
     const post=(call,{path,body})=>call(path,'POST',body);
     assert.equal((await post(danilo,report(order.id,1,'ac',100))).status,403);

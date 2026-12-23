@@ -24,7 +24,7 @@
 .ov-card--hold, .ov-card--wait { background: transparent; }
 .ov-rank { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: var(--panel2); font-weight: 700; }
 .ov-card--urgent .ov-rank { background: #d93f4d; color: #fff; }
-.ov-item > strong { font-size: 17px; }
+.ov-item > strong { font-size: 17px; overflow-wrap: anywhere; }
 .ov-item > span:not(.ov-tag), .ov-item > small { display: block; overflow-wrap: anywhere; }
 .ov-item > small { color: var(--muted); }
 .ov-tag { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: #d93f4d; color: #fff; font-size: 12px; font-weight: 700; }

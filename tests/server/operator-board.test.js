@@ -1,11 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { effectiveAccess, requireAdmin } from '../../server/operator-access.js';
-import { buildOperatorBoard } from '../../server/operator-board.js';
+import { buildOperatorBoard, buildOperatorSupplies } from '../../server/operator-board.js';
 
 const versions = new Map([['A', 3], ['B', 1], ['C', 1], ['D', 1], ['E', 1], ['F', 1]]);
 const card = (id, extra) => ({ kind: 'helice', id, number: 'OPH-' + id, product_id: id, sku: 'HR ' + id, description: 'Hélice ' + id, status: 'open', pieces: 100, ahead: 0, flow: null,
   stock_one_quantity: 0, physical_quantity: 7, monthly_average: 100, coverage_months: 1, used_by: [], ...extra });
+
+test('suprimentos: cada um vê as próprias ordens, um item por linha, urgente primeiro e sem dados de estoque', () => {
+  const line = (sku, responsible, pending, extra = {}) => ({ id: sku + pending, sku, description: 'Item ' + sku, unit: 'PÇ', responsible, order: '009/26', date: '2026-12-15', due: null, ordered: pending, pending, ...extra });
+  const row = (sku, rank, free, sold) => ({ sku, rank, free, sold, physical: 77777, monthly: 88888 });
+  const lines = [line('A', 'SHEILA', 30, { order: '009/26' }), line('A', 'SHEILA', 5, { order: '006/26', date: '2026-11-25', ordered: 40 }), line('B', 'DANILO E MONTAGEM', 10), line('C', 'DANILO E EMBALAGEM', 7), line('D', 'ALBERTO', 9), line('E', null, 3), line('F', 'SHEILA', 2)];
+  const rows = [row('A', 1, 10, 0), row('B', 2, 5, 1), row('C', 9, -4, 6), row('F', null, -50, 0)];
+  const see = key => buildOperatorSupplies({ profile: key, lines, rows });
+  assert.deepEqual(see('sheila').map(item => [item.priority, item.sku, item.pending, item.urgent, item.orders.map(order => order.number)]), [[1, 'A', 35, false, ['006/26', '009/26']], [2, 'B', 10, false, ['009/26']], [3, 'F', 2, false, ['009/26']]]);
+  assert.deepEqual(see('danilo').map(item => [item.priority, item.sku, item.urgent]), [[1, 'C', true], [2, 'B', false]]);
+  assert.equal(see('codan'), null);
+  assert.equal(/77777|88888|free|sold|physical|monthly|rank/.test(JSON.stringify([see('sheila'), see('danilo')])), false);
+  assert.deepEqual(buildOperatorBoard({ profile: 'sheila', stages: [], versions: new Map() }).sections, []);
+});
 
 test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de estoque ou venda', () => {
   const flow = (send, hold, coverage) => ({ stage: 5, send, hold, coverage });

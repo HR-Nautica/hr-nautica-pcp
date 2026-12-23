@@ -57,13 +57,27 @@ window.OperatorView = (() => {
           <div class="ov-item"><strong>${esc(raw.sku)}</strong><span>${esc(raw.description)}</span><small>Bruto polido: não usinar até a HR abrir a ordem</small></div><div class="ov-figures">${figure(raw.pieces, 'no bruto')}</div></li>`).join('')}</ol>` : '<p class="ov-none">Nenhum item com você agora.</p>'}`;
   }
 
+  // Ordens de suprimentos: um item por linha e os pedidos em aberto dele. Só consulta.
+  const day = value => value ? value.split('-').reverse().join('/') : '';
+  const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+  const amount = (value, unit) => `${Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}${unit && !/^(pç|pc|un)$/i.test(unit) ? ' ' + esc(unit.toLowerCase()) : ''}`;
+  function suppliesMarkup(items, name) {
+    const now = today(), who = item => name === 'Sheila' && item.responsible !== 'SHEILA' ? '<small>Danilo e Montagem</small>' : '';
+    return `<section class="ov-section" aria-labelledby="ov-supplies"><header><h2 id="ov-supplies">Ordens de suprimentos</h2><p>${items.length ? `${pieces(items.length)} ${items.length === 1 ? 'item' : 'itens'}` : 'Nenhuma ordem em aberto'}</p></header>
+      ${items.length ? `<ol class="ov-list" aria-label="Itens a entregar, por prioridade">${items.map(item => `<li class="ov-card ov-card--item ov-card--${item.urgent ? 'urgent' : 'normal'}"><span class="ov-rank" aria-label="Prioridade ${item.priority}">${item.priority}</span>
+        <div class="ov-item"><strong>${esc(item.description)}</strong>${item.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(item.sku)}</span>${who(item)}</div>
+        <div class="ov-figures"><span class="ov-figure${item.urgent ? ' ov-figure--urgent' : ''}"><strong>${amount(item.pending, item.unit)}</strong><small>a entregar</small></span></div>
+        <ul class="ov-lots">${item.orders.map(order => `<li><div>${item.orders.length > 1 || order.pending !== order.ordered ? `<b>${amount(order.pending, item.unit)}</b> ${order.pending !== order.ordered ? `de ${amount(order.ordered, item.unit)} pedidas` : 'pedidas'} · ` : ''}${order.number ? 'Pedido ' + esc(order.number) : 'Pedido sem número'}${order.date ? ' de ' + day(order.date) : ''}${order.due ? order.due < now ? ` · <span class="ov-now">atrasado, previsto ${day(order.due)}</span>` : ' · entregar até ' + day(order.due) : ''}</div></li>`).join('')}</ul></li>`).join('')}</ol>` : ''}</section>`;
+  }
+
   function markup(data, readOnly) {
     if (data.items) return itemsMarkup(data, readOnly);
-    const urgent = data.sections.reduce((sum, section) => sum + section.urgent, 0);
-    return `<section class="ov-urgent${urgent ? '' : ' ov-urgent--none'}" role="status">${urgent ? `<strong>Urgente</strong><p>${pieces(urgent)} peças para vulcanizar</p>` : '<strong>Nada urgente agora</strong><span>Siga a ordem de prioridade abaixo.</span>'}</section>
+    const rubber = data.sections.reduce((sum, section) => sum + section.urgent, 0), late = (data.supplies ?? []).filter(item => item.urgent).length, urgent = rubber || late;
+    return `<section class="ov-urgent${urgent ? '' : ' ov-urgent--none'}" role="status">${urgent ? `<strong>Urgente</strong><p>${[rubber && `${pieces(rubber)} peças para vulcanizar`, late && `${pieces(late)} ${late === 1 ? 'item' : 'itens'} de suprimentos`].filter(Boolean).join(' · ')}</p>` : '<strong>Nada urgente agora</strong><span>Siga a ordem de prioridade abaixo.</span>'}</section>
       ${data.sections.map(section => `<section class="ov-section" aria-labelledby="ov-${section.stage}"><header><h2 id="ov-${section.stage}">${esc(section.title)}</h2>
         <p>${section.lots ? `${pieces(section.lots)} ${section.lots === 1 ? 'lote' : 'lotes'} · ${pieces(section.pieces)} peças` : 'Nenhum lote'}</p></header>
         ${section.cards.length ? `<ol class="ov-list">${section.cards.map(card => cardMarkup(card, readOnly)).join('')}</ol>` : ''}</section>`).join('')}
+      ${data.supplies ? suppliesMarkup(data.supplies, data.profile.label) : ''}
       ${data.sent.length ? `<section class="ov-section" aria-labelledby="ov-sent"><header><h2 id="ov-sent">Aguardando a HR confirmar o recebimento</h2><p>${pieces(data.sent.reduce((sum, item) => sum + item.pieces, 0))} peças</p></header>
         <ul class="ov-raws ov-sent">${data.sent.map(item => `<li><span><strong>${esc(item.sku)}</strong><small>${esc(item.number)}</small></span><span>${pieces(item.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}`;
   }
