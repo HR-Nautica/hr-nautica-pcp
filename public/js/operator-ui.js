@@ -91,11 +91,12 @@ window.OperatorView = (() => {
       if (card.waiting) return;
       const left = approved(), valid = ['held', 'scrap', 'rework', 'waiting'].every(name => Number.isSafeInteger(value(name)) && value(name) >= 0) && left >= 0;
       const nothing = valid && value('held') === card.pieces, above = valid && gate && left > card.send;
+      const held = value('held'), short = valid && section.minLot && held > 0 && !nothing && Math.min(held, card.pieces - held) < section.minLot;
       form.querySelector('output').textContent = valid ? pieces(left) : '—';
       form.querySelector('[data-ov-location]').hidden = !(value('waiting') > 0);
       input('location').required = value('waiting') > 0;
-      status.textContent = !valid ? `A soma não pode passar de ${pieces(card.pieces)} peças.` : nothing ? 'Nenhuma peça sai: não há o que registrar.' : above ? `Agora só podem seguir ${pieces(card.send)} peças. Para enviar mais, fale com a HR.` : '';
-      submit.disabled = !valid || nothing || above;
+      status.textContent = !valid ? `A soma não pode passar de ${pieces(card.pieces)} peças.` : nothing ? 'Nenhuma peça sai: não há o que registrar.' : above ? `Agora só podem seguir ${pieces(card.send)} peças. Para enviar mais, fale com a HR.` : short ? `Lote mínimo da pintura: ${section.minLot} peças para ir e ${section.minLot} para ficar. Para dividir assim, fale com a HR.` : '';
+      submit.disabled = !valid || nothing || above || short;
     };
     form.oninput = update;
     update();

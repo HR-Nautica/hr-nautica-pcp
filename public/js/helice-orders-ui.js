@@ -248,7 +248,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
         <small>${escapeHtml(event.actor)} · ${escapeHtml(heliceOrderDate(event.at))}</small>
         ${event.location ? `<p>Estoque temporário · ${escapeHtml(event.location)}${event.child_number ? ` · ${escapeHtml(event.child_number)}` : ''}</p>` : ''}
         ${event.held ? `<p>${helicePieces(event.held)} peças ${event.step.code === 'BUC-04' ? 'ainda não chegaram' : event.held_number ? 'ficaram no ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
-        ${(event.flow ?? event.paint)?.reason ? `<p>Enviado acima do recomendado (${helicePieces((event.flow ?? event.paint).limit)}): ${escapeHtml((event.flow ?? event.paint).reason)}</p>` : ''}
+        ${(event.flow ?? event.paint)?.reason ? `<p>${event.flow?.min_lot ? `Dividido abaixo do lote mínimo da pintura (${event.flow.min_lot})` : `Enviado acima do recomendado (${helicePieces((event.flow ?? event.paint).limit)})`}: ${escapeHtml((event.flow ?? event.paint).reason)}</p>` : ''}
         ${event.rework ? `<p>${helicePieces(event.rework)} peças para retrabalho · ${escapeHtml(event.rework_number)}</p>` : ''}
         ${event.notes ? `<p>${escapeHtml(event.notes)}</p>` : ''}</li>`).join('')}</ul>` : ''}
     </section>
@@ -295,7 +295,7 @@ async function loadHeliceOrderMaterials(bom, productId) {
 }
 
 // Hélice no Estoque bruto ou no Estoque usinado: a regra de fluxo limita quantas peças seguem.
-const flowGates = { 3: { here: 'Estoque bruto', next: 'Usinagem' }, 5: { here: 'Estoque usinado', next: 'Pintura' } };
+const flowGates = { 3: { here: 'Estoque bruto', next: 'Usinagem' }, 5: { here: 'Estoque usinado', next: 'Pintura', minLot: 50 } }; // mínimo conferido em server/stage-flow.js
 function flowGate(order) {
   const step = order.routing[order.completed_stage_count];
   if (order.kind || order.status !== 'open' || !step) return null;
@@ -340,7 +340,7 @@ function heliceExecutionForm(order, stage) {
       ${rework ? `<label class="op-waiting">Retrabalho<input type="number" name="rework" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
       ${receipt ? '' : `<label class="op-waiting">Em espera<input type="number" name="waiting" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>`}
     </div>${canExceed(order) ? `<label class="op-extra">Peças a mais que as ${helicePieces(order.remaining_quantity)} do lote<input type="number" name="extra" min="0" step="1" value="0" required></label>` : ''}
-    ${gate ? '<label id="op-flow-reason" hidden>Motivo para enviar acima do recomendado<input name="limitReason" maxlength="300"></label>' : ''}
+    ${gate ? '<label id="op-flow-reason" hidden>Motivo para enviar diferente do recomendado<input name="limitReason" maxlength="300"></label>' : ''}
     <label id="op-location" hidden>Local do estoque temporário<input name="location" maxlength="100"></label>
     <p class="analysis-hint" id="op-allocation" role="status"></p>`}
     <label>Observação (opcional)<input name="notes" maxlength="500"></label>
@@ -387,8 +387,10 @@ function bindHeliceExecution(order) {
     const nothing = whole && held > 0 && held === counted, valid = whole && !nothing;
     form.elements.namedItem('approved').value = whole ? remainder : '';
     const reason = form.elements.namedItem('limitReason');
+    let short = false;
     if (reason) {
-      reason.required = Boolean(plan) && whole && remainder > plan.send;
+      short = whole && !nothing && gate?.minLot && held > 0 && Math.min(held, counted - held) < gate.minLot;
+      reason.required = (Boolean(plan) && whole && remainder > plan.send) || Boolean(short);
       $('op-flow-reason').hidden = !reason.required;
     }
     const location = form.elements.namedItem('location');
@@ -398,7 +400,7 @@ function bindHeliceExecution(order) {
     const allocation = $('op-allocation');
     allocation.classList.toggle('op-scrap', !valid);
     allocation.textContent = nothing ? (isReceipt(order) ? 'Nenhuma peça chegou: não há o que confirmar agora.' : `Todas as peças ficam no ${gate.here}: não há o que registrar agora.`) : valid
-      ? extra ? `${helicePieces(counted)} peças distribuídas: ${helicePieces(order.remaining_quantity)} do lote + ${helicePieces(extra)} a mais.` : `${helicePieces(counted)} peças distribuídas.`
+      ? extra ? `${helicePieces(counted)} peças distribuídas: ${helicePieces(order.remaining_quantity)} do lote + ${helicePieces(extra)} a mais.` : `${helicePieces(counted)} peças distribuídas.${short ? ` Lote mínimo da pintura: ${gate.minLot} para ir e ${gate.minLot} para ficar.` : ''}`
       : `Informe quantidades inteiras. ${isReceipt(order) ? 'O que não chegou, refugo e retrabalho' : canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(counted)} peças.`;
   };
   form.oninput = update;
