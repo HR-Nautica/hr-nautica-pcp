@@ -20,9 +20,14 @@ test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de est
   assert.deepEqual([paint.urgent, paint.send], [60, 160]);
   // Dois lotes do mesmo item: 40 livres + 100 do primeiro já passam de 1 mês, então só o primeiro é urgente.
   assert.deepEqual(machine.cards.map(item => [item.id, item.urgent]), [['A', 100], ['B', 0], ['C', 0]]);
-  assert.deepEqual(board.raws, [{ sku: 'NR 45', description: 'NR', priority: 1, pieces: 160, urgent: true }, { sku: 'NR 10', description: 'NR', priority: 2, pieces: 20, urgent: false }]);
-  assert.deepEqual(Object.keys(paint.cards[0]).sort(), ['description', 'hold', 'id', 'location', 'number', 'pieces', 'priority', 'send', 'sku', 'urgent', 'version', 'waiting']);
+  assert.deepEqual(board.raws, [{ sku: 'NR 45', description: 'NR', priority: 1, pieces: 160 }, { sku: 'NR 10', description: 'NR', priority: 2, pieces: 20 }]);
+  assert.deepEqual(Object.keys(paint.cards[0]).sort(), ['description', 'hold', 'id', 'location', 'number', 'paint', 'park', 'pieces', 'priority', 'send', 'sku', 'urgent', 'version', 'waiting']);
   assert.equal(JSON.stringify(board).includes('HR X'), false);
+  // Lista única: urgentes, depois o que segue para a pintura, por fim o que fica parado. C já tem 3 meses: usina e não envia.
+  assert.deepEqual(board.items.map(item => [item.priority, item.sku, item.urgent, item.later, item.parked, item.lots.map(lot => lot.id)]),
+    [[1, 'HR A', 100, 100, 0, ['A', 'B']], [2, 'HR E', 60, 0, 40, ['E']], [3, 'HR D', 0, 100, 0, ['D']], [4, 'HR C', 0, 0, 100, ['C']], [5, 'HR F', 0, 0, 100, ['F']]]);
+  assert.equal(board.items.reduce((sum, item) => sum + item.urgent + item.later + item.parked + item.raw + item.waiting, 0), 600);
+  assert.equal(/stock|monthly|coverage/.test(JSON.stringify(board)), false);
 });
 
 test('Danilo: só as buchas em vulcanização; lote em espera vai para o fim e não conta como urgente', () => {
@@ -35,6 +40,16 @@ test('Danilo: só as buchas em vulcanização; lote em espera vai para o fim e n
   assert.deepEqual(board.raws, []);
   // O que já registrou aparece só para acompanhar, sem identificação que permita registrar.
   assert.deepEqual(board.sent, [{ sku: 'BU E', number: 'OPU-E', pieces: 50 }]);
+});
+
+test('lista única: um item por linha com lotes de todas as etapas, bruto parado e em espera', () => {
+  const same = { product_id: 'P', sku: 'HR P', monthly_average: 100, stage_priority: 0.5 };
+  const board = buildOperatorBoard({ profile: 'codan', versions, stages: [
+    { stage: 3, cards: [card('A', { ...same, stock_one_quantity: 50, ahead: 200, flow: { send: 50, hold: 30, coverage: 2.5 }, pieces: 80 })] },
+    { stage: 4, cards: [card('B', { ...same, stock_one_quantity: 50, ahead: 100 }), card('C', { ...same, status: 'waiting', waiting_location: 'Mesa', pieces: 7 })] },
+    { stage: 5, cards: [card('D', { ...same, flow: { send: 100, hold: 0, coverage: 0.5 } })] }] });
+  // 50 em estoque: D é urgente; com D a cobertura vai a 1,5 e B segue depois; com os dois passa de 2 meses e A fica parado.
+  assert.deepEqual(board.items.map(({ sku, urgent, later, parked, raw, waiting, lots }) => [sku, urgent, later, parked, raw, waiting, lots.map(lot => lot.stage)]), [['HR P', 100, 100, 50, 30, 7, [5, 4, 4, 3]]]);
 });
 
 test('lote que o quadro não classifica também aparece, no fim da fila', () => {

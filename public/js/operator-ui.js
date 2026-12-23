@@ -12,36 +12,58 @@ window.OperatorView = (() => {
     return data;
   };
 
-  function cardMarkup(card, section, readOnly) {
-    const helice = section.kind === 'helice', gate = Boolean(section.here), hold = !card.waiting && !card.send;
-    const tone = card.waiting ? 'wait' : hold ? 'hold' : card.urgent ? 'urgent' : 'normal';
-    const amount = hold ? card.pieces : card.waiting ? card.pieces : card.send;
-    const label = card.waiting ? 'em espera' : hold ? 'segurar' : gate ? 'enviar' : 'peças';
-    const note = card.waiting ? (card.location ? 'Em espera em ' + card.location : 'Lote em espera')
-      : hold ? `Não enviar agora: fica no ${section.here}`
-      : gate && card.hold ? `Lote de ${pieces(card.pieces)}: ${pieces(card.hold)} ficam no ${section.here}` : '';
-    const button = card.waiting ? 'Liberar lote' : hold ? '' : section.stage === 5 ? 'Registrar envio' : section.stage === 3 ? 'Enviar para usinagem' : 'Registrar pronto';
+  const waitingNote = card => card.location ? 'Em espera em ' + card.location : 'Lote em espera';
+
+  function cardMarkup(card, readOnly) {
+    const tone = card.waiting ? 'wait' : card.urgent ? 'urgent' : 'normal';
     return `<li class="ov-card ov-card--${tone}"><span class="ov-rank" aria-label="Prioridade ${card.priority}">${card.priority}</span>
-      <div class="ov-item"><strong>${esc(card.sku)}</strong>${card.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(card.description)}</span><small>${esc(card.number)}${note ? ' · ' + esc(note) : ''}</small></div>
-      <div class="ov-amount"><strong>${pieces(amount)}</strong><small>${label}</small></div>
-      ${button && !readOnly && card.version ? `<button type="button" data-ov-report="${esc(card.id)}">${button}</button>` : ''}</li>`;
+      <div class="ov-item"><strong>${esc(card.sku)}</strong>${card.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(card.description)}</span><small>${esc(card.number)}${card.waiting ? ' · ' + esc(waitingNote(card)) : ''}</small></div>
+      <div class="ov-amount"><strong>${pieces(card.pieces)}</strong><small>${card.waiting ? 'em espera' : 'peças'}</small></div>
+      ${!readOnly && card.version ? `<button type="button" data-ov-report="${esc(card.id)}">${card.waiting ? 'Liberar lote' : 'Registrar pronto'}</button>` : ''}</li>`;
+  }
+
+  // CODAN: o que fazer com cada lote do item, em uma linha.
+  function lotMarkup(card, stage, readOnly) {
+    const later = card.paint - card.urgent, count = value => `<b>${pieces(value)}</b>`;
+    const parts = card.waiting ? [] : [
+      card.urgent && `<span class="ov-now">${count(card.urgent)} ${stage === 5 ? 'enviar agora para a pintura' : 'urgentes para a pintura'}</span>`,
+      later && `${count(later)} ${stage === 5 ? 'enviar para a pintura depois dos urgentes' : 'enviar para a pintura depois'}`,
+      card.park && `${count(card.park)} ${stage === 5 ? 'deixar no estoque usinado, não enviar' : 'ficam no estoque usinado, não enviar'}`,
+      stage === 3 && card.hold && `${count(card.hold)} deixar no bruto, não usinar agora`].filter(Boolean);
+    const lead = card.waiting ? `${count(card.pieces)} ${esc(waitingNote(card).toLowerCase().replace(/^lote /, ''))}` : (stage !== 5 && card.send ? `${stage === 4 ? 'Usinar' : 'Colocar na usinagem'} ${count(card.send)}: ` : '') + parts.join(' · ');
+    const button = card.waiting ? 'Liberar lote' : stage === 4 ? 'Registrar pronto' : !card.send ? '' : stage === 5 ? 'Registrar envio' : 'Enviar para usinagem';
+    return `<li><div>${lead}<small>${esc(card.number)} · ${stage === 5 ? 'já usinado' : stage === 4 ? 'na usinagem' : 'no estoque bruto'} · lote de ${pieces(card.pieces)}</small></div>
+      ${button && !readOnly && card.version ? `<button type="button"${card.urgent ? '' : ' class="secondary"'} data-ov-report="${esc(card.id)}">${button}</button>` : ''}</li>`;
+  }
+
+  function itemsMarkup(data, readOnly) {
+    const cards = new Map(data.sections.flatMap(section => section.cards.map(card => [card.id, card])));
+    const total = field => data.items.reduce((sum, item) => sum + item[field], 0), rawTotal = data.raws.reduce((sum, raw) => sum + raw.pieces, 0);
+    // Do total, quanto já está usinado.
+    const ready = pick => (data.sections.find(section => section.stage === 5)?.cards ?? []).filter(card => !card.waiting).reduce((sum, card) => sum + pick(card), 0);
+    const split = (all, done) => !all ? 'nenhuma peça' : done === all ? 'já usinadas' : `${pieces(done)} já usinadas · ${pieces(all - done)} para usinar`;
+    const tile = (title, value, note, tone = '') => `<div class="ov-tile${tone}"><span>${title}</span><strong>${pieces(value)}</strong><small>${note}</small></div>`;
+    const urgent = total('urgent'), later = total('later'), parked = total('parked'), waiting = total('waiting');
+    const figure = (value, label, tone = '') => value ? `<span class="ov-figure${tone}"><strong>${pieces(value)}</strong><small>${label}</small></span>` : '';
+    return `<section class="ov-tiles" aria-label="Resumo do que está com você">${tile('Urgente para a pintura', urgent, split(urgent, ready(card => card.urgent)), urgent ? ' ov-tile--urgent' : '')}
+        ${tile('Usinar e enviar depois', later, split(later, ready(card => card.paint - card.urgent)))}${tile('Estoque parado, não enviar', parked, split(parked, ready(card => card.park)))}
+        ${tile('Bruto parado', total('raw') + rawTotal, 'não usinar agora')}${waiting ? tile('Em espera', waiting, 'liberar para continuar') : ''}</section>
+      ${data.items.length + data.raws.length ? `<ol class="ov-list" aria-label="Itens que estão com você, por prioridade">${data.items.map(item => `<li class="ov-card ov-card--item ov-card--${item.urgent ? 'urgent' : item.later ? 'normal' : 'hold'}">
+        <span class="ov-rank" aria-label="Prioridade ${item.priority}">${item.priority}</span>
+        <div class="ov-item"><strong>${esc(item.sku)}</strong>${item.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(item.description)}</span></div>
+        <div class="ov-figures">${figure(item.urgent, 'urgente', ' ov-figure--urgent')}${figure(item.later, 'enviar depois')}${figure(item.parked, 'parado')}${figure(item.raw, 'no bruto')}${figure(item.waiting, 'em espera')}</div>
+        <ul class="ov-lots">${item.lots.map(lot => lotMarkup(cards.get(lot.id), lot.stage, readOnly)).join('')}</ul></li>`).join('')}
+        ${data.raws.map(raw => `<li class="ov-card ov-card--item ov-card--hold"><span class="ov-rank" aria-label="Prioridade ${data.items.length + raw.priority}">${data.items.length + raw.priority}</span>
+          <div class="ov-item"><strong>${esc(raw.sku)}</strong><span>${esc(raw.description)}</span><small>Bruto polido: não usinar até a HR abrir a ordem</small></div><div class="ov-figures">${figure(raw.pieces, 'no bruto')}</div></li>`).join('')}</ol>` : '<p class="ov-none">Nenhum item com você agora.</p>'}`;
   }
 
   function markup(data, readOnly) {
-    const urgent = data.sections.filter(section => section.urgent);
-    const alert = section => section.stage === 5 ? `${pieces(section.urgent)} peças para enviar à pintura` : section.stage === 4 ? `${pieces(section.urgent)} peças para usinar`
-      : section.stage === 3 ? `${pieces(section.urgent)} peças para colocar na usinagem` : `${pieces(section.urgent)} peças para vulcanizar`;
-    const tile = (id, title, count, total, late, unit = 'lote') => `<a class="ov-tile" href="#${id}"><span>${title}</span><strong>${pieces(total)}</strong><small>peças · ${pieces(count)} ${unit}${count === 1 ? '' : 's'}${late ? ` · <b>${pieces(late)} urgentes</b>` : ''}</small></a>`;
-    const rawTotal = data.raws.reduce((sum, raw) => sum + raw.pieces, 0);
-    return `<nav class="ov-tiles" aria-label="Tudo o que está com você">${data.sections.map(section => tile('ov-' + section.stage, esc(section.title), section.lots, section.pieces, section.urgent)).join('')}${data.raws.length ? tile('ov-raws', 'Bruto polido', data.raws.length, rawTotal, 0, 'modelo') : ''}</nav>
-      <section class="ov-urgent${urgent.length ? '' : ' ov-urgent--none'}" role="status">${urgent.length
-        ? `<strong>Urgente</strong><ul>${urgent.map(section => `<li>${alert(section)}</li>`).join('')}</ul>` : '<strong>Nada urgente agora</strong><span>Siga a ordem de prioridade abaixo.</span>'}</section>
+    if (data.items) return itemsMarkup(data, readOnly);
+    const urgent = data.sections.reduce((sum, section) => sum + section.urgent, 0);
+    return `<section class="ov-urgent${urgent ? '' : ' ov-urgent--none'}" role="status">${urgent ? `<strong>Urgente</strong><p>${pieces(urgent)} peças para vulcanizar</p>` : '<strong>Nada urgente agora</strong><span>Siga a ordem de prioridade abaixo.</span>'}</section>
       ${data.sections.map(section => `<section class="ov-section" aria-labelledby="ov-${section.stage}"><header><h2 id="ov-${section.stage}">${esc(section.title)}</h2>
-        <p>${section.lots ? `${pieces(section.lots)} ${section.lots === 1 ? 'lote' : 'lotes'} · ${pieces(section.pieces)} peças${section.here ? ` · enviar ${pieces(section.send)}` : ''}` : 'Nenhum lote'}</p></header>
-        ${section.cards.length ? `<ol class="ov-list">${section.cards.map(card => cardMarkup(card, section, readOnly)).join('')}</ol>` : ''}</section>`).join('')}
-      ${data.raws.length ? `<section class="ov-section" aria-labelledby="ov-raws"><header><h2 id="ov-raws">Bruto polido em estoque</h2><p>${pieces(rawTotal)} peças · aguarda a HR abrir a ordem de usinagem</p></header>
-        <ol class="ov-list">${data.raws.map(raw => `<li class="ov-card ov-card--${raw.urgent ? 'urgent' : 'normal'}"><span class="ov-rank" aria-label="Prioridade ${raw.priority}">${raw.priority}</span>
-          <div class="ov-item"><strong>${esc(raw.sku)}</strong>${raw.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(raw.description)}</span></div><div class="ov-amount"><strong>${pieces(raw.pieces)}</strong><small>peças</small></div></li>`).join('')}</ol></section>` : ''}
+        <p>${section.lots ? `${pieces(section.lots)} ${section.lots === 1 ? 'lote' : 'lotes'} · ${pieces(section.pieces)} peças` : 'Nenhum lote'}</p></header>
+        ${section.cards.length ? `<ol class="ov-list">${section.cards.map(card => cardMarkup(card, readOnly)).join('')}</ol>` : ''}</section>`).join('')}
       ${data.sent.length ? `<section class="ov-section" aria-labelledby="ov-sent"><header><h2 id="ov-sent">Aguardando a HR confirmar o recebimento</h2><p>${pieces(data.sent.reduce((sum, item) => sum + item.pieces, 0))} peças</p></header>
         <ul class="ov-raws ov-sent">${data.sent.map(item => `<li><span><strong>${esc(item.sku)}</strong><small>${esc(item.number)}</small></span><span>${pieces(item.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}`;
   }
