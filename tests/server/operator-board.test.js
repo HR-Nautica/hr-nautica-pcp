@@ -10,7 +10,7 @@ const card = (id, extra) => ({ kind: 'helice', id, number: 'OPH-' + id, product_
 test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de estoque ou venda', () => {
   const flow = (send, hold, coverage) => ({ stage: 5, send, hold, coverage });
   const board = buildOperatorBoard({ profile: 'codan', versions, stages: [
-    { stage: 3, cards: [{ kind: 'bruto_stock', id: 'stock:1', sku: 'NR 10', pieces: 160, helice_demand: 130 }] },
+    { stage: 3, cards: [{ kind: 'bruto_lot', id: 'l', sku: 'NR 10', description: 'NR', pieces: 20, level: 'baixa' }, { kind: 'bruto_stock', id: 'stock:1', sku: 'NR 45', description: 'NR', pieces: 160, helice_demand: 130, level: 'alta' }] },
     { stage: 4, cards: [card('A', { product_id: 'P', stock_one_quantity: 40 }), card('B', { product_id: 'P', stock_one_quantity: 40 }), card('C', { stock_one_quantity: 300 })] },
     { stage: 5, cards: [card('D', { flow: flow(100, 0, 1.6) }), card('E', { flow: flow(60, 40, 0.4) }), card('F', { flow: flow(0, 100, 5) })] },
     { stage: 6, cards: [card('X', {})] }] });
@@ -20,7 +20,7 @@ test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de est
   assert.deepEqual([paint.urgent, paint.send], [60, 160]);
   // Dois lotes do mesmo item: 40 livres + 100 do primeiro já passam de 1 mês, então só o primeiro é urgente.
   assert.deepEqual(machine.cards.map(item => [item.id, item.urgent]), [['A', 100], ['B', 0], ['C', 0]]);
-  assert.deepEqual(board.raws, [{ sku: 'NR 10', pieces: 160 }]);
+  assert.deepEqual(board.raws, [{ sku: 'NR 45', description: 'NR', priority: 1, pieces: 160, urgent: true }, { sku: 'NR 10', description: 'NR', priority: 2, pieces: 20, urgent: false }]);
   assert.deepEqual(Object.keys(paint.cards[0]).sort(), ['description', 'hold', 'id', 'location', 'number', 'pieces', 'priority', 'send', 'sku', 'urgent', 'version', 'waiting']);
   assert.equal(JSON.stringify(board).includes('HR X'), false);
 });
@@ -35,6 +35,16 @@ test('Danilo: só as buchas em vulcanização; lote em espera vai para o fim e n
   assert.deepEqual(board.raws, []);
   // O que já registrou aparece só para acompanhar, sem identificação que permita registrar.
   assert.deepEqual(board.sent, [{ sku: 'BU E', number: 'OPU-E', pieces: 50 }]);
+});
+
+test('lote que o quadro não classifica também aparece, no fim da fila', () => {
+  const order = (id, code, extra) => ({ id, number: 'OP-' + id, sku: 'BU ' + id, description: 'Bucha', kind: 'bucha', status: 'open', remaining_quantity: 30, version: 1, completed_stage_count: 0, routing: [{ code }], ...extra });
+  const orders = [order('A', 'BUC-02'), order('B', 'BUC-02'), order('C', 'BUC-04'), order('D', 'BUC-01'), order('E', 'BUC-02', { status: 'completed' }), order('F', 'PCP-05', { kind: undefined })];
+  const stages = [{ key: 'vulcanizacao', cards: [{ kind: 'op', id: 'B', number: 'OP-B', sku: 'BU B', description: 'Bucha', pieces: 30, status: 'open', urgent: false }] }, { key: 'recebimento', cards: [] }];
+  const board = buildOperatorBoard({ profile: 'danilo', versions, orders, stages });
+  assert.deepEqual([board.sections[0].cards.map(item => [item.id, item.priority, item.version]), board.sent.map(item => item.sku)], [[['B', 1, 1], ['A', 2, 3]], ['BU C']]);
+  const codan = buildOperatorBoard({ profile: 'codan', versions, orders, stages: [] });
+  assert.deepEqual(codan.sections.map(section => section.cards.map(item => [item.id, item.send, item.urgent])), [[['F', 30, 0]], [], []]);
 });
 
 test('acesso restrito: sem registro válido ninguém entra e nunca vira administrador', () => {

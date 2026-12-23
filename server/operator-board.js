@@ -7,7 +7,7 @@ import { buchaStageOf } from './production-stages.js';
 import { executeHeliceOrder } from './helice-order-execution.js';
 import { OPERATOR_PROFILES } from './operator-access.js';
 
-// Tela da operação: só os lotes das etapas do perfil. Estoque, venda, cobertura e demais etapas não saem do servidor.
+// Tela da operação: todos os lotes das etapas do perfil, urgentes ou não (decisão do responsável em 23/12/2026). Estoque, venda, cobertura e demais etapas não saem do servidor.
 // Urgente: a hélice cobre menos de 1 mês com o que já está pronto ou mais adiantado (mesmo prazo do "Gerar OP urgente").
 export const URGENT_MONTHS = 1;
 const SECTIONS = {
@@ -35,10 +35,16 @@ function heliceSection(stage, cards) {
   });
 }
 
-export function buildOperatorBoard({ profile: key, stages, versions }) {
+export function buildOperatorBoard({ profile: key, stages, versions, orders = [] }) {
   const profile = OPERATOR_PROFILES[key];
+  // Lote que o quadro não classifica (item inativo ou fora da planilha) também está com o operador: entra no fim da fila.
+  const known = new Set(stages.flatMap(entry => entry.cards.map(card => card.id)));
+  const missing = orders.filter(order => ['open', 'waiting'].includes(order.status) && (order.kind ?? 'helice') === profile.kind && !known.has(order.id));
+  const cardsOf = stage => [...(stages.find(entry => (entry.stage ?? entry.key) === stage)?.cards ?? []), ...missing.filter(order => stageOf(order) === stage).map(order => ({
+    kind: profile.kind === 'bucha' ? 'op' : 'helice', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku, description: order.description,
+    pieces: order.remaining_quantity, status: order.status, waiting_location: order.waiting_location ?? null, ahead: 0, flow: null, stock_one_quantity: null, urgent: false }))];
   const sections = profile.stages.map(stage => {
-    const cards = stages.find(entry => (entry.stage ?? entry.key) === stage)?.cards ?? [];
+    const cards = cardsOf(stage);
     const rows = profile.kind === 'helice' ? heliceSection(stage, cards)
       : cards.filter(card => card.kind === 'op').map(card => ({ card, send: card.pieces, urgent: card.urgent && card.status !== 'waiting' ? card.pieces : 0 }));
     // Urgentes no topo; dentro de cada grupo, a prioridade do quadro. Em espera e o que deve segurar ficam no fim.
@@ -50,11 +56,11 @@ export function buildOperatorBoard({ profile: key, stages, versions }) {
     const ready = list.filter(card => !card.waiting), sum = (items, field) => items.reduce((total, card) => total + card[field], 0);
     return { stage, ...SECTIONS[stage], kind: profile.kind, lots: list.length, pieces: sum(list, 'pieces'), send: sum(ready, 'send'), urgent: sum(ready, 'urgent'), cards: list };
   });
-  // Bruto polido no CODAN: só consulta; vira lote para usinar quando a HR abre a OP.
-  const raws = profile.stages.includes(3) ? (stages.find(entry => entry.stage === 3)?.cards ?? []).filter(card => card.kind === 'bruto_stock').map(card => ({ sku: card.sku, pieces: card.pieces }))
-    .sort((a, b) => a.sku.localeCompare(b.sku, 'pt-BR', { numeric: true })) : [];
+  // Bruto polido no CODAN, urgentes primeiro e depois a prioridade do quadro: só consulta; vira lote para usinar quando a HR abre a OP.
+  const raws = profile.stages.includes(3) ? cardsOf(3).filter(card => ['bruto_stock', 'bruto_lot'].includes(card.kind))
+    .sort((a, b) => (b.level === 'alta') - (a.level === 'alta')).map((card, index) => ({ sku: card.sku, description: card.description, priority: index + 1, pieces: card.pieces, urgent: card.level === 'alta' })) : [];
   // Já registrado e ainda não confirmado pela HR: só acompanha.
-  const sent = profile.follow ? (stages.find(entry => entry.key === profile.follow)?.cards ?? []).map(card => ({ sku: card.sku, number: card.number, pieces: card.pieces })) : [];
+  const sent = profile.follow ? cardsOf(profile.follow).map(card => ({ sku: card.sku, number: card.number, pieces: card.pieces })) : [];
   return { profile: { key, label: profile.label, summary: profile.summary }, sections, raws, sent };
 }
 
@@ -66,9 +72,9 @@ function profileOf(key) {
 export async function getOperatorBoard(key) {
   const profile = profileOf(key);
   // Versões lidas antes do quadro: se a OP mudar no meio, o registro é recusado e a tela recarrega.
-  const versions = new Map((await withConnection(client => readHeliceOrders(client))).map(order => [order.id, order.version]));
+  const orders = await withConnection(client => readHeliceOrders(client)), versions = new Map(orders.map(order => [order.id, order.version]));
   const { stages } = profile.kind === 'bucha' ? await getBuchaBoard() : await getProductionBoard();
-  return { ...buildOperatorBoard({ profile: key, stages, versions }), generatedAt: new Date().toISOString() };
+  return { ...buildOperatorBoard({ profile: key, stages, versions, orders }), generatedAt: new Date().toISOString() };
 }
 
 // Registro da própria etapa. O operador não pode passar do limite de envio (sem motivo) nem mexer em lote de outra etapa.

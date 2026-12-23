@@ -9,6 +9,7 @@ Pedido do responsável: o CODAN e o fornecedor Danilo entram e veem só o que é
 
 - **Outras peças do Danilo** (suprimentos): serão incluídas quando o responsável definir. Entram em `OPERATOR_PROFILES` (`server/operator-access.js`) e em `server/operator-board.js`.
 - **Recebimento das buchas** (decisão do responsável em 23/12/2026): o que o Danilo registra como pronto não entra no estoque. A HR abre a OP e usa **Confirmar recebimento**, informando o que ainda não chegou, refugo e retrabalho; só as peças confirmadas são creditadas, com usuário e horário. O que não chegou continua aguardando em um lote próprio. A etapa (`BUC-04`) só existe no lote registrado pelo fornecedor: vulcanização registrada pela HR entra direto no estoque.
+- **Tudo o que está com eles** (decisão do responsável em 23/12/2026): a tela lista todos os lotes das etapas do perfil, urgentes ou não, na ordem de prioridade, com o total por etapa no topo. Lote que o quadro não classifica (item inativo ou fora da planilha) entra no fim da fila. O bruto polido segue a prioridade do quadro.
 - **Urgente**: hélice com menos de 1 mês de cobertura, contando estoque livre e peças mais adiantadas; a quantidade é a que a regra de fluxo permite enviar. Bucha: mesma urgência do quadro das buchas.
 - **Limite**: o operador não envia acima do recomendado, nem com motivo; só a administração faz isso, pela tela da OP.
 - **Dados**: estoque, venda, média e cobertura não são enviados a esses usuários.
