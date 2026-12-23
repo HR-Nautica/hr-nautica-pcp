@@ -150,17 +150,22 @@ test('envio para a Pintura: mínimo e máximo por giro, em dezenas', () => {
   assert.deepEqual(plan(210, 100, 20), [0, 20, 2.1]);
   assert.deepEqual(plan(350, 100, 20), [0, 20, 3.5]);
   assert.deepEqual(plan(-30, 100, 1000), [330, 670, -0.3]);
-  // Giro baixo: envia com 3 meses ou menos, repõe até 5 (mínimo de 10 peças) e aceita o lote inteiro até 6.
+  // Giro baixo: envia com 3 meses ou menos, repõe até 5 e aceita o lote inteiro até 6.
   assert.deepEqual(plan(120, 49, 170), [170, 0, 2.4]);
-  assert.deepEqual(plan(30, 10, 48), [20, 28, 3]);
+  assert.deepEqual(plan(30, 10, 48), [48, 0, 3]);
   assert.deepEqual(plan(31, 10, 48), [0, 48, 3.1]);
-  assert.deepEqual(plan(0, 0.2, 40), [10, 30, 0]);
+  assert.deepEqual(plan(0, 0.2, 40), [40, 0, 0]);
   assert.deepEqual(plan(150, 50, 40), [0, 40, 3]);
   // Sem dados não há regra; sem venda média segura, a não ser que falte peça.
   assert.equal(plan(null, 100, 10), null);
   assert.equal(plan(5, null, 10), null);
   assert.deepEqual(plan(5, 0, 10), [0, 10, null]);
-  assert.deepEqual(plan(-12, null, 50), [20, 30, null]);
+  assert.deepEqual(plan(-12, null, 50), [50, 0, null]);
+  // Lote mínimo da Pintura: 50 para ir e 50 para ficar; senão, vai inteiro.
+  assert.deepEqual(plan(30, 10, 100), [50, 50, 3]);
+  assert.deepEqual(plan(30, 10, 99), [99, 0, 3]);
+  assert.deepEqual(plan(100, 60, 129), [129, 0, 1.6]);
+  assert.deepEqual(plan(100, 60, 130), [80, 50, 1.6]);
 });
 
 test('coluna Estoque usinado divide a necessidade entre os lotes do item e põe no topo quem pode seguir', () => {

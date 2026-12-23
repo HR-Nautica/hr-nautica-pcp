@@ -4,7 +4,7 @@ import { readHeliceOrders } from './helice-order-store.js';
 import { boardStageOf, getProductionBoard } from './production-board.js';
 import { getBuchaBoard } from './bucha-board.js';
 import { buchaStageOf } from './production-stages.js';
-import { flowPlan } from './stage-flow.js';
+import { FLOW_RULE, flowPlan } from './stage-flow.js';
 import { executeHeliceOrder } from './helice-order-execution.js';
 import { OPERATOR_PROFILES } from './operator-access.js';
 
@@ -14,7 +14,7 @@ export const URGENT_MONTHS = 1;
 const SECTIONS = {
   3: { title: 'Próximos para usinar', next: 'Usinagem', here: 'Estoque bruto' },
   4: { title: 'Usinar', next: 'Estoque usinado' },
-  5: { title: 'Enviar para a pintura', next: 'Pintura', here: 'Estoque usinado' },
+  5: { title: 'Enviar para a pintura', next: 'Pintura', here: 'Estoque usinado', minLot: FLOW_RULE.paintMinLot },
   vulcanizacao: { title: 'Vulcanizar', next: 'Recebimento da HR' }
 };
 const stageOf = order => order.kind === 'bucha' ? buchaStageOf(order) : boardStageOf(order);
@@ -120,6 +120,7 @@ export async function executeOperatorAction(key, orderId, input, actor) {
     const { idempotent = false } = await executeHeliceOrder(orderId, command, actor, { receipt: profile.kind === 'bucha' });
     return { idempotent };
   } catch (error) {
+    if (error.code === 'PAINT_MIN_LOT') throw new CatalogError(error.message.replace(/informe o motivo\.$/, 'fale com a HR.'), error.code, error.status);
     if (error.code === 'STAGE_LIMIT') throw new CatalogError(error.message.replace(/ ou informe o motivo\.$/, '. Para enviar mais, fale com a HR.'), error.code, error.status);
     throw error;
   }

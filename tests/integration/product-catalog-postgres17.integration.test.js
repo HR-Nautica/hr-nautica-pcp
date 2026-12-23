@@ -1020,20 +1020,21 @@ test('Estoque usinado: só vai para a Pintura o que a cobertura pede; o resto fi
   await assert.rejects(send(order.id,1,'8b',90,{held:10}),/Estoque usinado/);
   assert.equal(await getFlowPlan(order.id),null);
   await send(order.id,1,'8b',100);
-  // Físico 6 − vendido 16 = −10; média 5: repõe até 5 meses, em dezenas.
-  assert.deepEqual((({send,hold,coverage,ahead})=>[send,hold,coverage,ahead])(await getFlowPlan(order.id)),[40,60,-2,0]);
-  assert.equal((await getProductionBoard()).stages[4].cards[0].flow.send,40);
+  // Físico 6 − vendido 16 = −10; média 5: repõe até 5 meses (35), mas a Pintura recebe no mínimo 50.
+  assert.deepEqual((({send,hold,coverage,ahead})=>[send,hold,coverage,ahead])(await getFlowPlan(order.id)),[50,50,-2,0]);
+  assert.equal((await getProductionBoard()).stages[4].cards[0].flow.send,50);
   await assert.rejects(send(order.id,2,'8c',100),{code:'STAGE_LIMIT'});
   await assert.rejects(send(order.id,2,'8c',0,{held:100}),/não há o que registrar/);
   await assert.rejects(send(order.id,2,'8c',40,{held:50}),/Distribua/);
-  const sent=await send(order.id,2,'8d',40,{held:60}),[rest]=sent.children;
-  assert.deepEqual([sent.order.current_stage.name,sent.order.remaining_quantity,rest.status,rest.current_stage.name,rest.remaining_quantity],['Pintura',40,'open','Estoque usinado',60]);
+  await assert.rejects(send(order.id,2,'8c',40,{held:60}),{code:'PAINT_MIN_LOT',status:409});
+  const sent=await send(order.id,2,'8d',50,{held:50}),[rest]=sent.children;
+  assert.deepEqual([sent.order.current_stage.name,sent.order.remaining_quantity,rest.status,rest.current_stage.name,rest.remaining_quantity],['Pintura',50,'open','Estoque usinado',50]);
   assert.equal((await getHeliceAnalysis()).items.find(item=>item.id===product.id).incoming_quantity,100);
-  // −10 + 40 na Pintura = 6 meses: segura, a não ser com motivo registrado.
-  assert.deepEqual((({send,coverage,ahead})=>[send,coverage,ahead])(await getFlowPlan(rest.id)),[0,6,40]);
-  await assert.rejects(send(rest.id,1,'8e',60),{code:'STAGE_LIMIT'});
-  const forced=(await send(rest.id,1,'8f',20,{held:40,limitReason:'Pedido novo'})).order.events.at(-1);
-  assert.deepEqual([forced.flow.limit,forced.flow.reason,forced.held],[0,'Pedido novo',40]);
+  // −10 + 50 na Pintura = 8 meses: segura, a não ser com motivo registrado.
+  assert.deepEqual((({send,coverage,ahead})=>[send,coverage,ahead])(await getFlowPlan(rest.id)),[0,8,50]);
+  await assert.rejects(send(rest.id,1,'8e',50),{code:'STAGE_LIMIT'});
+  const forced=(await send(rest.id,1,'8f',20,{held:30,limitReason:'Pedido novo'})).order.events.at(-1);
+  assert.deepEqual([forced.flow.limit,forced.flow.reason,forced.flow.min_lot,forced.held],[0,'Pedido novo',50,30]);
   assert.equal((await listHeliceOrders()).filter(item=>item.product_id===product.id).reduce((sum,item)=>sum+item.remaining_quantity,0),100);
 });
 
@@ -1110,6 +1111,8 @@ test('usuário da operação: entra, vê e registra só a própria etapa; o rest
     // Estoque usinado: acima do limite não passa, nem informando motivo.
     const above=await post(codan,report(order.id,2,'af',100,{limitReason:'quero enviar'}));
     assert.deepEqual([above.status,above.data.code],[409,'STAGE_LIMIT']);assert.match(above.data.error,/fale com a HR/);
+    const short=await post(codan,report(order.id,2,'be',40,{held:60,limitReason:'quero dividir'}));
+    assert.deepEqual([short.status,short.data.code],[409,'PAINT_MIN_LOT']);assert.match(short.data.error,/fale com a HR/);
     const sendable=(await codan('/api/operator/board')).data.sections[0].cards.find(item=>item.id===order.id);
     assert.ok(sendable.send>0&&sendable.send<100&&sendable.urgent===sendable.send);
     assert.equal((await post(codan,report(order.id,2,'ba',sendable.send,{held:sendable.hold}))).status,200);

@@ -5,7 +5,7 @@ import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
 import { consumeLatao } from './latao-stock.js';
 import { readHeliceCoverage } from './helice-analysis.js';
 import { boardStageOf } from './production-board.js';
-import { FLOW_GATES, flowPlan } from './stage-flow.js';
+import { FLOW_GATES, FLOW_RULE, flowPlan, splitsBelowPaintLot } from './stage-flow.js';
 import { buchaStageOf, currentBuchaOrder, withReceipt, withRework, withWaitingMaterial } from './production-stages.js';
 
 // start: bucha sai de Aguardando matéria-prima para Usinagem; hold: volta (só antes de qualquer apontamento).
@@ -141,6 +141,10 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
         throw new CatalogError(`Distribua as ${counted} peças entre aprovadas, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
       }
       Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location });
+      const belowLot = Boolean(gate) && splitsBelowPaintLot(boardStageOf(order), counted - held, held);
+      if (belowLot && !limitReason) {
+        throw new CatalogError(`Lote mínimo da Pintura: ${FLOW_RULE.paintMinLot} peças para ir e ${FLOW_RULE.paintMinLot} para ficar. Envie o lote inteiro ou informe o motivo.`, 'PAINT_MIN_LOT', 409);
+      }
       // Só segue o que a cobertura pede; acima disso, apenas com motivo registrado.
       const plan = gate && approved ? await readFlowPlan(client, order) : null;
       if (plan?.send !== undefined) {
@@ -151,6 +155,7 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
         }
         event.flow = { limit: plan.send, coverage: plan.coverage, monthly: plan.monthly, ...(above ? { reason: limitReason } : {}) };
       }
+      if (belowLot) event.flow = { ...event.flow, reason: limitReason, min_lot: FLOW_RULE.paintMinLot };
       if (held) {
         const child = splitLot({ quantity: held, status: 'open' });
         Object.assign(event, { held, held_id: child.id, held_number: child.number });

@@ -29,11 +29,11 @@ function flowLabel({ stage, send, hold, coverage }) {
   if (!send) return 'Segurar' + (coverage === undefined ? ' · hélices completas' : ' · ' + (coverage === null ? 'sem venda média' : boardMonths(coverage) + ' meses de cobertura'));
   return hold ? `${flowNext[stage]}: enviar ${boardPieces(send)} · segurar ${boardPieces(hold)}` : 'Enviar para ' + flowNext[stage].toLowerCase();
 }
-function flowRuleTip(stage, { lowTurnover, normal, low }, productionMonths) {
+function flowRuleTip(stage, { lowTurnover, normal, low, paintMinLot }, productionMonths) {
   const lowTotal = Math.max(low.total, productionMonths), of = `Média de ${lowTurnover} pç/mês ou mais: `, under = ` Abaixo de ${lowTurnover} pç/mês: `;
   return stage === 3
     ? `O bruto polido espera aqui e só vai para a Usinagem para completar o total de meses, somando estoque livre e peças da usinagem em diante. ${of}${boardMeta(productionMonths)} no total (${boardMeta(normal.paint)} prontos, o restante no Estoque usinado).${under}${boardMeta(lowTotal)}. Saldo de bruto: enviar = Colocar OP das hélices que o usam.`
-    : `Cobertura = (físico − vendido + peças da Pintura à Gravação) ÷ média mensal. ${of}pinta com ${boardMeta(normal.paint)} ou menos e repõe até ${boardMeta(normal.total)}; o lote vai inteiro se não passar de ${boardMeta(normal.ceiling)}.${under}pinta com ${boardMeta(low.paint)} ou menos e repõe até ${boardMeta(low.total)}; inteiro até ${boardMeta(low.ceiling)}. O que não é pintado fica no Estoque usinado.`;
+    : `Cobertura = (físico − vendido + peças da Pintura à Gravação) ÷ média mensal. ${of}pinta com ${boardMeta(normal.paint)} ou menos e repõe até ${boardMeta(normal.total)}; o lote vai inteiro se não passar de ${boardMeta(normal.ceiling)}.${under}pinta com ${boardMeta(low.paint)} ou menos e repõe até ${boardMeta(low.total)}; inteiro até ${boardMeta(low.ceiling)}. Ao dividir, vão pelo menos ${paintMinLot} peças e ficam pelo menos ${paintMinLot}; se não der, vai o lote inteiro. O que não é pintado fica no Estoque usinado.`;
 }
 
 // Entrada prevista calculada pelo servidor (server/production-forecast.js).

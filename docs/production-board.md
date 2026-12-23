@@ -123,7 +123,8 @@ Pedido do responsável: não faltar hélice e não gastar com pintura sem necess
 - **Cobertura** = (físico − vendido + peças do item da Pintura à Gravação) ÷ média mensal, truncada em uma casa.
 - **Média ≥ 50 pç/mês** (limites do responsável): envia com 2 meses ou menos; repõe até 3; o lote segue inteiro se não passar de 3,5.
 - **Média < 50 pç/mês** (confirmado pelo responsável): envia com 3 meses ou menos; repõe até 5; o lote segue inteiro se não passar de 6. Venda irregular exige folga maior; reposição maior reduz envios pequenos.
-- Quantidade parcial em dezenas, mínimo 10. Vendido acima do estoque sempre envia. Sem saldo, ou sem média e sem falta, não há recomendação nem bloqueio; média zero sem falta: segurar.
+- **Lote mínimo da Pintura: 50 peças** (responsável, 23/12/2026), tanto para ir quanto para ficar. Se a divisão deixar menos de 50 de um lado, o lote segue inteiro; por isso, lote com menos de 100 peças não é dividido. O registro recusa a divisão menor (`PAINT_MIN_LOT`), salvo com motivo da administração; o operador não informa motivo. Não vale para a etapa 3 (Usinagem), que segue em dezenas, mínimo 10.
+- Quantidade parcial em dezenas. Vendido acima do estoque sempre envia. Sem saldo, ou sem média e sem falta, não há recomendação nem bloqueio; média zero sem falta: segurar.
 - Lotes do mesmo item dividem a mesma necessidade, na ordem da fila. Quem pode seguir fica no topo da coluna 5.
 - Ao registrar a etapa 5, as peças seguradas (`held`) viram um lote aberto na mesma etapa e continuam em Entradas previstas. Enviar acima do limite exige motivo, gravado no evento (`flow.reason`; `paint.reason` nos primeiros registros); sem ele o servidor recusa (`STAGE_LIMIT`, 409).
 
