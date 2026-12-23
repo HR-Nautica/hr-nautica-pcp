@@ -12,7 +12,8 @@ Decisão do responsável: do Tiny só interessam **SKU e estoque físico**; as p
 - **Item ausente na planilha de vendidos = zero vendido**, inclusive sem linha no Tiny. SKU repetido em vendidos soma; no Tiny é erro.
 - Item cadastrado sem linha no Tiny mantém o físico anterior e aparece na conferência.
 - Vendido sem cadastro, de produto inativo ou com "Peças vendidas" desmarcado não entra na conta e é listado com o motivo.
-- **Média mensal e saídas do período não são mais importadas**: ficam com o último valor. A média das hélices vem da planilha PCP (Análise de Brutos → Atualizar médias pela planilha).
+- **Suprimentos (23/12/2026)**: a mesma planilha do Tiny alimenta a aba Suprimentos: estoque físico, vendido e a coluna **Média mensal**, quando vem preenchida (o Tiny só preenche ao exportar com período; a exportação de 22/12/2026 veio vazia). Grava `hrn_suprimentos_medias_v1` na mesma transação; coluna vazia mantém a última média; sem nenhuma, vale a da planilha de suprimentos.
+- **Hélices, brutos e buchas não usam a média nem as saídas do período desta planilha**: ficam com o último valor. A média das hélices vem da planilha PCP (Análise de Brutos → Atualizar médias pela planilha).
 - Permissões por produto (`tinyImportFields`): só físico e vendido. Valores antigos continuam aceitos e são ignorados. Brutos e buchas do ERP seguem protegidos.
 - Aviso quando as datas nos nomes dos arquivos são de dias diferentes. A Análise de Hélices mostra a data do último envio.
 - Registro em `product_catalog_imports` (`tiny_stock_v1`), com usuário, horário e os dois nomes de arquivo. Sem migration.

@@ -22,3 +22,10 @@ test('as duas planilhas são reconhecidas pelas colunas, em qualquer ordem',()=>
  assert.throws(()=>identifyPcpFiles([stock,stock]),/Falta a de peças vendidas/);assert.throws(()=>identifyPcpFiles([sales,sales]),/Falta a de estoque/);
  assert.throws(()=>identifyPcpFiles([stock,other]),/outra\.xlsx: não reconheci/);assert.throws(()=>identifyPcpFiles([stock]),/Envie as duas/);assert.throws(()=>identifyPcpFiles(undefined),/Envie as duas/);
 });
+import {parseTinyAverages} from '../../server/tiny-stock-sync.js';
+test('média mensal do Tiny: coluna ausente ou vazia não é zero',()=>{
+ const head=['Produto','Código (SKU)','Estoque físico','Média mensal'];
+ assert.equal(parseTinyAverages(workbook([row('A',1)])),null);
+ assert.equal(parseTinyAverages(workbook([['A','A',1,null],['B','B',2,null]],head)),null);
+ assert.deepEqual([...parseTinyAverages(workbook([['A','hr a',1,7.5],['B','B',2,0],['C','C',2,null]],head))],[['HR A',7.5],['B',0]]);
+});

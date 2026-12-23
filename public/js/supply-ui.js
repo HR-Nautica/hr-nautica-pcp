@@ -27,7 +27,7 @@ function supplyModal(title, body, save) {
 }
 
 async function renderSupplyAnalysis() {
-  const { rows, program, nextOrder, missing } = await request(SUPPLY_API);
+  const { rows, program, averages, nextOrder, missing } = await request(SUPPLY_API);
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-suprimentos') return;
   installInfoTips();
   $('page-actions').innerHTML = '<button class="secondary" id="sp-sync">Atualizar PCP</button>' + (program ? '<button id="sp-send" disabled>Enviar pedido</button>' : '');
@@ -38,19 +38,19 @@ async function renderSupplyAnalysis() {
   const stat = (label, count, tip, tone = '') => '<span class="lg-item' + (count ? tone : '') + '">' + label + ' <strong>' + supplyNumber(count) + '</strong>' + infoIcon(tip, label) + '</span>';
   const head = (label, tip) => '<th class="stock-number"><span class="ba-th">' + label + (tip ? infoIcon(tip, label) : '') + '</span></th>';
   const shown = [['need', 'Precisa enviar'], ['short', 'Em falta'], ['order', 'Com pedido em aberto'], ['negative', 'Estoque negativo'], ['out', 'Fora da programação']];
-  $('content').innerHTML = (program ? '' : '<p class="card pb-warning">Envie a planilha de suprimentos para ver média, cobertura, sugestão e quem faz cada item.</p>')
+  $('content').innerHTML = (program ? '' : '<p class="card pb-warning">Estoque e vendido já vêm do Atualizar PCP. Envie uma vez a planilha de suprimentos para trazer quem faz cada item, os kits, a média atual e os pedidos em aberto.</p>')
     + '<section class="lg-strip" aria-label="Resumo dos suprimentos">' + (program ? stat('Produzidos', planned.filter(row => row.origin === 'produzido').length, 'Itens da Sheila e do Danilo sem "- RV" no nome, e o KIT BB (compramos os insumos e produzimos).')
     + stat('Revenda', planned.filter(row => row.origin === 'revenda').length, 'Comprar, embalar e revender: itens com "- RV" no nome e os do Alberto, como as capas de capô.')
     + stat('Precisa enviar', planned.filter(row => row.suggested).length, 'Itens que não chegam à cobertura desejada nem com os pedidos em aberto.') : '')
     + stat('Em falta', rows.filter(short).length, 'Vendido acima do estoque físico, com ou sem programação.', ' lg-short')
-    + '<span class="lg-actions">' + (program ? infoIcon('Planilha ' + program.fileName + ', enviada por ' + program.importedBy + ' em ' + supplyMoment(program.importedAt) + '.' + (missing.length ? ' Itens da planilha sem cadastro ativo aqui: ' + missing.slice(0, 30).join(', ') + (missing.length > 30 ? ' e mais ' + (missing.length - 30) : '') + '.' : ''), 'Origem dos dados', missing.length ? 'warn' : undefined) : '') + (program ? '<button type="button" class="lg-link" id="sp-fill">Usar sugestões</button>' : '') + '<button type="button" class="lg-link" id="sp-sheet">Enviar planilha</button></span></section>'
+    + '<span class="lg-actions">' + (program ? infoIcon('Estoque e vendido: Atualizar PCP. Média mensal: ' + (averages ? 'Atualizar PCP de ' + supplyMoment(averages.updatedAt) : 'planilha de suprimentos') + '. Itens, quem faz e kits: ' + program.fileName + ', enviada por ' + program.importedBy + ' em ' + supplyMoment(program.importedAt) + '.' + (missing.length ? ' Itens da planilha sem cadastro ativo aqui: ' + missing.slice(0, 30).join(', ') + (missing.length > 30 ? ' e mais ' + (missing.length - 30) : '') + '.' : ''), 'Origem dos dados', missing.length ? 'warn' : undefined) : '') + (program ? '<button type="button" class="lg-link" id="sp-fill">Usar sugestões</button>' : '') + '<button type="button" class="lg-link" id="sp-sheet">Enviar planilha</button></span></section>'
     + '<section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="sp-search" type="search" placeholder="Descrição ou SKU" autocomplete="off"></label>'
     + (program ? '<label>Tipo<select id="sp-origin">' + supplyOptions('Todos', Object.entries(supplyOrigins)) + '</select></label><label>Quem faz<select id="sp-who">' + supplyOptions('Todos', whos) + '</select></label>' : '')
     + '<label>Mostrar<select id="sp-show">' + supplyOptions(program ? 'Programados' : 'Todos', program ? shown : shown.filter(([key]) => ['short', 'negative'].includes(key))) + '</select></label>'
     + (program ? '<label class="sp-months">Meses<input id="sp-months" type="number" min="0.5" max="24" step="0.5" value="' + program.months + '" aria-label="Cobertura desejada em meses"></label>' : '')
     + '<span class="ba-count" id="sp-count" role="status" aria-live="polite"></span>' + '</div></section>'
     + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Itens de suprimentos" tabindex="0"><table class="ba-table"><thead><tr><th>Item</th><th>Quem faz</th>' + head('Estoque') + head('Vendido') + head('Livre', 'Estoque físico menos o que já foi vendido.')
-    + head('Em pedido', 'O que falta chegar dos pedidos em aberto. Para kit de juntas, quantos kits as peças pedidas completam.') + head('Média mês', 'Média mensal da planilha enviada.')
+    + head('Em pedido', 'O que falta chegar dos pedidos em aberto. Para kit de juntas, quantos kits as peças pedidas completam.') + head('Média mês', averages ? 'Média mensal do Tiny, do último Atualizar PCP que trouxe a coluna preenchida.' : 'Média mensal da planilha de suprimentos. Passa a vir do Atualizar PCP quando a planilha do Tiny trouxer a coluna Média mensal preenchida.')
     + head('Cobertura', 'Livre ÷ média mensal, em meses. Depois da seta, contando o que já está em pedido.')
     + head('Sugestão', 'Meses desejados × média − livre − em pedido, arredondado para cima.') + '<th class="stock-number">Enviar</th></tr></thead><tbody id="sp-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="sp-more" hidden>Mostrar mais</button>';
   $('sp-sheet').onclick = () => renderSupplyImport();

@@ -1,10 +1,10 @@
 import { withConnection } from './database.js';
-import { incomingBySku, nextNumber, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
+import { HELICE_LINE_TYPES, incomingBySku, nextNumber, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 
 // Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
-// Livre = físico − vendido, como o Estoque 1 das hélices. Média, responsável e pedidos vêm da programação (supply-program.js).
-export const HELICE_LINE_TYPES = Object.freeze(['Hélice usinada', 'Hélice bruta', 'Bucha']);
+// Livre = físico − vendido, como o Estoque 1 das hélices. Responsável e pedidos vêm da programação (supply-program.js).
+// Média: a última do Atualizar PCP; sem ela, a da planilha de suprimentos.
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
 // Ordem da planilha: maior Comprar primeiro e depois a menor PRIO. Fora da programação: vendido sem saldo, físico negativo e o resto.
@@ -13,10 +13,10 @@ const compare = (a, b) => a.programmed !== b.programmed ? (a.programmed ? -1 : 1
   ? (b.buy ?? 0) - (a.buy ?? 0) || (a.priority ?? Infinity) - (b.priority ?? Infinity) || (b.monthly ?? 0) - (a.monthly ?? 0) || a.description.localeCompare(b.description, 'pt-BR')
   : loose(a) - loose(b) || (loose(a) < 2 ? a.free - b.free : 0) || (b.sold ?? 0) - (a.sold ?? 0) || a.description.localeCompare(b.description, 'pt-BR');
 
-export function buildSupplyRows(items, { program = null, lines = [] } = {}) {
+export function buildSupplyRows(items, { program = null, lines = [], averages = null } = {}) {
   const planned = new Map((program?.items ?? []).map(item => [supplySku(item.sku), item])), incoming = incomingBySku(lines, program?.kits), months = program?.target_months ?? 0;
   return items.filter(item => !HELICE_LINE_TYPES.includes(item.item_type)).map(item => {
-    const key = supplySku(item.primary_sku), entry = planned.get(key), monthly = program?.averages?.[key] ?? 0;
+    const key = supplySku(item.primary_sku), entry = planned.get(key), monthly = averages?.averages?.[key] ?? program?.averages?.[key] ?? 0;
     const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0;
     const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months });
     return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, on_order, monthly, ...need,
@@ -30,15 +30,15 @@ async function readSupplies(client) {
     FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
     WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))`, [HELICE_LINE_TYPES])).rows;
   await attachTinyStockMetrics(client, items);
-  const { program, orders } = await readSupplyState(client);
-  return { program, orders, rows: buildSupplyRows(items, { program, lines: orders.lines }) };
+  const { program, orders, averages } = await readSupplyState(client);
+  return { program, orders, averages, rows: buildSupplyRows(items, { program, lines: orders.lines, averages }) };
 }
 const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, months: program.target_months } : null;
 
 export async function getSupplyAnalysis() {
   return withConnection(async client => {
-    const { program, orders, rows } = await readSupplies(client), found = new Set(rows.map(row => supplySku(row.sku)));
-    return { rows, program: sourceOf(program), nextOrder: program ? nextNumber(orders.sequence, new Date()).number : null,
+    const { program, orders, averages, rows } = await readSupplies(client), found = new Set(rows.map(row => supplySku(row.sku)));
+    return { rows, program: sourceOf(program), averages: averages ? { fileName: averages.file_name, updatedAt: averages.updated_at } : null, nextOrder: program ? nextNumber(orders.sequence, new Date()).number : null,
       missing: (program?.items ?? []).filter(item => !found.has(supplySku(item.sku))).map(item => item.sku) };
   });
 }
