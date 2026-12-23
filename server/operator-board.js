@@ -7,6 +7,8 @@ import { buchaStageOf } from './production-stages.js';
 import { FLOW_RULE, flowPlan } from './stage-flow.js';
 import { executeHeliceOrder } from './helice-order-execution.js';
 import { OPERATOR_PROFILES } from './operator-access.js';
+import { readSupplies } from './supply-analysis.js';
+import { supplySku } from './supply-program.js';
 
 // Tela da operação: todos os lotes das etapas do perfil, urgentes ou não (decisão do responsável em 23/12/2026). Estoque, venda, cobertura e demais etapas não saem do servidor.
 // Urgente: a hélice cobre menos de 1 mês com o que já está pronto ou mais adiantado (mesmo prazo do "Gerar OP urgente").
@@ -89,6 +91,24 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
   return { profile: { key, label: profile.label, summary: profile.summary }, sections, items: profile.kind === 'helice' ? heliceItems(sections, ranks) : null, raws, sent };
 }
 
+// Entradas Previstas de quem faz: um item por linha, com os pedidos em aberto. Só consulta; estoque, venda e média não saem do servidor.
+// Urgente: vendido acima do estoque (PRIO -1 da planilha). Depois, a prioridade da Necessidade PCP.
+export function buildOperatorSupplies({ profile: key, lines, rows }) {
+  const works = OPERATOR_PROFILES[key].supplies;
+  if (!works) return null;
+  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), items = new Map();
+  for (const line of lines) {
+    if (!works(line.responsible ?? '')) continue;
+    const sku = supplySku(line.sku), row = bySku.get(sku);
+    const item = items.get(sku) ?? { sku: line.sku, description: line.description, unit: line.unit, responsible: line.responsible, urgent: Boolean(row && row.sold > 0 && row.free !== null && row.free < 0), rank: row?.rank ?? Infinity, pending: 0, orders: [] };
+    item.pending = Math.round((item.pending + line.pending) * 1000) / 1000;
+    item.orders.push({ number: line.order, date: line.date, due: line.due, ordered: line.ordered, pending: line.pending });
+    items.set(sku, item);
+  }
+  return [...items.values()].sort((a, b) => b.urgent - a.urgent || (a.rank === b.rank ? 0 : a.rank - b.rank) || a.description.localeCompare(b.description, 'pt-BR'))
+    .map(({ rank, ...item }, index) => ({ priority: index + 1, ...item, orders: item.orders.sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? ''))) }));
+}
+
 function profileOf(key) {
   if (!Object.hasOwn(OPERATOR_PROFILES, key ?? '')) throw new CatalogError('Perfil de acesso inválido.', 'OPERATOR_FORBIDDEN', 403);
   return OPERATOR_PROFILES[key];
@@ -96,10 +116,12 @@ function profileOf(key) {
 
 export async function getOperatorBoard(key) {
   const profile = profileOf(key);
+  const supplies = profile.supplies ? await withConnection(async client => { const { orders, rows } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows }); }) : null;
+  if (!profile.stages.length) return { ...buildOperatorBoard({ profile: key, stages: [], versions: new Map() }), supplies, generatedAt: new Date().toISOString() };
   // Versões lidas antes do quadro: se a OP mudar no meio, o registro é recusado e a tela recarrega.
   const orders = await withConnection(client => readHeliceOrders(client)), versions = new Map(orders.map(order => [order.id, order.version]));
   const { stages } = profile.kind === 'bucha' ? await getBuchaBoard() : await getProductionBoard();
-  return { ...buildOperatorBoard({ profile: key, stages, versions, orders }), generatedAt: new Date().toISOString() };
+  return { ...buildOperatorBoard({ profile: key, stages, versions, orders }), supplies, generatedAt: new Date().toISOString() };
 }
 
 // Registro da própria etapa. O operador não pode passar do limite de envio (sem motivo) nem mexer em lote de outra etapa.
