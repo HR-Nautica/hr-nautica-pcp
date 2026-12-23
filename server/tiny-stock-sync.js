@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { TINY_STOCK_METRICS, attachTinyStockMetrics } from './tiny-stock-metrics.js';
-import { tinyImportFields } from './tiny-import-policy.js';
+import { TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
 import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
 
@@ -103,6 +103,13 @@ export async function getLastTinyStockUpdate(scope = 'all') {
       AND ($1='all' OR COALESCE(result->>'scope','all') IN ('all',$1)) ORDER BY imported_at DESC,id DESC LIMIT 1`, [scope])).rows[0] || null);
 }
 
+// Suprimentos recebem sempre físico e vendido (decisão do responsável em 23/12/2026); a seleção por produto vale para hélices, brutos e buchas.
+const isSupply = product => !HELICE_LINE_TYPES.includes(product.item_type);
+const pcpFields = product => isSupply(product) ? [...TINY_IMPORT_FIELDS] : tinyImportFields(product);
+// Suprimento sem mudança não repete no histórico: a leitura usa a última posição gravada, que é a mesma.
+const same = (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && Number(a) === Number(b);
+const isRepeated = item => !HELICE_LINE_TYPES.includes(item.itemType) && same(item.previous, item.current) && same(item.previousMetrics.expected_outgoing_quantity, item.metrics.expected_outgoing_quantity);
+
 // Sem `sales`, o vendido anterior é preservado; a tela sempre envia as duas planilhas.
 export async function syncTinyStock(buffer, { actor, fileName, requestId, preview = false, expectedPlan, scope = 'all', sales = null, salesFileName = null }) {
   if (!TINY_SCOPES.includes(scope)) throw new CatalogError('Família de sincronização inválida.');
@@ -126,6 +133,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       FROM public.master_items WHERE $2 OR primary_sku_normalized=ANY($1::text[]) ORDER BY id FOR UPDATE`, [[...stockBySku.keys()], Boolean(sales)])).rows;
     await attachTinyStockMetrics(client, catalog);
     const bySku = new Map(catalog.map(product => [product.primary_sku_normalized, product]));
+    const balances = new Map((await client.query('SELECT product_id,physical_quantity,version FROM public.product_stock_balances WHERE product_id=ANY($1::uuid[]) ORDER BY product_id FOR UPDATE', [catalog.map(product => product.id)])).rows.map(row => [row.product_id, row]));
     for (const key of new Set([...stockBySku.keys(), ...soldBySku.keys(), ...(sales ? bySku.keys() : [])])) {
       const stock = stockBySku.get(key), sale = soldBySku.get(key), product = bySku.get(key), listed = Boolean(stock || sale);
       if (!product) {
@@ -137,7 +145,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       const detail = { sku: stock?.sku ?? sale?.sku ?? product.primary_sku, description: product.description, ...(sale ? { quantity: sale.quantity } : {}) };
       const ignoreSale = reason => { if (sale) result.ignoredSales.push({ ...detail, reason }); };
       if (product.status !== 'active') { ignoreSale('Produto inativo'); if (listed) { result.inactive++; result.inactiveItems.push(detail); } continue; }
-      const allowed = tinyImportFields(product);
+      const allowed = pcpFields(product);
       if (!allowed.includes('expected_outgoing_quantity')) ignoreSale('Peças vendidas desmarcadas no cadastro do produto');
       const fields = allowed.filter(field => field === 'physical_quantity' ? Boolean(stock) : Boolean(sales));
       if (!fields.length) {
@@ -151,7 +159,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       if (fields.includes('expected_outgoing_quantity')) metrics.expected_outgoing_quantity = sale?.quantity ?? 0;
       // Fora das duas planilhas: só interessa se havia vendido a zerar.
       if (!listed && !Number(previousMetrics.expected_outgoing_quantity ?? 0)) continue;
-      const old = (await client.query('SELECT physical_quantity,version FROM public.product_stock_balances WHERE product_id=$1 FOR UPDATE', [product.id])).rows[0];
+      const old = balances.get(product.id);
       result.changes.push({ productId: product.id, sku: detail.sku, description: product.description, itemType: product.item_type, productVersion: product.version, stockVersion: old?.version ?? null,
         previous: old?.physical_quantity ?? null, current: fields.includes('physical_quantity') ? stock.quantity : (old?.physical_quantity ?? null), fields, previousMetrics, metrics });
       result.updated++;
@@ -160,7 +168,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     let averages = null, units = null;
     if (sales && scope === 'all') {
       const parsed = parseTinyAverages(buffer);
-      const supplies = catalog.filter(product => product.status === 'active' && !HELICE_LINE_TYPES.includes(product.item_type)), byUnit = parseTinyUnits(buffer);
+      const supplies = catalog.filter(product => product.status === 'active' && isSupply(product)), byUnit = parseTinyUnits(buffer);
       units = Object.fromEntries(supplies.filter(product => byUnit.has(product.primary_sku_normalized)).map(product => [product.primary_sku, byUnit.get(product.primary_sku_normalized)]));
       averages = parsed && Object.fromEntries(supplies.filter(product => parsed.has(product.primary_sku_normalized))
         .map(product => [product.primary_sku, parsed.get(product.primary_sku_normalized)]));
@@ -169,11 +177,11 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     result.planChecksum = hash(JSON.stringify(result));
     if (preview) return { ...result, preview: true };
     if (expectedPlan && expectedPlan !== result.planChecksum) throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.', 'TINY_PREVIEW_STALE', 409);
-    for (const item of result.changes) {
-      if (!item.fields.includes('physical_quantity')) continue;
-      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) VALUES($1,$2,'tiny_import',clock_timestamp(),$3) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [item.productId, item.current, actor]);
+    const physical = result.changes.filter(item => item.fields.includes('physical_quantity'));
+    if (physical.length) {
+      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) SELECT id,quantity,'tiny_import',clock_timestamp(),$3 FROM unnest($1::uuid[],$2::numeric[]) AS line(id,quantity) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [physical.map(item => item.productId), physical.map(item => item.current), actor]);
     }
-    const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify(result)]);
+    const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify({ ...result, changes: result.changes.filter(item => !isRepeated(item)) })]);
     if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);
     if (units && Object.keys(units).length) await saveSupplyUnits(client, units, actor);
     if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated };
