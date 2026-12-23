@@ -349,15 +349,15 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
       return sum + link.per_helice * Math.max(0, Number(item.monthly_average) - Number(item.stock_one_quantity ?? 0));
     }, 0);
     const finalizada = product ? Math.max(0, Number(product.physical_quantity ?? 0)) : 0;
-    const aguardando = inStage('aguardando'), usinagem = inStage('usinagem'), vulcanizacao = inStage('vulcanizacao'), retrabalho = inStage('retrabalho');
+    const aguardando = inStage('aguardando'), usinagem = inStage('usinagem'), vulcanizacao = inStage('vulcanizacao'), retrabalho = inStage('retrabalho'), recebimento = inStage('recebimento');
     // "OP em aberto" da planilha: ainda não usinadas (aguardando matéria-prima + usinagem).
-    const openOrders = aguardando + usinagem, inProduction = openOrders + vulcanizacao + retrabalho;
+    const openOrders = aguardando + usinagem, inProduction = openOrders + vulcanizacao + recebimento + retrabalho;
     const coverage = consumption ? Math.trunc(finalizada / consumption * 10) / 10 : null;
     const virtualCoverage = consumption ? Math.trunc((finalizada + inProduction) / consumption * 10) / 10 : null;
     const need = consumption === null ? null : Math.max(0, Math.ceil((consumption * months - finalizada - inProduction) / 10) * 10);
-    const urgent = critical > 0 && finalizada + vulcanizacao + retrabalho < critical;
+    const urgent = critical > 0 && finalizada + vulcanizacao + recebimento + retrabalho < critical;
     return { code: model.code, description: product?.description ?? model.description ?? null, product_id: product?.id ?? null, registered: Boolean(product),
-      issue: buchaStockIssue(product), finalizada, aguardando, usinagem, open_orders: openOrders, vulcanizacao, retrabalho, in_production: inProduction, consumption,
+      issue: buchaStockIssue(product), finalizada, aguardando, usinagem, open_orders: openOrders, vulcanizacao, recebimento, retrabalho, in_production: inProduction, consumption,
       coverage, virtual_coverage: virtualCoverage, critical: Math.round(critical * 10) / 10, urgent, need,
       used_by: users.map(({ item }) => item.primary_sku), average_source: [...new Set(known.map(({ item }) => item.average_source ?? 'tiny'))].join('+') || null };
   });

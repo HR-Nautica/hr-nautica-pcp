@@ -203,7 +203,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
         <a href="#op-route" class="op-route-link">Ver todas as etapas</a>
         ${canHold ? '<button type="button" class="secondary" id="op-hold">Voltar para aguardando matéria-prima</button>' : ''}
         ${awaiting ? '<button type="button" id="op-start">Iniciar usinagem</button>' : ''}
-        ${canReport || waiting ? `<button type="button" id="op-open-execution" aria-haspopup="dialog">${waiting ? 'Liberar lote' : 'Registrar etapa'}</button>` : ''}
+        ${canReport || waiting ? `<button type="button" id="op-open-execution" aria-haspopup="dialog">${waiting ? 'Liberar lote' : isReceipt(order) ? 'Confirmar recebimento' : 'Registrar etapa'}</button>` : ''}
       </div>
     </section>` : ''}
     ${canReport || waiting ? heliceExecutionForm(order, stage) : order.status === 'open' && !awaiting ?
@@ -247,7 +247,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
         <strong>${event.action === 'release' ? 'Lote liberado' : event.action === 'start' ? 'Usinagem iniciada' : event.action === 'hold' ? 'Voltou para aguardando matéria-prima' : event.action === 'cancel' ? 'Lote cancelado' : escapeHtml(event.step.name)}</strong>
         <small>${escapeHtml(event.actor)} · ${escapeHtml(heliceOrderDate(event.at))}</small>
         ${event.location ? `<p>Estoque temporário · ${escapeHtml(event.location)}${event.child_number ? ` · ${escapeHtml(event.child_number)}` : ''}</p>` : ''}
-        ${event.held ? `<p>${helicePieces(event.held)} peças ${event.held_number ? 'ficaram no ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
+        ${event.held ? `<p>${helicePieces(event.held)} peças ${event.step.code === 'BUC-04' ? 'ainda não chegaram' : event.held_number ? 'ficaram no ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
         ${(event.flow ?? event.paint)?.reason ? `<p>Enviado acima do recomendado (${helicePieces((event.flow ?? event.paint).limit)}): ${escapeHtml((event.flow ?? event.paint).reason)}</p>` : ''}
         ${event.rework ? `<p>${helicePieces(event.rework)} peças para retrabalho · ${escapeHtml(event.rework_number)}</p>` : ''}
         ${event.notes ? `<p>${escapeHtml(event.notes)}</p>` : ''}</li>`).join('')}</ul>` : ''}
@@ -310,31 +310,35 @@ function flowAdvice(plan, { here, next }) {
   return `${plan.hold ? `Enviar ${helicePieces(plan.send)} e segurar ${helicePieces(plan.hold)}` : `Enviar o lote todo para a ${next}`}. ${now}${plan.after === null ? '' : ' Depois do envio: ' + flowMonths(plan.after) + '.'}`;
 }
 
-// Só peças com problema na Usinagem ou na Vulcanização da bucha vão para Em retrabalho.
-const canRework = order => order.kind === 'bucha' && order.status === 'open' && ['BUC-01', 'BUC-02'].includes(order.routing[order.completed_stage_count]?.code);
+// Só peças com problema na Usinagem, na Vulcanização ou no recebimento da bucha vão para Em retrabalho.
+const canRework = order => order.kind === 'bucha' && order.status === 'open' && ['BUC-01', 'BUC-02', 'BUC-04'].includes(order.routing[order.completed_stage_count]?.code);
+// Bucha registrada pelo fornecedor: a HR confere o que chegou e só então o estoque aumenta.
+const isReceipt = order => order.kind === 'bucha' && order.status === 'open' && order.routing[order.completed_stage_count]?.code === 'BUC-04';
 // A contagem real pode passar da OP em bruto e bucha; na hélice, cada peça a mais usaria um bruto não baixado.
 const canExceed = order => ['bruto', 'bucha'].includes(order.kind) && order.status === 'open';
 function heliceExecutionForm(order, stage) {
   const waiting = order.status === 'waiting';
-  const rework = canRework(order), gate = flowGate(order);
+  const rework = canRework(order), gate = flowGate(order), receipt = isReceipt(order);
   return `<dialog id="op-execution-dialog" aria-labelledby="op-execution-title" aria-describedby="op-execution-context">
   <form id="op-execution" class="op-panel">
-    <h2 id="op-execution-title" tabindex="-1" autofocus>${waiting ? 'Liberar lote em espera' : 'Registrar etapa'}</h2>
+    <h2 id="op-execution-title" tabindex="-1" autofocus>${waiting ? 'Liberar lote em espera' : receipt ? 'Confirmar recebimento' : 'Registrar etapa'}</h2>
     <p id="op-execution-context" class="op-execution-context">
       <strong>${escapeHtml(stage.name)}</strong>
       <span>${escapeHtml(order.number)} · ${helicePieces(order.remaining_quantity)} peças</span>
     </p>
     <p>${waiting ? `Local de espera: ${escapeHtml(order.waiting_location)}` :
+      receipt ? 'Confira o que chegou. Informe o que ainda não chegou ou veio com problema; o restante entra no estoque.' :
       `Informe quantas peças tiveram refugo${rework ? ', vão para retrabalho' : ''} ou ficaram em espera. As aprovadas são calculadas na hora.`}</p>
     ${gate ? '<p class="analysis-hint" id="op-flow-hint"></p>' : ''}
-    ${!waiting && ['bruto', 'bucha'].includes(order.kind) && !order.routing[order.completed_stage_count + 1] ? `<p class="analysis-hint">Esta é a última etapa: as peças aprovadas entram no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'físico do bruto'}.</p>` : ''}
+    ${!waiting && !receipt && ['bruto', 'bucha'].includes(order.kind) && !order.routing[order.completed_stage_count + 1] ? `<p class="analysis-hint">Esta é a última etapa: as peças aprovadas entram no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'físico do bruto'}.</p>` : ''}
     ${!waiting && order.kind === 'bucha' && stage.code === 'BUC-01' ? '<p class="analysis-hint">O latão das peças aprovadas, em refugo e em retrabalho sai do estoque neste registro. As em espera baixam quando forem registradas.</p>' : ''}
     ${waiting ? '<p class="analysis-hint">O lote volta para esta mesma etapa ao ser liberado.</p>' : `<div class="op-fields${rework || gate ? ' op-fields--4' : ''}">
-      <label class="op-approved">${gate ? 'Vão para a ' + gate.next : 'Aprovadas'} · cálculo automático<input type="number" name="approved" value="${order.remaining_quantity}" readonly></label>
+      <label class="op-approved">${gate ? 'Vão para a ' + gate.next : receipt ? 'Entram no estoque' : 'Aprovadas'} · cálculo automático<input type="number" name="approved" value="${order.remaining_quantity}" readonly></label>
       ${gate ? `<label>Ficam no ${gate.here}<input type="number" name="held" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
+      ${receipt ? `<label class="op-waiting">Ainda não chegaram<input type="number" name="held" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
       <label class="op-scrap">Refugo<input type="number" name="scrap" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
       ${rework ? `<label class="op-waiting">Retrabalho<input type="number" name="rework" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
-      <label class="op-waiting">Em espera<input type="number" name="waiting" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
+      ${receipt ? '' : `<label class="op-waiting">Em espera<input type="number" name="waiting" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>`}
     </div>${canExceed(order) ? `<label class="op-extra">Peças a mais que as ${helicePieces(order.remaining_quantity)} do lote<input type="number" name="extra" min="0" step="1" value="0" required></label>` : ''}
     ${gate ? '<label id="op-flow-reason" hidden>Motivo para enviar acima do recomendado<input name="limitReason" maxlength="300"></label>' : ''}
     <label id="op-location" hidden>Local do estoque temporário<input name="location" maxlength="100"></label>
@@ -343,7 +347,7 @@ function heliceExecutionForm(order, stage) {
     <p id="op-execution-status" role="status"></p>
     <div class="op-execution-actions">
       <button type="button" class="secondary" id="op-cancel-execution">Cancelar</button>
-      <button type="submit">${waiting ? 'Confirmar liberação' : 'Confirmar registro'}</button>
+      <button type="submit">${waiting ? 'Confirmar liberação' : receipt ? 'Confirmar recebimento' : 'Confirmar registro'}</button>
     </div>
   </form></dialog>`;
 }
@@ -393,9 +397,9 @@ function bindHeliceExecution(order) {
     button.disabled = !valid;
     const allocation = $('op-allocation');
     allocation.classList.toggle('op-scrap', !valid);
-    allocation.textContent = nothing ? `Todas as peças ficam no ${gate.here}: não há o que registrar agora.` : valid
+    allocation.textContent = nothing ? (isReceipt(order) ? 'Nenhuma peça chegou: não há o que confirmar agora.' : `Todas as peças ficam no ${gate.here}: não há o que registrar agora.`) : valid
       ? extra ? `${helicePieces(counted)} peças distribuídas: ${helicePieces(order.remaining_quantity)} do lote + ${helicePieces(extra)} a mais.` : `${helicePieces(counted)} peças distribuídas.`
-      : `Informe quantidades inteiras. ${canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(counted)} peças.`;
+      : `Informe quantidades inteiras. ${isReceipt(order) ? 'O que não chegou, refugo e retrabalho' : canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(counted)} peças.`;
   };
   form.oninput = update;
   update();
@@ -419,7 +423,7 @@ function bindHeliceExecution(order) {
       await request(`/api/catalog/orders/helices/${order.id}/execution`, { method: 'POST', body: JSON.stringify(draft) });
       if (!form.isConnected) return;
       await renderHeliceOrders(order.id);
-      notify(waiting ? 'Lote liberado para produção.' : 'Etapa registrada.');
+      notify(waiting ? 'Lote liberado para produção.' : isReceipt(order) ? 'Recebimento registrado.' : 'Etapa registrada.');
     } catch (error) {
       status.textContent = error.message;
       if (!error.status || error.status >= 500) {

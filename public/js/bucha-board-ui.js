@@ -1,5 +1,5 @@
 "use strict";
-// Ordens de Produção → Buchas: quadro por etapa (Aguardando matéria-prima, Usinagem, Vulcanização, Estoque e Em retrabalho).
+// Ordens de Produção → Buchas: quadro por etapa (Aguardando matéria-prima, Usinagem, Vulcanização, Aguardando recebimento, Estoque e Em retrabalho).
 // Somente leitura; apontamentos na OP. Usa boardPieces/boardMonths do quadro de hélices e buMeters/buRequestId da análise de buchas.
 let buchaOrdersView = 'board';
 
@@ -28,6 +28,7 @@ function buchaBoardCard(card) {
     + '<span class="pb-desc">' + escapeHtml(card.description) + '</span><span class="pb-meta">' + meta + '</span><span class="sr-only">' + escapeHtml(label) + '</span>'
     + (card.stage === 'aguardando' ? (card.materials.map(buchaMaterialFlag).join('') || '<span class="pb-material pb-material--warn"><strong>Latão não cadastrado</strong> na planilha</span>') : '')
     + (card.stage === 'retrabalho' ? '<span class="pb-meta"><span>Depois: ' + escapeHtml(card.next_stage) + '</span></span>' : '')
+    + (card.stage === 'recebimento' ? '<span class="pb-material pb-material--info"><strong>Confirmar recebimento</strong> para entrar no estoque</span>' : '')
     + (card.status === 'waiting' ? '<span class="pb-flag">Em espera' + (card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : '') + '</span>' : '')
     + '</span></' + tag + '>';
 }
@@ -55,12 +56,12 @@ async function renderBuchaBoard() {
     host.innerHTML = '<div class="card op-panel"><strong>Carregue os dados das buchas da planilha.</strong><p class="analysis-hint">O quadro usa o consumo e o latão de cada bucha. Em Analisar buchas, use Mais ações → Carregar dados da planilha.</p></div>';
     return;
   }
-  const running = ['aguardando', 'usinagem', 'vulcanizacao', 'retrabalho'].map(stage);
+  const running = ['aguardando', 'usinagem', 'vulcanizacao', 'recebimento', 'retrabalho'].map(stage);
   const urgent = new Set(running.flatMap(item => item.cards).filter(card => card.urgent).map(card => card.sku));
   const stat = (label, value) => '<div class="stock-stat"><small>' + label + '</small><strong>' + value + '</strong></div>';
   host.innerHTML = '<section class="pb-summary ba-summary" aria-label="Resumo das buchas">'
     + stat('Em produção', boardPieces(running.reduce((sum, item) => sum + item.pieces, 0)) + ' pç') + stat('Aguardando matéria-prima', boardPieces(stage('aguardando').pieces) + ' pç')
-    + stat('Estoque', boardPieces(stage('estoque').pieces) + ' pç') + stat('Buchas urgentes em produção', urgent.size) + '</section>'
+    + stat('Aguardando recebimento', boardPieces(stage('recebimento').pieces) + ' pç') + stat('Estoque', boardPieces(stage('estoque').pieces) + ' pç') + stat('Buchas urgentes em produção', urgent.size) + '</section>'
     + '<section class="query-toolbar pb-toolbar"><div class="query-top"><label>Buscar<input id="bb-search" type="search" placeholder="Bucha, descrição ou OP" autocomplete="off"></label><span id="bb-count" role="status" aria-live="polite"></span></div>'
     + '<p class="pb-legend"><span><span class="pb-dot pb-danger"></span>Urgente</span><span><span class="pb-dot pb-warn"></span>Menos de 1 mês</span><span><span class="pb-dot pb-calm"></span>Demais</span>'
     + infoIcon('O número é a posição na fila da etapa: primeiro as urgentes, depois a menor cobertura. A cobertura soma o estoque e as peças que já estão mais adiante, dividido pelo consumo mensal.', 'Prioridade') + '</p></section>'

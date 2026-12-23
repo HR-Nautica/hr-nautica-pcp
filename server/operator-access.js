@@ -3,10 +3,11 @@ import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 
 // Acesso restrito à própria operação (pedido do responsável em 23/12/2026). O perfil define o que a conta vê e registra.
+// `stages`: o que a conta vê e registra; `follow`: o que só acompanha depois de registrar.
 // Outras peças do Danilo (suprimentos) entram aqui quando forem definidas.
 export const OPERATOR_PROFILES = Object.freeze({
   codan: Object.freeze({ label: 'CODAN', summary: 'Hélices: Estoque bruto, usinagem e envio para a pintura', kind: 'helice', stages: Object.freeze([5, 4, 3]) }),
-  danilo: Object.freeze({ label: 'Danilo', summary: 'Buchas em vulcanização', kind: 'bucha', stages: Object.freeze(['vulcanizacao']) })
+  danilo: Object.freeze({ label: 'Danilo', summary: 'Buchas em vulcanização', kind: 'bucha', stages: Object.freeze(['vulcanizacao']), follow: 'recebimento' })
 });
 // A conta fica em auth_users sempre com active=false: sem um registro de acesso válido aqui, ninguém entra com ela.
 // Assim a falta do registro (ou uma versão antiga do sistema) nega o acesso, em vez de liberar tudo.

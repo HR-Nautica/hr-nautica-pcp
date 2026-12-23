@@ -28,11 +28,13 @@ test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de est
 test('Danilo: só as buchas em vulcanização; lote em espera vai para o fim e não conta como urgente', () => {
   const bucha = (id, extra) => ({ kind: 'op', id, number: 'OPU-' + id, sku: 'BU ' + id, description: 'Bucha', pieces: 50, status: 'open', urgent: false, finalizada: 12, ...extra });
   const board = buildOperatorBoard({ profile: 'danilo', versions, stages: [
-    { key: 'usinagem', cards: [bucha('C')] }, { key: 'vulcanizacao', cards: [bucha('A', { status: 'waiting', urgent: true, waiting_location: 'Prensa' }), bucha('B', { urgent: true })] }, { key: 'estoque', cards: [{ kind: 'estoque', sku: 'BU Z', pieces: 900 }] }] });
+    { key: 'usinagem', cards: [bucha('C')] }, { key: 'vulcanizacao', cards: [bucha('A', { status: 'waiting', urgent: true, waiting_location: 'Prensa' }), bucha('B', { urgent: true })] }, { key: 'recebimento', cards: [bucha('E', { urgent: true })] }, { key: 'estoque', cards: [{ kind: 'estoque', sku: 'BU Z', pieces: 900 }] }] });
   assert.equal(board.sections.length, 1);
   assert.deepEqual(board.sections[0].cards.map(item => [item.id, item.urgent, item.waiting]), [['B', 50, false], ['A', 0, true]]);
   assert.equal(board.sections[0].urgent, 50);
   assert.deepEqual(board.raws, []);
+  // O que já registrou aparece só para acompanhar, sem identificação que permita registrar.
+  assert.deepEqual(board.sent, [{ sku: 'BU E', number: 'OPU-E', pieces: 50 }]);
 });
 
 test('acesso restrito: sem registro válido ninguém entra e nunca vira administrador', () => {

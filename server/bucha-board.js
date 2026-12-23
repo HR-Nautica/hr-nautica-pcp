@@ -3,9 +3,9 @@ import { roundMeters } from './latao-stock.js';
 import { BUCHA_STAGES, buchaStageOf } from './production-stages.js';
 
 // Quadro das buchas (decisão do responsável em 22/12/2026): Aguardando matéria-prima → Usinagem → Vulcanização → Estoque,
-// com Em retrabalho à parte. Somente leitura: os apontamentos continuam na OP.
-const STAGE_KEYS = ['aguardando', 'usinagem', 'vulcanizacao', 'retrabalho'];
-const POSITION = { aguardando: 1, usinagem: 2, vulcanizacao: 3 };
+// com Em retrabalho à parte. O que o fornecedor registra como vulcanizado passa por Aguardando recebimento antes do Estoque. Somente leitura: os apontamentos continuam na OP.
+const STAGE_KEYS = ['aguardando', 'usinagem', 'vulcanizacao', 'recebimento', 'retrabalho'];
+const POSITION = { aguardando: 1, usinagem: 2, vulcanizacao: 3, recebimento: 4 };
 // Retrabalho volta ao roteiro: vindo da usinagem ainda passa pela vulcanização; vindo da vulcanização vai ao estoque.
 const positionOf = (order, stage) => POSITION[stage] ?? (order.routing[order.completed_stage_count + 1] ? 2.5 : 3.5);
 
@@ -68,7 +68,7 @@ export function buildBuchaBoard({ rows, latao, orders, purchases = [] }) {
     urgent: row.critical > 0 && row.finalizada < row.critical })));
   const column = (key, name, list) => ({ key, name, cards: list, lots: list.length, pieces: list.reduce((sum, card) => sum + card.pieces, 0) });
   return {
-    stages: [...['aguardando', 'usinagem', 'vulcanizacao'].map(key => column(key, BUCHA_STAGES[key].name, columns[key])), column('estoque', 'Estoque', stock),
+    stages: [...['aguardando', 'usinagem', 'vulcanizacao', 'recebimento'].map(key => column(key, BUCHA_STAGES[key].name, columns[key])), column('estoque', 'Estoque', stock),
       column('retrabalho', BUCHA_STAGES.retrabalho.name, columns.retrabalho)],
     purchases: purchases.flatMap(order => order.lines.map(line => ({ id: order.id, number: order.number, created_at: order.created_at, supplier: order.supplier?.name ?? null, status: order.status,
       sku: line.sku, description: line.description, pending_m: roundMeters(line.quantity - line.received_quantity), ordered_m: line.quantity, bar_note: line.bar_note,

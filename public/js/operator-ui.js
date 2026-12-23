@@ -37,7 +37,9 @@ window.OperatorView = (() => {
         <p>${section.lots ? `${pieces(section.lots)} ${section.lots === 1 ? 'lote' : 'lotes'} · ${pieces(section.pieces)} peças${section.here ? ` · enviar ${pieces(section.send)}` : ''}` : 'Nenhum lote'}</p></header>
         ${section.cards.length ? `<ol class="ov-list">${section.cards.map(card => cardMarkup(card, section, readOnly)).join('')}</ol>` : ''}</section>`).join('')}
       ${data.raws.length ? `<section class="ov-section" aria-labelledby="ov-raws"><header><h2 id="ov-raws">Bruto polido em estoque</h2><p>Aguarda a HR abrir a ordem de usinagem</p></header>
-        <ul class="ov-raws">${data.raws.map(raw => `<li><strong>${esc(raw.sku)}</strong><span>${pieces(raw.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}`;
+        <ul class="ov-raws">${data.raws.map(raw => `<li><strong>${esc(raw.sku)}</strong><span>${pieces(raw.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}
+      ${data.sent.length ? `<section class="ov-section" aria-labelledby="ov-sent"><header><h2 id="ov-sent">Aguardando a HR confirmar o recebimento</h2><p>${pieces(data.sent.reduce((sum, item) => sum + item.pieces, 0))} peças</p></header>
+        <ul class="ov-raws ov-sent">${data.sent.map(item => `<li><span><strong>${esc(item.sku)}</strong><small>${esc(item.number)}</small></span><span>${pieces(item.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}`;
   }
 
   function openReport(card, section, done) {
