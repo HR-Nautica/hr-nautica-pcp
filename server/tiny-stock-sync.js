@@ -5,9 +5,11 @@ import { CatalogError } from './product-catalog.js';
 import { TINY_STOCK_METRICS, attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { tinyImportFields } from './tiny-import-policy.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
+import { HELICE_LINE_TYPES, saveSupplyAverages } from './supply-program.js';
 
 // Atualizar PCP (decisão do responsável em 22/12/2026): duas planilhas, sempre juntas.
-//  - Tiny (Necessidade de compra): só Código (SKU) e Estoque físico; as demais colunas são ignoradas.
+//  - Tiny (Necessidade de compra): Código (SKU) e Estoque físico. A Média mensal, quando vem preenchida, vale só para
+//    os suprimentos (23/12/2026); a das hélices continua na planilha PCP. As demais colunas são ignoradas.
 //  - Relatório de vendas: Código (SKU) e Quantidade = peças vendidas (saídas previstas). Item ausente = zero vendido.
 const headerKey = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 const skuKey = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
@@ -46,6 +48,15 @@ export function parseTinyStock(buffer) {
   }
   if (!items.length) throw new CatalogError('Planilha do Tiny sem itens.');
   return items;
+}
+
+// O Tiny só preenche a Média mensal quando o relatório é exportado com período. Coluna vazia = sem média neste arquivo (null), nunca zero.
+export function parseTinyAverages(buffer) {
+  const { rows, sku } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.'), column = (rows[0] ?? []).map(headerKey).indexOf('media mensal');
+  if (column < 0) return null;
+  const averages = new Map();
+  for (const row of rows.slice(1)) if (!blank(row[sku]) && validQuantity(row[column]) && row[column] >= 0) averages.set(skuKey(row[sku]), row[column]);
+  return [...averages.values()].some(value => value > 0) ? averages : null;
 }
 
 // Uma linha por produto; se o SKU se repetir, as quantidades são somadas.
@@ -139,6 +150,14 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
         previous: old?.physical_quantity ?? null, current: fields.includes('physical_quantity') ? stock.quantity : (old?.physical_quantity ?? null), fields, previousMetrics, metrics });
       result.updated++;
     }
+    // Média dos suprimentos: grava junto com o estoque; sem média no arquivo, a última continua valendo.
+    let averages = null;
+    if (sales && scope === 'all') {
+      const parsed = parseTinyAverages(buffer);
+      averages = parsed && Object.fromEntries(catalog.filter(product => product.status === 'active' && !HELICE_LINE_TYPES.includes(product.item_type) && parsed.has(product.primary_sku_normalized))
+        .map(product => [product.primary_sku, parsed.get(product.primary_sku_normalized)]));
+      result.supplyAverages = averages ? Object.keys(averages).length : null;
+    }
     result.planChecksum = hash(JSON.stringify(result));
     if (preview) return { ...result, preview: true };
     if (expectedPlan && expectedPlan !== result.planChecksum) throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.', 'TINY_PREVIEW_STALE', 409);
@@ -147,6 +166,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) VALUES($1,$2,'tiny_import',clock_timestamp(),$3) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [item.productId, item.current, actor]);
     }
     const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify(result)]);
+    if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);
     if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated };
     return result;
   });

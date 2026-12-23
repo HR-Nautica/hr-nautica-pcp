@@ -5,7 +5,8 @@ import { CatalogError } from './product-catalog.js';
 
 // Programação de suprimentos (23/12/2026), com as regras da planilha "Necessidade PCP … Suprimentos":
 // itens programados, responsável, média mensal, kits de juntas e pedidos em aberto. O estoque físico continua vindo só do Atualizar PCP.
-export const SUPPLY_PROGRAM_KEY = 'hrn_suprimentos_programa_v1', SUPPLY_ORDERS_KEY = 'hrn_suprimentos_pedidos_v1';
+export const SUPPLY_PROGRAM_KEY = 'hrn_suprimentos_programa_v1', SUPPLY_ORDERS_KEY = 'hrn_suprimentos_pedidos_v1', SUPPLY_AVERAGES_KEY = 'hrn_suprimentos_medias_v1';
+export const HELICE_LINE_TYPES = Object.freeze(['Hélice usinada', 'Hélice bruta', 'Bucha']);
 const LOCK = "SELECT pg_advisory_xact_lock(hashtext('suprimentos-v1'))";
 const MAX_HISTORY = 500, MAX_QUANTITY = 1e6, DEFAULT_MONTHS = 3;
 const round = value => Math.round(Number(value) * 1000) / 1000;
@@ -89,9 +90,9 @@ export function parseSupplySheet(buffer) {
 
 // ---------- Estado ----------
 export async function readSupplyState(client) {
-  const rows = (await client.query('SELECT key,value,version FROM public.app_state WHERE key=ANY($1::text[])', [[SUPPLY_PROGRAM_KEY, SUPPLY_ORDERS_KEY]])).rows;
+  const rows = (await client.query('SELECT key,value,version FROM public.app_state WHERE key=ANY($1::text[])', [[SUPPLY_PROGRAM_KEY, SUPPLY_ORDERS_KEY, SUPPLY_AVERAGES_KEY]])).rows;
   const read = key => { const row = rows.find(item => item.key === key); return row ? { ...JSON.parse(row.value), version: Number(row.version) } : null; };
-  return { program: read(SUPPLY_PROGRAM_KEY), orders: read(SUPPLY_ORDERS_KEY) ?? { version: 0, native: false, sequence: { year: '', last: 0 }, secondary: {}, lines: [], history: [], requests: [] } };
+  return { program: read(SUPPLY_PROGRAM_KEY), averages: read(SUPPLY_AVERAGES_KEY), orders: read(SUPPLY_ORDERS_KEY) ?? { version: 0, native: false, sequence: { year: '', last: 0 }, secondary: {}, lines: [], history: [], requests: [] } };
 }
 const validActor = actor => { if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.'); };
 const validRequest = value => { if (!/^[a-f0-9]{32}$/.test(String(value ?? ''))) throw new CatalogError('Identificador da solicitação inválido.'); return String(value); };
@@ -100,6 +101,13 @@ async function save(client, key, value, action, payload, actor) {
   const { version: _version, ...data } = value;
   const { version } = (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [key, JSON.stringify(data)])).rows[0];
   await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [key, action, version, JSON.stringify(payload), actor]);
+}
+// Média mensal vinda do Atualizar PCP, na mesma transação do estoque. SKU fora do arquivo mantém a média anterior.
+export async function saveSupplyAverages(client, averages, { fileName }, actor) {
+  await client.query(LOCK);
+  const { averages: previous } = await readSupplyState(client), source = { file_name: fileName, updated_by: actor, updated_at: new Date().toISOString() };
+  const values = Object.fromEntries(Object.entries(averages).map(([sku, value]) => [supplySku(sku), round(value)]));
+  await save(client, SUPPLY_AVERAGES_KEY, { ...source, averages: { ...(previous?.averages ?? {}), ...values } }, 'SUP_MEDIAS', { ...source, items: Object.keys(values).length }, actor);
 }
 // Toda gravação de pedido: uma por vez, idempotente pelo requestId, com o histórico completo no audit_log.
 async function change(input, actor, action, apply) {

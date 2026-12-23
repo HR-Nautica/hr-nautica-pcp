@@ -22,6 +22,8 @@ function openPcpUpdate() {
   render();
 }
 
+const pcpAverages = result => result.supplyAverages ? `Média mensal de ${pcpNumber(result.supplyAverages)} suprimentos incluída.` : 'Esta planilha veio sem média mensal: os suprimentos seguem com a última média.';
+
 function pcpGroups(result) {
   const changes = result.changes ?? [], sold = item => Number(item.metrics?.expected_outgoing_quantity ?? 0);
   const byBalance = (a, b) => (pcpBalance(a) ?? Infinity) - (pcpBalance(b) ?? Infinity) || a.sku.localeCompare(b.sku, 'pt-BR');
@@ -68,7 +70,7 @@ function pcpReviewMarkup(result, done) {
 async function renderStockSync() {
   const host = $('content');
   const slots = [
-    { key: 'stock', title: 'Estoque do Tiny', hint: 'Necessidade de compra · só SKU e estoque físico são lidos' },
+    { key: 'stock', title: 'Estoque do Tiny', hint: 'Necessidade de compra · estoque de todos os itens e a média dos suprimentos, se vier preenchida' },
     { key: 'sales', title: 'Peças vendidas', hint: 'Relatório de vendas · SKU e quantidade; item que não estiver nela fica com zero vendido' }
   ];
   host.innerHTML = `<section class="sync-shell"><div id="tiny-last-update" class="sync-last-update" role="status">Consultando última atualização…</div>
@@ -141,7 +143,7 @@ async function renderStockSync() {
     panel.innerHTML = pcpReviewMarkup(result, false)
       + (different ? `<p class="card pb-warning">As planilhas são de dias diferentes: estoque de ${days[0].day} e vendidos de ${days[1].day}. O saldo livre pode sair errado.</p>` : '')
       + (empty ? '<p class="card pb-warning">Nenhum item cadastrado ficou com peças vendidas. Confira se a planilha de vendidos está completa.</p>' : '')
-      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos.</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" ${result.updated ? '' : 'disabled'}>Confirmar atualização</button></div></div>`;
+      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" ${result.updated ? '' : 'disabled'}>Confirmar atualização</button></div></div>`;
     $('tiny-cancel').onclick = () => { if (busy) return; clearReview(); files.stock = files.sales = null; paintSlots(); status.textContent = 'Atualização cancelada. Nada foi gravado.'; };
     $('tiny-confirm').onclick = async () => {
       if (busy || !payload) return;
@@ -151,8 +153,9 @@ async function renderStockSync() {
         const saved = await request('/api/catalog/stock/sync', { method: 'POST', body: JSON.stringify({ ...payload, expectedPlan: result.planChecksum }) });
         if (!host.contains(panel)) return;
         if (saved.lastUpdate) showLastUpdate(saved.lastUpdate);
-        panel.innerHTML = pcpReviewMarkup(saved, true) + '<div class="sync-footer"><p>Atualização registrada.</p><div class="sync-buttons"><button id="tiny-reset" class="secondary">Enviar outras planilhas</button><button id="pcp-analysis">Ver Análise de Hélices</button></div></div>';
+        panel.innerHTML = pcpReviewMarkup(saved, true) + '<div class="sync-footer"><p>Atualização registrada. ' + pcpAverages(saved) + '</p><div class="sync-buttons"><button id="tiny-reset" class="secondary">Enviar outras</button><button id="pcp-supplies" class="secondary">Ver Suprimentos</button><button id="pcp-analysis">Ver Hélices</button></div></div>';
         $('tiny-reset').onclick = () => renderStockSync();
+        $('pcp-supplies').onclick = () => navigateErpPage('analysis-suprimentos');
         $('pcp-analysis').onclick = () => navigateErpPage('analysis-helice');
         status.textContent = '';
       } catch (error) {

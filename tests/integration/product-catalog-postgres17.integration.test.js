@@ -1279,3 +1279,18 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   analysis=await getSupplyAnalysis();
   assert.deepEqual([analysis.rows.find(row=>row.sku==='SPM 1').monthly,analysis.program.months,(await getSupplyOrders()).lines.length,(await getSupplyOrders()).secondary.find(item=>item.sku==='SPP 1').quantity],[25,4,2,9]);
 });
+
+test('Atualizar PCP: estoque, vendido e média dos suprimentos vêm da mesma planilha das hélices',async()=>{
+  const both=['physical_quantity','expected_outgoing_quantity'];
+  await createProduct({sku:'SPT 1',family:'componentes',description:'MANGUEIRA',unit:'UN',itemType:'Componente',status:'active',tinyImportFields:both},'pcp');
+  const helice=await createProduct({sku:'SPT H',family:'helices',description:'HELICE',unit:'UN',itemType:'Hélice usinada',status:'active',tinyImportFields:both},'pcp');
+  const export_=rows=>{const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Estoque físico','Média mensal'],...rows]),'Sheet1');return XLSX.write(book,{type:'buffer',bookType:'xlsx'});};
+  const run=async(rows,digit)=>{const options={actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['SPT 1',4]]),salesFileName:'v.xls',requestId:digit.repeat(32)},file=export_(rows),plan=await syncTinyStock(file,{...options,preview:true});return [plan.supplyAverages,(await syncTinyStock(file,{...options,expectedPlan:plan.planChecksum})).supplyAverages];};
+  const read=async()=>{const row=(await getSupplyAnalysis()).rows.find(item=>item.sku==='SPT 1');return [row.physical,row.sold,row.monthly,row.coverage];};
+  assert.deepEqual(await run([['M','SPT 1',24,10],['H','SPT H',5,99]],'a'),[1,1]);
+  assert.deepEqual(await read(),[24,4,10,2]);
+  assert.equal((await listProducts({query:'SPT H'})).items.find(item=>item.id===helice.id).monthly_average,null);
+  // Exportação sem período: média vazia mantém a última.
+  assert.deepEqual(await run([['M','SPT 1',14,null],['H','SPT H',5,null]],'b'),[null,null]);
+  assert.deepEqual(await read(),[14,4,10,1]);
+});
