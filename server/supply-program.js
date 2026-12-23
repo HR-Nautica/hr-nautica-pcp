@@ -10,8 +10,9 @@ const LOCK = "SELECT pg_advisory_xact_lock(hashtext('suprimentos-v1'))";
 const MAX_HISTORY = 500, MAX_QUANTITY = 1e6, DEFAULT_MONTHS = 3;
 const round = value => Math.round(Number(value) * 1000) / 1000;
 export const supplySku = value => String(value ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
-// Na planilha, o nome terminado em "- RV" marca a revenda (compra, embala e revende); sem a marca, é produzido.
-export const supplyOrigin = description => /-\s*RV\s*$/i.test(String(description ?? '')) ? 'revenda' : 'produzido';
+// Revenda (compra, embala e revende): nome terminado em "- RV" ou item do Alberto, que só compra (ex.: capas de capô; decisão do responsável em 23/12/2026).
+const BUYERS = Object.freeze(['ALBERTO']);
+export const supplyOrigin = (description, responsible) => /-\s*RV\s*$/i.test(String(description ?? '')) || BUYERS.includes(responsible) ? 'revenda' : 'produzido';
 
 // ---------- Leitura da planilha ----------
 const label = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -130,8 +131,8 @@ export async function importSupplySheet(buffer, { actor, fileName, preview = tru
     const { program, orders } = await readSupplyState(client), withOrders = !orders.native;
     const planToken = createHash('sha256').update([fileHash, program?.version ?? 0, orders.version].join('|')).digest('hex');
     const known = new Set((await client.query('SELECT primary_sku FROM public.master_items')).rows.map(row => supplySku(row.primary_sku)));
-    const summary = { fileName: name, planToken, items: parsed.items.length, made: parsed.items.filter(item => supplyOrigin(item.description) === 'produzido').length,
-      resale: parsed.items.filter(item => supplyOrigin(item.description) === 'revenda').length, averages: Object.keys(parsed.averages).length, months: program?.target_months ?? parsed.months, kits: Object.keys(parsed.kits).length,
+    const summary = { fileName: name, planToken, items: parsed.items.length, made: parsed.items.filter(item => supplyOrigin(item.description, item.responsible) === 'produzido').length,
+      resale: parsed.items.filter(item => supplyOrigin(item.description, item.responsible) === 'revenda').length, averages: Object.keys(parsed.averages).length, months: program?.target_months ?? parsed.months, kits: Object.keys(parsed.kits).length,
       openLines: parsed.lines.length, withOrders, nextOrder: withOrders ? nextNumber(parsed.sequence, new Date()).number : null, unknown: parsed.items.filter(item => !known.has(supplySku(item.sku))).map(item => ({ sku: item.sku, description: item.description })) };
     if (preview) return summary;
     if (planToken !== expectedPlan) throw new CatalogError('Os dados mudaram desde a conferência. Analise a planilha novamente.', 'SUPPLY_IMPORT_STALE', 409);
