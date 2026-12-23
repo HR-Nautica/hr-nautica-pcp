@@ -38,6 +38,7 @@ async function renderBrutoAnalysis() {
   const data = await request('/api/catalog/analysis/brutos');
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-brutos') return;
   installInfoTips();
+  if (ligaWindow) return renderLigaWindow(data);
   const host = $('content');
   const months = data.parameters.targetMonths;
   const toBuy = data.rows.filter(row => row.supplier && row.need > 0);
@@ -114,7 +115,7 @@ async function renderBrutoAnalysis() {
     + '<div class="stock-stat"><small>Em fundição ' + infoIcon('OPs de bruto em Produzindo fundido.', 'Em fundição') + '</small><strong>' + brutoPieces(total('casting')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Média mensal ' + infoIcon('Soma das médias das hélices usinadas.', 'Média mensal') + '</small><strong>' + brutoPieces(total('monthly')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>A produzir · comprar ' + infoIcon(tips.need, 'A produzir e comprar') + '</small><strong>' + brutoPieces(produce) + ' · ' + brutoPieces(buy) + ' pç</strong></div>'
-    + '</section>'
+    + '</section>' + ligaPanelMarkup(data.liga)
     + '<section class="query-toolbar ba-toolbar"><div class="ba-bar">'
     + '<form id="ba-params" class="ba-months"><label>Meses de cobertura<input id="ba-months" type="number" min="0.1" max="120" step="0.1" value="' + months + '" required></label>'
     + '<button type="submit" id="ba-save" class="secondary">Salvar</button>' + infoIcon(saved + ' ' + below + ' bruto(s) de produção própria abaixo da meta.', 'Cobertura desejada') + '</form>'
@@ -127,6 +128,8 @@ async function renderBrutoAnalysis() {
     + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">'
     + '<table class="ba-table"><thead id="ba-head"></thead><tbody id="ba-rows"></tbody></table></div>';
 
+  bindLigaPanel(data.liga);
+  const ligaOf = new Map(data.liga.items.map(item => [item.sku, item]));
   const paint = () => {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
     const rows = data.rows.filter(row => (!onlyNeed || row.need > 0) && (!origin || (origin === 'own') === row.own_production) &&
@@ -158,7 +161,7 @@ async function renderBrutoAnalysis() {
         + '<td class="stock-number"><span class="pb-rank">' + row.priority + '</span></td>'
         + '<td class="ba-name"><strong>' + escapeHtml(row.sku) + '</strong>' + tags + infoIcon(row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + row.sku) + '</td>'
         + '<td class="stock-number">' + brutoPieces(row.stock) + infoIcon(stockTip, 'Composição do estoque') + '</td>'
-        + '<td class="stock-number">' + brutoPieces(row.supplier ? row.on_order : row.casting) + '</td>'
+        + '<td class="stock-number">' + brutoPieces(row.supplier ? row.on_order : row.casting) + (row.own_production && row.casting && ligaOf.get(row.sku)?.casting_kg ? '<br><small>' + ligaKg(ligaOf.get(row.sku).casting_kg) + ' de liga</small>' : '') + '</td>'
         + '<td class="stock-number">' + brutoPieces(row.monthly) + infoIcon(averageTip, 'Origem da média') + '</td>'
         + '<td class="stock-number"><strong>' + brutoMonths(row.coverage) + '</strong></td>'
         + '<td class="stock-number">' + brutoMonths(row.virtual_coverage) + '</td>'

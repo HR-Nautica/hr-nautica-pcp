@@ -1188,3 +1188,42 @@ test('bucha vulcanizada pelo fornecedor só entra no estoque quando a HR confirm
   assert.equal((await board()).recebimento,0);
   assert.deepEqual((await getOperatorBoard('danilo')).sent.map(item=>item.pieces),[10]);
 });
+
+import { adjustLiga, receiveLiga, saveLigaWeights } from '../../server/liga-stock.js';
+test('liga: entrada em toneladas, baixa única ao fundir, ajuste e pesos com versão',async()=>{
+  const {raw}=await orderFixture('COQUILHA 02');
+  const read=async()=>(await getBrutoAnalysis()).liga;
+  assert.deepEqual([(await read()).stock_kg,(await read()).version],[null,0]);
+  const report=(id,version,request,approved,extra={})=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...extra},'fundicao');
+  // Sem estoque informado: registra o consumo e continua não informado.
+  const early=(await openBrutoOrder(raw.id,{quantity:10,requestId:'1d'.repeat(16)},'pcp')).order;
+  assert.equal((await read()).production_kg,7.62);
+  const cast=await report(early.id,1,'2d',10);
+  assert.deepEqual(cast.order.events.at(-1).liga,{kg:7.62,weight_kg:.762,previous_kg:null,current_kg:null});
+  assert.deepEqual([(await read()).stock_kg,(await read()).production_kg],[null,0]);
+  const entry={requestId:'3d'.repeat(16),tons:1.25,invoice:'123',notes:''};
+  const twice=await Promise.all([receiveLiga(entry,'recebimento'),receiveLiga(entry,'recebimento')]);
+  assert.deepEqual(twice.map(result=>result.idempotent).sort(),[false,true]);
+  assert.equal((await read()).stock_kg,1250);
+  await assert.rejects(receiveLiga({...entry,tons:2},'recebimento'),{code:'LIGA_REQUEST_CONFLICT'});
+  for(const tons of [0,-1,'1',null,1250,Number.NaN])await assert.rejects(receiveLiga({...entry,requestId:'4d'.repeat(16),tons},'recebimento'),/toneladas/);
+  // Aprovadas baixam; refugo volta ao forno; as em espera só baixam quando forem registradas; repetir não baixa de novo.
+  const {order}=await openBrutoOrder(raw.id,{quantity:100,requestId:'5d'.repeat(16)},'pcp');
+  const split=await report(order.id,1,'6d',80,{scrap:5,waiting:15,location:'Mesa'});
+  assert.equal((await report(order.id,1,'6d',80,{scrap:5,waiting:15,location:'Mesa'})).idempotent,true);
+  let liga=await read();
+  assert.deepEqual([liga.stock_kg,liga.production_kg,split.order.events.at(-1).liga.kg],[1189.04,11.43,60.96]);
+  assert.deepEqual([liga.movements[0].type,liga.movements[0].reference,liga.movements[0].actor],['baixa',order.number,'fundicao']);
+  // Polimento não baixa liga.
+  const polished=await report(order.id,2,'7d',80);
+  assert.equal(polished.order.events.at(-1).liga,undefined);assert.equal((await read()).stock_kg,1189.04);
+  await assert.rejects(adjustLiga({tons:2,version:liga.version-1},'pcp'),{code:'LIGA_STOCK_CONFLICT'});
+  await adjustLiga({tons:2,version:liga.version,notes:'Contagem'},'pcp');
+  await saveLigaWeights({weights:{'COQUILHA 02':1,'COQUILHA 23':1.1},version:0},'pcp');
+  await assert.rejects(saveLigaWeights({weights:{'COQUILHA 02':2},version:0},'pcp'),{code:'LIGA_WEIGHTS_CONFLICT'});
+  for(const weights of [{},{'NR 45':1},{'COQUILHA 02':0},{'COQUILHA 02':null}])await assert.rejects(saveLigaWeights({weights,version:1},'pcp'),/peso/i);
+  liga=await read();
+  assert.deepEqual([liga.stock_kg,liga.production_kg,liga.items.find(item=>item.sku==='COQUILHA 23').weight_kg,liga.items.find(item=>item.sku==='COQUILHA 03').weight_kg],[2000,15,1.1,.772]);
+  const actions=(await admin.query("SELECT action,count(*)::int AS total FROM public.audit_log WHERE action LIKE 'LIGA%' GROUP BY 1 ORDER BY 1")).rows;
+  assert.deepEqual(actions,[{action:'LIGA_ADJUST',total:1},{action:'LIGA_IN',total:1},{action:'LIGA_OUT',total:2},{action:'LIGA_PESOS',total:1}]);
+});

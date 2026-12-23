@@ -6,6 +6,7 @@ import { getHeliceAnalysis } from './helice-analysis.js';
 import { readHeliceOrders } from './helice-order-store.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { BRUTO_MODEL_CODES } from './production-stages.js';
+import { buildLigaPlan, readLiga } from './liga-stock.js';
 import {
   BRUTO_LOT_PREFIX, boardStageOf, brutoPriority, brutoStockIssue, compareBrutos, groupBrutos, normalizeIdentifier,
   readBrutoProducts, readImport, readOpenBrutoLots, sumAverages
@@ -278,10 +279,10 @@ export async function getBrutoPriorities() {
 }
 
 export async function getBrutoAnalysis() {
-  const { context, settings, brutoLots, initial, planilha, opsImport } = await readBrutoContext();
+  const { context, settings, brutoLots, initial, planilha, opsImport, liga } = await readBrutoContext();
   const rows = buildBrutoRows(context);
   return {
-    ...settings, rows, pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
+    ...settings, rows, liga: buildLigaPlan({ rows, liga }), pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
     initialImport: Boolean(initial),
     planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, helices: planilha.helices.length, codes: planilha.codes.length } : null,
     opsImport: opsImport ? { fileName: opsImport.file_name, importedAt: opsImport.imported_at, importedBy: opsImport.imported_by, totals: opsImport.totals } : null
@@ -308,7 +309,7 @@ async function readBrutoContext() {
     const codes = [...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {}), ...(opsImport?.codes ?? [])];
     const onOrder = await readOnOrder(client);
     const hiddenCodes = new Set((await client.query("SELECT primary_sku_normalized FROM public.master_items WHERE status='inactive' AND item_type='Hélice bruta' AND source_metadata->>'hiddenWhenInactive'='true'")).rows.map(row => row.primary_sku_normalized));
-    return { settings, brutoLots, initial, planilha, opsImport,
+    return { settings, brutoLots, initial, planilha, opsImport, liga: await readLiga(client),
       context: { items, orders, brutoLots, brutoProducts, bruteLinks, codes, onOrder, hiddenCodes, targetMonths: settings.parameters.targetMonths } };
   });
 }

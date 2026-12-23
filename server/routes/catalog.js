@@ -6,6 +6,7 @@ import { saveCapacity } from '../production-forecast.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
+import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
@@ -103,6 +104,11 @@ router.get('/analysis/brutos', async (_req, res, next) => {
 for (const preview of [true, false]) {
   router.post(preview ? '/analysis/brutos/register/preview' : '/analysis/brutos/register', async (req, res, next) => {
     try { res.json({ ok: true, ...await registerBrutoModels({ preview }, actor(req)) }); } catch (error) { reply(error, res, next); }
+  });
+}
+for (const [method, path, action] of [['post', 'entries', receiveLiga], ['put', 'stock', adjustLiga], ['put', 'weights', saveLigaWeights]]) {
+  router[method]('/analysis/brutos/liga/' + path, async (req, res, next) => {
+    try { res.json({ ok: true, ...await action(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
 router.put('/analysis/brutos/parameters', async (req, res, next) => {

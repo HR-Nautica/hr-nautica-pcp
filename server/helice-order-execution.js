@@ -3,6 +3,7 @@ import { transaction, withConnection } from './database.js';
 import { CatalogError, requireActiveProduct } from './product-catalog.js';
 import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
 import { consumeLatao } from './latao-stock.js';
+import { consumeLiga } from './liga-stock.js';
 import { readHeliceCoverage } from './helice-analysis.js';
 import { boardStageOf } from './production-board.js';
 import { FLOW_GATES, FLOW_RULE, flowPlan, splitsBelowPaintLot } from './stage-flow.js';
@@ -94,7 +95,7 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
       children.push(child);
       return child;
     };
-    const buchaStage = order.kind === 'bucha' ? buchaStageOf(order) : null;
+    const buchaStage = order.kind === 'bucha' ? buchaStageOf(order) : null, casting = order.kind === 'bruto' && boardStageOf(order) === 1;
 
     if (command.action === 'release') {
       if (order.status !== 'waiting') throw new CatalogError('Somente lotes em espera podem ser liberados.');
@@ -203,6 +204,11 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
     if (command.action === 'report' && buchaStage === 'usinagem') {
       const consumed = await consumeLatao(client, order, command.approved + command.scrap + (command.rework ?? 0), actor);
       if (consumed.length) event.latao = consumed.map(({ diameter, sku, meters, previous, current }) => ({ diameter, sku, meters: -meters, previous, current }));
+    }
+    // A liga sai do estoque quando o bruto é fundido: mesma transação, uma única vez por apontamento.
+    if (command.action === 'report' && casting) {
+      const consumed = await consumeLiga(client, order, command.approved, actor);
+      if (consumed) event.liga = consumed;
     }
     const audit = async (key, action, version, payload) => client.query(
       'INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',

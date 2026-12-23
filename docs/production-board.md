@@ -56,6 +56,18 @@ Menu: **Análise de Produção → Brutos**. Reproduz a tabela do topo da aba BR
 - **Importar OPs de fundição** (carga única da tabela Controle de OPs, status "Aberta"): cada OP vira lote de bruto em Produzindo fundido (`IMPORT_BRUTO_OPS`), depois convertido em OP de bruto pelo mesmo fluxo dos lotes.
 - Conferência com a planilha PCP_18.12.26: 1,2 meses → 1.000 peças (INJETADA); 2 meses → 2.500 (INJETADA 1.700, COQUILHA 06 300, 03 200, 04 200, 02 100).
 
+## Liga de alumínio dos brutos (23/12/2026)
+
+Pedido do responsável: ver na aba Brutos quanto de liga a produção vai consumir e quanto há em estoque; dar entrada em toneladas a cada chegada; janela com o que há para produzir, o consumo de liga e a previsão de compra.
+
+- Análise de Brutos → painel **Liga de alumínio** e janela **Previsão de compra** (`server/liga-stock.js`, `public/js/liga-ui.js`). Um único estoque de liga, em kg (`hrn_liga_stock_v1`); a tela mostra e recebe toneladas.
+- **Peso por peça**: coluna Peso da aba BRUTO da PCP_18.12.26, alterável em **Pesos por peça** (`hrn_liga_pesos_v1`). A COQUILHA 23 está sem peso na planilha: fica fora da conta, com aviso, até ser informada.
+- **Em produção vai consumir** = peças em Produzindo fundido (OPs, lotes sem OP e lotes em espera nessa etapa) × peso. Confere com "Liga OPs abertas" da planilha (3.087,42 kg nas OPs abertas).
+- **OPs a abrir vão consumir** = coluna Produzir × peso. **Comprar** = em produção + a abrir − estoque, nunca negativo. Quantidade exata: a planilha não tem perda de fundição nem lote de compra.
+- **Entrada** (`LIGA_IN`): toneladas, nota e observação; idempotente; limite de 100 t por entrada para pegar valor digitado em kg. **Ajuste** (`LIGA_ADJUST`): define o saldo, com versão. **Pesos** (`LIGA_PESOS`).
+- **Baixa** (`LIGA_OUT`): ao registrar Produzindo fundido, aprovadas (com as peças a mais) × peso, como Qtd Produzida × Peso da planilha; refugo não baixa (volta a ser fundido); espera baixa quando for registrada. Na mesma transação do apontamento.
+- Estoque não informado não vira zero: a compra só aparece depois de informado. O saldo pode ficar negativo quando se funde mais do que o registrado. Cancelar OP não devolve liga já fundida.
+
 ## Cancelar OPs do sistema (21/12/2026)
 
 Pedido do responsável: remover as OPs geradas no sistema e manter as da planilha; zerar o saldo físico dos brutos; cancelar mantendo histórico.
