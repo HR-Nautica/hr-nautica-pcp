@@ -295,7 +295,7 @@ test('sincronização pela análise não altera outras famílias e prévia obsol
 });
 test('Tiny substitui apenas saldo autorizado ativo e registra snapshot atomicamente',async()=>{
  const products=[];
- for(const [sku,tiny,status] of [['ATIVO',true,'active'],['PROTEGIDO',false,'active'],['INATIVO',true,'inactive']]) products.push(await createProduct({sku,description:sku,family:'componentes',itemType:'Componente',unit:'UN',tinyImportEnabled:tiny,status},'tiny.test'));
+ for(const [sku,tiny,status] of [['ATIVO',true,'active'],['PROTEGIDO',false,'active'],['INATIVO',true,'inactive']]) products.push(await createProduct({sku,description:sku,family:sku==='PROTEGIDO'?'brutos':'componentes',itemType:sku==='PROTEGIDO'?'Hélice bruta':'Componente',unit:'UN',tinyImportEnabled:tiny,status},'tiny.test'));
  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=10');
  const buffer=stockWorkbook([['ATIVO',-3],['PROTEGIDO',999],['INATIVO',999],['AUSENTE',1]]);
  const options={actor:'tiny.test',fileName:'stock.xlsx',requestId:'a'.repeat(32)};
@@ -390,7 +390,7 @@ test('rota Atualizar PCP exige as duas planilhas, aceita qualquer ordem e grava 
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 test('permissões por coluna preservam físico ERP e o vendido desmarcado',async()=>{
- let product=await createProduct({sku:'METRICS',description:'Seleção',family:'componentes',itemType:'Componente',unit:'UN',tinyImportFields:['expected_outgoing_quantity']},'tiny.test');
+ let product=await createProduct({sku:'METRICS',description:'Seleção',family:'helices',itemType:'Hélice usinada',unit:'UN',tinyImportFields:['expected_outgoing_quantity']},'tiny.test');
  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=7 WHERE product_id=$1',[product.id]);
  const options={actor:'tiny.test',fileName:'selecao.xlsx',sales:salesWorkbook([['METRICS',8]]),requestId:'6'.repeat(32)};
  const preview=await syncTinyStock(tinyExport([['METRICS',100]]),{...options,preview:true});
@@ -1321,16 +1321,25 @@ test('suprimentos: Entradas OK da planilha, materiais pela BOM, compra de materi
 
 test('Atualizar PCP: estoque, vendido e média dos suprimentos vêm da mesma planilha das hélices',async()=>{
   const both=['physical_quantity','expected_outgoing_quantity'];
-  await createProduct({sku:'SPT 1',family:'componentes',description:'MANGUEIRA',unit:'UN',itemType:'Componente',status:'active',tinyImportFields:both},'pcp');
+  await createProduct({sku:'SPT 1',family:'componentes',description:'MANGUEIRA',unit:'UN',itemType:'Componente',status:'active'},'pcp');
+  // Cadastro como a carga deixa: seleção Tiny desmarcada. Suprimento recebe mesmo assim; bruto do ERP não.
+  await createProduct({sku:'SPT 2',family:'componentes',description:'VELA',unit:'UN',itemType:'Produto acabado / componente',status:'active',tinyImportFields:[]},'pcp');
+  const raw=await createProduct({sku:'SPT B',family:'brutos',description:'BRUTO',unit:'UN',itemType:'Hélice bruta',status:'active'},'pcp');
   const helice=await createProduct({sku:'SPT H',family:'helices',description:'HELICE',unit:'UN',itemType:'Hélice usinada',status:'active',tinyImportFields:both},'pcp');
   const export_=rows=>{const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Estoque físico','Média mensal','Un'],...rows.map(row=>[...row,'Kg'])]),'Sheet1');return XLSX.write(book,{type:'buffer',bookType:'xlsx'});};
   const run=async(rows,digit)=>{const options={actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['SPT 1',4]]),salesFileName:'v.xls',requestId:digit.repeat(32)},file=export_(rows),plan=await syncTinyStock(file,{...options,preview:true});return [plan.supplyAverages,(await syncTinyStock(file,{...options,expectedPlan:plan.planChecksum})).supplyAverages];};
   const read=async()=>{const row=(await getSupplyAnalysis()).rows.find(item=>item.sku==='SPT 1');return [row.physical,row.sold,row.monthly,row.coverage];};
-  assert.deepEqual(await run([['M','SPT 1',24,10],['H','SPT H',5,99]],'a'),[1,1]);
+  assert.deepEqual(await run([['M','SPT 1',24,10],['H','SPT H',5,99],['V','SPT 2',-3,null],['B','SPT B',70,null]],'a'),[1,1]);
+  const vela=async()=>{const row=(await getSupplyAnalysis()).rows.find(item=>item.sku==='SPT 2');return [row.physical,row.sold,row.free];};
+  assert.deepEqual(await vela(),[-3,0,-3]);
+  assert.equal((await admin.query('SELECT physical_quantity FROM product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity,null);
   assert.deepEqual(await read(),[24,4,10,2]);
-  assert.deepEqual(JSON.parse((await admin.query("SELECT value FROM app_state WHERE key='hrn_suprimentos_unidades_v1'")).rows[0].value),{units:{'SPT 1':'KG'}});
+  assert.deepEqual(JSON.parse((await admin.query("SELECT value FROM app_state WHERE key='hrn_suprimentos_unidades_v1'")).rows[0].value),{units:{'SPT 1':'KG','SPT 2':'KG'}});
   assert.equal((await listProducts({query:'SPT H'})).items.find(item=>item.id===helice.id).monthly_average,null);
   // Exportação sem período: média vazia mantém a última.
-  assert.deepEqual(await run([['M','SPT 1',14,null],['H','SPT H',5,null]],'b'),[null,null]);
+  assert.deepEqual(await run([['M','SPT 1',14,null],['H','SPT H',5,null],['V','SPT 2',-3,null]],'b'),[null,null]);
   assert.deepEqual(await read(),[14,4,10,1]);
+  // Suprimento igual ao último envio não repete no histórico, e a posição continua a mesma.
+  assert.deepEqual((await admin.query("SELECT line->>'sku' AS sku FROM (SELECT result FROM product_catalog_imports ORDER BY imported_at DESC LIMIT 1) AS last,jsonb_array_elements(last.result->'changes') AS line ORDER BY 1")).rows.map(row=>row.sku),['SPT 1','SPT H']);
+  assert.deepEqual(await vela(),[-3,0,-3]);
 });
