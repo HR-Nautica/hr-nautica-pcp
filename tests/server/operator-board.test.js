@@ -9,14 +9,16 @@ const card = (id, extra) => ({ kind: 'helice', id, number: 'OPH-' + id, product_
 
 test('suprimentos: cada um vê as próprias ordens, um item por linha, urgente primeiro e sem dados de estoque', () => {
   const line = (sku, responsible, pending, extra = {}) => ({ id: sku + pending, sku, description: 'Item ' + sku, unit: 'PÇ', responsible, order: '009/26', date: '2026-12-15', due: null, ordered: pending, pending, ...extra });
-  const row = (sku, rank, free, sold) => ({ sku, rank, free, sold, physical: 77777, monthly: 88888 });
-  const lines = [line('A', 'SHEILA', 30, { order: '009/26' }), line('A', 'SHEILA', 5, { order: '006/26', date: '2026-11-25', ordered: 40 }), line('B', 'DANILO E MONTAGEM', 10), line('C', 'DANILO E EMBALAGEM', 7), line('D', 'ALBERTO', 9), line('E', null, 3), line('F', 'SHEILA', 2)];
-  const rows = [row('A', 1, 10, 0), row('B', 2, 5, 1), row('C', 9, -4, 6), row('F', null, -50, 0)];
+  const row = (sku, rank, free, sold) => ({ sku, rank, free, sold, physical: 77777, monthly: 88.88 });
+  const lines = [line('A', 'SHEILA', 230, { order: '009/26' }), line('A', 'SHEILA', 5, { order: '006/26', date: '2026-11-25', ordered: 40 }), line('B', 'DANILO E MONTAGEM', 10), line('C', 'DANILO E EMBALAGEM', 7), line('D', 'ALBERTO', 9), line('E', null, 3), line('F', 'SHEILA', 2)];
+  const rows = [row('A', 1, 10, 0), row('B', 2, 100, 1), row('C', 9, -4, 6), row('F', null, -50, 0)];
   const see = key => buildOperatorSupplies({ profile: key, lines, rows });
-  assert.deepEqual(see('sheila').map(item => [item.priority, item.sku, item.pending, item.urgent, item.orders.map(order => order.number)]), [[1, 'A', 35, false, ['006/26', '009/26']], [2, 'B', 10, false, ['009/26']], [3, 'F', 2, false, ['009/26']]]);
-  assert.deepEqual(see('danilo').map(item => [item.priority, item.sku, item.urgent]), [[1, 'C', true], [2, 'B', false]]);
+  assert.deepEqual(see('sheila').map(item => [item.priority, item.sku, item.pending, item.urgent, item.orders.map(order => order.number)]), [[1, 'A', 235, 79, ['006/26', '009/26']], [2, 'F', 2, 2, ['009/26']], [3, 'B', 10, 0, ['009/26']]]);
+  // 1 mês = 88,88: faltam 79 para o urgente e mais 89 para 2 meses; o resto fica pré-pronto.
+  assert.deepEqual((({ urgent, stock, ready }) => [urgent, stock, ready])(see('sheila')[0]), [79, 89, 67]);
+  assert.deepEqual(see('danilo').map(item => [item.priority, item.sku, item.urgent]), [[1, 'C', 7], [2, 'B', 0]]);
   assert.equal(see('codan'), null);
-  assert.equal(/77777|88888|free|sold|physical|monthly|rank/.test(JSON.stringify([see('sheila'), see('danilo')])), false);
+  assert.equal(/77777|88.88|free|sold|physical|monthly|rank/.test(JSON.stringify([see('sheila'), see('danilo')])), false);
   assert.deepEqual(buildOperatorBoard({ profile: 'sheila', stages: [], versions: new Map() }).sections, []);
 });
 

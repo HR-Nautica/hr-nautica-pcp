@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSupplyOrder, incomingBySku, parseSupplySheet, supplyNeed, supplyOrigin } from '../../server/supply-program.js';
+import { buildSupplyOrder, incomingBySku, parseSupplySheet, splitSupplyLines, supplyNeed, supplyOrigin } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
 
 const kits = [['KIT 1', 'CABEÇOTE - RV', 'P1', 1, 7], ['KIT 1', 'JOGO - RV', 'KIT 1.', 2, null], ['SO 1', 'REPARO - RV', 'SO 1.', 1, 3]];
@@ -24,6 +24,15 @@ test('contas da planilha: comprar e coberturas', () => {
   assert.deepEqual(need(0, 91, 303, 57.2), [-91, 212, 0, -1.591]);
   assert.deepEqual(need(0, 0, 0, 0.9), [0, 0, 2.7, 0]);
   assert.deepEqual(need(null, 0, 0, 5), [null, null, null, null]);
+});
+test('OP dividida como nas hélices: urgente até 1 mês, estoque até 2 e o resto pré-pronto', () => {
+  const line = (sku, pending, date, extra) => ({ sku, pending, date, unit: 'PÇ', kit: null, stock_used: 0, ...extra }), row = (sku, free, monthly, sold = 0) => ({ sku, free, monthly, sold });
+  const rows = [row('M', -90, 57.2), row('BOM', 300, 100), row('PARADO', 5, 0), row('VENDIDO', -4, 0, 4), row('SEM', null, 9), row('K', 2, 10), row('KG', 0, 1.25)];
+  const lines = [line('M', 120, '2026-11-25'), line('M', 183, '2026-10-01'), line('BOM', 50, null), line('PARADO', 9, null), line('VENDIDO', 6, null), line('SEM', 9, null), line('P', 30, null, { kit: 'K', stock_used: 4 }), line('KG', 4, null, { unit: 'KG' }), line('M', 5, null, { origin: 'material' })];
+  const split = splitSupplyLines(lines, rows, { K: [{ sku: 'P', per_kit: 2 }] }), read = at => { const item = split.get(lines[at]); return item ? [item.urgent, item.stock, item.ready] : null; };
+  // Faltam 148 para 1 mês e 205 para 2 meses: o pedido mais antigo cobre primeiro.
+  assert.deepEqual([read(1), read(0)], [[148, 35, 0], [0, 22, 98]]);
+  assert.deepEqual([2, 3, 4, 5, 6, 7, 8].map(read), [[0, 0, 50], null, [4, 0, 2], null, [12, 18, 0], [1.25, 1.25, 1.5], null]);
 });
 test('kit em pedido conta só o que as peças completam', () => {
   const list = { K: [{ sku: 'A', per_kit: 1 }, { sku: 'B', per_kit: 2 }] };
