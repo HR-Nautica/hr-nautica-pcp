@@ -14,6 +14,8 @@ import { validateStrictDatabase } from "./strict-database.js";
 import { createMigrationGate } from "./migration-gate.js";
 import { createProxyAuthentication, validateProxySecret } from "./proxy-auth.js";
 import catalogRouter from "./routes/catalog.js";
+import { operatorRouter, usersRouter } from "./routes/operator.js";
+import { requireAdmin } from "./operator-access.js";
 import productFoundationRouter from "./routes/product-foundation.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +40,10 @@ app.use("/api", createProxyAuthentication(config.proxySharedSecret));
 app.use(express.json({ limit: "25mb" }));
 app.use("/api/auth", authSystem.router);
 app.use("/api", ...authSystem.protectBusiness);
+// Operador (CODAN, Danilo): só a própria área; todo o restante da API é do administrador.
+app.use("/api/operator", requireProductFoundationSchema, operatorRouter);
+app.use("/api", requireAdmin);
+app.use("/api/users", usersRouter);
 
 app.get("/api/status", async (_req, res, next) => {
   try {

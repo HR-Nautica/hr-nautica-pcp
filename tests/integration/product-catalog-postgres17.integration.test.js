@@ -1060,3 +1060,74 @@ test('entrada prevista: usa a capacidade salva, com versão e auditoria, sem alt
   assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.audit_log WHERE state_key='hrn_stage_capacity_v1'")).rows[0].n,2);
   assert.equal((await listHeliceOrders()).find(item=>item.id===order.id).version,order.version);
 });
+
+import express from 'express';
+import { createAuthSystem } from '../../server/auth.js';
+import { operatorRouter, usersRouter } from '../../server/routes/operator.js';
+import { requireAdmin } from '../../server/operator-access.js';
+import catalogApi from '../../server/routes/catalog.js';
+test('usuário da operação: entra, vê e registra só a própria etapa; o resto da API é negado',async()=>{
+  const {product,raw}=await orderFixture();
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=400 WHERE product_id=$1',[raw.id]);
+  const plan=await previewHeliceOrder(product.id,100);
+  const {order}=await openHeliceOrder(product.id,{quantity:100,requestId:'aa'.repeat(16),expectedPlan:plan.planToken},'pcp');
+  const bucha=await openHeliceOrder(product.id,{quantity:10,requestId:'ab'.repeat(16),expectedPlan:(await previewHeliceOrder(product.id,10)).planToken},'pcp');
+  const auth=createAuthSystem({secureCookies:false,sessionDurationMs:3600000}),app=express();
+  app.use(express.json());app.use('/api/auth',auth.router);app.use('/api',...auth.protectBusiness);
+  app.use('/api/operator',operatorRouter);app.use('/api',requireAdmin);app.use('/api/users',usersRouter);app.use('/api/catalog',catalogApi);
+  const server=await new Promise(resolve=>{const item=app.listen(0,'127.0.0.1',()=>resolve(item));});
+  try{
+    const {createOperator,setOperatorEnabled,resetOperatorPassword}=await import('../../server/operator-access.js');
+    await assert.rejects(createOperator({username:'codan',profile:'codan',password:'curta'},'lucas'),/10 caracteres/);
+    await createOperator({username:'Codan',profile:'codan',password:'temporaria-1'},'lucas');
+    await assert.rejects(createOperator({username:'codan',profile:'danilo',password:'temporaria-1'},'lucas'),{code:'OPERATOR_EXISTS'});
+    await createOperator({username:'danilo',profile:'danilo',password:'temporaria-2'},'lucas');
+    assert.deepEqual((await admin.query("SELECT username,active FROM public.auth_users ORDER BY username")).rows,[{username:'codan',active:false},{username:'danilo',active:false}]);
+    assert.equal(JSON.stringify((await admin.query("SELECT payload FROM public.audit_log WHERE action='CREATE_OPERATOR'")).rows).includes('temporaria'),false);
+    const base='http://127.0.0.1:'+server.address().port;
+    const client=()=>{let cookie='',csrf='';return async(path,method='GET',body)=>{
+      const response=await fetch(base+path,{method,headers:{'Content-Type':'application/json',cookie,'x-csrf-token':csrf},...(body?{body:JSON.stringify(body)}:{})});
+      if(response.headers.get('set-cookie'))cookie=response.headers.get('set-cookie').split(';',1)[0];
+      const data=await response.json().catch(()=>({}));if(data.csrfToken)csrf=data.csrfToken;return {status:response.status,data};};};
+    const enter=async(username,password,next)=>{const call=client();const login=await call('/api/auth/login','POST',{username,password});assert.equal(login.status,200);assert.deepEqual([login.data.user.role,login.data.user.profile],['operator',username]);
+      assert.equal((await call('/api/operator/board')).status,403); // senha temporária ainda não trocada
+      assert.equal((await call('/api/auth/change-password','POST',{currentPassword:password,newPassword:next})).status,200);return call;};
+    const codan=await enter('codan','temporaria-1','definitiva-1'),danilo=await enter('danilo','temporaria-2','definitiva-2');
+    for(const [path,method] of [['/api/catalog/products'],['/api/catalog/analysis/helices'],['/api/catalog/board/helices'],['/api/catalog/orders/helices'],['/api/catalog/orders/helices/'+order.id+'/execution','POST'],['/api/users'],['/api/users','POST'],['/api/catalog/board/capacity','PUT']]){
+      const denied=await codan(path,method,method?{}:undefined);assert.deepEqual([path,denied.status],[path,403]);}
+    let board=(await codan('/api/operator/board?profile=danilo')).data;
+    assert.equal(board.profile.key,'codan'); // o perfil vem da sessão, não do endereço
+    const lot=board.sections.find(section=>section.stage===4).cards.find(item=>item.id===order.id);
+    assert.deepEqual([lot.pieces,lot.version],[100,1]);
+    assert.deepEqual((await danilo('/api/operator/board')).data.sections.map(section=>[section.stage,section.lots]),[['vulcanizacao',0]]);
+    const report=(id,version,request,approved,extra={})=>({path:'/api/operator/orders/'+id+'/execution',body:{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...extra}});
+    const post=(call,{path,body})=>call(path,'POST',body);
+    assert.equal((await post(danilo,report(order.id,1,'ac',100))).status,403);
+    const machined=report(order.id,1,'ad',100);
+    assert.deepEqual((await post(codan,machined)).data,{ok:true,idempotent:false});
+    assert.deepEqual((await post(codan,machined)).data,{ok:true,idempotent:true});
+    assert.equal((await post(codan,report(order.id,1,'ae',100))).status,409);
+    // Estoque usinado: acima do limite não passa, nem informando motivo.
+    const above=await post(codan,report(order.id,2,'af',100,{limitReason:'quero enviar'}));
+    assert.deepEqual([above.status,above.data.code],[409,'STAGE_LIMIT']);assert.match(above.data.error,/fale com a HR/);
+    const sendable=(await codan('/api/operator/board')).data.sections[0].cards.find(item=>item.id===order.id);
+    assert.ok(sendable.send>0&&sendable.send<100&&sendable.urgent===sendable.send);
+    assert.equal((await post(codan,report(order.id,2,'ba',sendable.send,{held:sendable.hold}))).status,200);
+    // Na Pintura o lote já não é do CODAN.
+    assert.equal((await post(codan,report(order.id,3,'bb',sendable.send))).status,403);
+    const stored=(await listHeliceOrders()).find(item=>item.id===order.id);
+    assert.deepEqual([stored.current_stage.name,stored.events.map(event=>event.actor)],['Pintura',['codan','codan']]);
+    assert.equal(bucha.order.version,1);
+    // Bloquear derruba a sessão aberta; nova senha volta a exigir a troca.
+    await setOperatorEnabled('codan',{enabled:false},'lucas');
+    assert.equal((await codan('/api/operator/board')).status,401);
+    assert.equal((await client()('/api/auth/login','POST',{username:'codan',password:'definitiva-1'})).status,401);
+    await setOperatorEnabled('codan',{enabled:true},'lucas');
+    await resetOperatorPassword('codan',{password:'temporaria-3'},'lucas');
+    assert.equal((await client()('/api/auth/login','POST',{username:'codan',password:'temporaria-3'})).data.user.mustChangePassword,true);
+    await assert.rejects(resetOperatorPassword('lucas',{password:'temporaria-3'},'lucas'),{code:'OPERATOR_NOT_FOUND'});
+    // Registro de acesso perdido: a conta deixa de entrar.
+    await admin.query("DELETE FROM public.app_state WHERE key='hrn_operator_v1:danilo'");
+    assert.equal((await danilo('/api/operator/board')).status,401);
+  }finally{await new Promise(resolve=>server.close(resolve));}
+});

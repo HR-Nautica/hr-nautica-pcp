@@ -4,6 +4,7 @@ import { Router } from "express";
 
 import { config } from "./config.js";
 import { transaction, withConnection } from "./database.js";
+import { effectiveAccess, OPERATOR_PREFIX } from "./operator-access.js";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const USERNAME_PATTERN = /^[a-z0-9._-]{1,64}$/;
@@ -26,7 +27,7 @@ function parseCookies(header = "") {
     const index = part.indexOf("=");
     if (index < 0) continue;
     const key = part.slice(0, index).trim();
-    try { cookies[key] = decodeURIComponent(part.slice(index + 1).trim()); } catch { /* cookie invÃ¡lido */ }
+    try { cookies[key] = decodeURIComponent(part.slice(index + 1).trim()); } catch { /* cookie inválido */ }
   }
   return cookies;
 }
@@ -57,9 +58,10 @@ export function createPostgresAuthRepository() {
       return withConnection(async (client) => {
         const result = await client.query(
           `SELECT id, username, password_hash, role, must_change_password, active,
-                  failed_login_attempts, locked_until
+                  failed_login_attempts, locked_until,
+                  (SELECT value FROM public.app_state WHERE key = $2 || username) AS operator_access
              FROM public.auth_users WHERE username = $1`,
-          [username]
+          [username, OPERATOR_PREFIX]
         );
         return result.rows[0] || null;
       });
@@ -104,11 +106,12 @@ export function createPostgresAuthRepository() {
       return withConnection(async (client) => {
         const result = await client.query(
           `SELECT s.token_hash, s.csrf_token_hash, s.expires_at,
-                  u.id AS user_id, u.username, u.role, u.must_change_password, u.active
+                  u.id AS user_id, u.username, u.role, u.must_change_password, u.active,
+                  (SELECT value FROM public.app_state WHERE key = $3 || u.username) AS operator_access
              FROM public.auth_sessions s
              JOIN public.auth_users u ON u.id = s.user_id
             WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2`,
-          [tokenHash, now]
+          [tokenHash, now, OPERATOR_PREFIX]
         );
         return result.rows[0] || null;
       });
@@ -117,8 +120,9 @@ export function createPostgresAuthRepository() {
     async changePasswordAndRotateSession({ userId, expectedPasswordHash, passwordHash, session, now }) {
       return transaction(async (client) => {
         const locked = await client.query(
-          `SELECT password_hash FROM public.auth_users WHERE id = $1 AND active = true FOR UPDATE`,
-          [userId]
+          `SELECT password_hash FROM public.auth_users WHERE id = $1
+              AND (active = true OR EXISTS (SELECT 1 FROM public.app_state WHERE key = $2 || username)) FOR UPDATE`,
+          [userId, OPERATOR_PREFIX]
         );
         if (!locked.rows.length || locked.rows[0].password_hash !== expectedPasswordHash) return false;
         await client.query(
@@ -174,6 +178,7 @@ export function createAuthSystem({
       id: String(user.user_id || user.id),
       username: user.username,
       role: user.role,
+      ...(user.profile ? { profile: user.profile } : {}),
       mustChangePassword: Boolean(user.must_change_password)
     };
   }
@@ -230,12 +235,12 @@ export function createAuthSystem({
   async function authenticate(req, res, next) {
     try {
       const token = parseCookies(req.headers.cookie)[cookieName];
-      if (!token) return reject(res, 401, "AUTH_REQUIRED", "AutenticaÃ§Ã£o obrigatÃ³ria.");
+      if (!token) return reject(res, 401, "AUTH_REQUIRED", "Autenticação obrigatória.");
       const tokenHash = sha256(token);
-      const session = await repository.findSession(tokenHash, clock());
+      const session = effectiveAccess(await repository.findSession(tokenHash, clock()));
       if (!session || !session.active) {
         clearSessionCookie(res);
-        return reject(res, 401, "SESSION_INVALID", "SessÃ£o invÃ¡lida ou expirada.");
+        return reject(res, 401, "SESSION_INVALID", "Sessão inválida ou expirada.");
       }
       req.auth = publicUser(session);
       req.authSession = { token, tokenHash, csrfTokenHash: session.csrf_token_hash };
@@ -248,14 +253,14 @@ export function createAuthSystem({
   function requireCsrf(req, res, next) {
     if (SAFE_METHODS.has(req.method)) return next();
     if (!constantTimeHashMatch(req.get("x-csrf-token"), req.authSession?.csrfTokenHash)) {
-      return reject(res, 403, "CSRF_INVALID", "Token CSRF invÃ¡lido.");
+      return reject(res, 403, "CSRF_INVALID", "Token CSRF inválido.");
     }
     return next();
   }
 
   function requirePasswordChanged(req, res, next) {
     if (req.auth?.mustChangePassword) {
-      return reject(res, 403, "PASSWORD_CHANGE_REQUIRED", "Altere a senha temporÃ¡ria antes de continuar.");
+      return reject(res, 403, "PASSWORD_CHANGE_REQUIRED", "Altere a senha temporária antes de continuar.");
     }
     return next();
   }
@@ -267,17 +272,17 @@ export function createAuthSystem({
     const username = normalizeUsername(req.body?.username);
     const password = String(req.body?.password || "");
     if (!USERNAME_PATTERN.test(username) || !password || isRateLimited(req, username, now)) {
-      return reject(res, 401, "INVALID_CREDENTIALS", "UsuÃ¡rio ou senha invÃ¡lidos.");
+      return reject(res, 401, "INVALID_CREDENTIALS", "Usuário ou senha inválidos.");
     }
     try {
-      const user = await repository.findUser(username);
+      const user = effectiveAccess(await repository.findUser(username));
       const hash = user?.password_hash || await dummyHash;
       const valid = await passwordHasher.verify(hash, password).catch(() => false);
       const locked = user?.locked_until && new Date(user.locked_until) > now;
       if (!user || !user.active || locked || !valid) {
         recordAttempt(req, username, now);
         if (user && !locked) await repository.recordFailedLogin(user.id, now);
-        return reject(res, 401, "INVALID_CREDENTIALS", "UsuÃ¡rio ou senha invÃ¡lidos.");
+        return reject(res, 401, "INVALID_CREDENTIALS", "Usuário ou senha inválidos.");
       }
       const session = issueTokens(now);
       await repository.createSession({ userId: user.id, ...session, now });
@@ -307,7 +312,7 @@ export function createAuthSystem({
     try {
       const currentUser = await repository.findUser(req.auth.username);
       const valid = currentUser && await passwordHasher.verify(currentUser.password_hash, currentPassword).catch(() => false);
-      if (!valid) return reject(res, 401, "INVALID_CREDENTIALS", "Senha atual invÃ¡lida.");
+      if (!valid) return reject(res, 401, "INVALID_CREDENTIALS", "Senha atual inválida.");
       const now = clock();
       const session = issueTokens(now);
       const passwordHash = await passwordHasher.hash(newPassword);
@@ -318,7 +323,7 @@ export function createAuthSystem({
         session,
         now
       });
-      if (!changed) return reject(res, 409, "PASSWORD_CHANGED", "A senha foi alterada em outra sessÃ£o. Entre novamente.");
+      if (!changed) return reject(res, 409, "PASSWORD_CHANGED", "A senha foi alterada em outra sessão. Entre novamente.");
       setSessionCookie(res, session.token);
       return res.json({
         ok: true,

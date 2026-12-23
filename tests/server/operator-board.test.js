@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { effectiveAccess, requireAdmin } from '../../server/operator-access.js';
+import { buildOperatorBoard } from '../../server/operator-board.js';
+
+const versions = new Map([['A', 3], ['B', 1], ['C', 1], ['D', 1], ['E', 1], ['F', 1]]);
+const card = (id, extra) => ({ kind: 'helice', id, number: 'OPH-' + id, product_id: id, sku: 'HR ' + id, description: 'Hélice ' + id, status: 'open', pieces: 100, ahead: 0, flow: null,
+  stock_one_quantity: 0, physical_quantity: 7, monthly_average: 100, coverage_months: 1, used_by: [], ...extra });
+
+test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de estoque ou venda', () => {
+  const flow = (send, hold, coverage) => ({ stage: 5, send, hold, coverage });
+  const board = buildOperatorBoard({ profile: 'codan', versions, stages: [
+    { stage: 3, cards: [{ kind: 'bruto_stock', id: 'stock:1', sku: 'NR 10', pieces: 160, helice_demand: 130 }] },
+    { stage: 4, cards: [card('A', { product_id: 'P', stock_one_quantity: 40 }), card('B', { product_id: 'P', stock_one_quantity: 40 }), card('C', { stock_one_quantity: 300 })] },
+    { stage: 5, cards: [card('D', { flow: flow(100, 0, 1.6) }), card('E', { flow: flow(60, 40, 0.4) }), card('F', { flow: flow(0, 100, 5) })] },
+    { stage: 6, cards: [card('X', {})] }] });
+  assert.deepEqual(board.sections.map(section => section.stage), [5, 4, 3]);
+  const [paint, machine] = board.sections;
+  assert.deepEqual(paint.cards.map(item => [item.id, item.priority, item.send, item.hold, item.urgent]), [['E', 1, 60, 40, 60], ['D', 2, 100, 0, 0], ['F', 3, 0, 100, 0]]);
+  assert.deepEqual([paint.urgent, paint.send], [60, 160]);
+  // Dois lotes do mesmo item: 40 livres + 100 do primeiro já passam de 1 mês, então só o primeiro é urgente.
+  assert.deepEqual(machine.cards.map(item => [item.id, item.urgent]), [['A', 100], ['B', 0], ['C', 0]]);
+  assert.deepEqual(board.raws, [{ sku: 'NR 10', pieces: 160 }]);
+  assert.deepEqual(Object.keys(paint.cards[0]).sort(), ['description', 'hold', 'id', 'location', 'number', 'pieces', 'priority', 'send', 'sku', 'urgent', 'version', 'waiting']);
+  assert.equal(JSON.stringify(board).includes('HR X'), false);
+});
+
+test('Danilo: só as buchas em vulcanização; lote em espera vai para o fim e não conta como urgente', () => {
+  const bucha = (id, extra) => ({ kind: 'op', id, number: 'OPU-' + id, sku: 'BU ' + id, description: 'Bucha', pieces: 50, status: 'open', urgent: false, finalizada: 12, ...extra });
+  const board = buildOperatorBoard({ profile: 'danilo', versions, stages: [
+    { key: 'usinagem', cards: [bucha('C')] }, { key: 'vulcanizacao', cards: [bucha('A', { status: 'waiting', urgent: true, waiting_location: 'Prensa' }), bucha('B', { urgent: true })] }, { key: 'estoque', cards: [{ kind: 'estoque', sku: 'BU Z', pieces: 900 }] }] });
+  assert.equal(board.sections.length, 1);
+  assert.deepEqual(board.sections[0].cards.map(item => [item.id, item.urgent, item.waiting]), [['B', 50, false], ['A', 0, true]]);
+  assert.equal(board.sections[0].urgent, 50);
+  assert.deepEqual(board.raws, []);
+});
+
+test('acesso restrito: sem registro válido ninguém entra e nunca vira administrador', () => {
+  const row = access => effectiveAccess({ username: 'codan', role: 'admin', active: false, operator_access: access });
+  assert.deepEqual((({ role, profile, active }) => [role, profile, active])(row('{"profile":"codan","enabled":true}')), ['operator', 'codan', true]);
+  for (const access of ['{"profile":"codan","enabled":false}', '{"profile":"outro","enabled":true}', '{"profile":"toString","enabled":true}', '{}', 'null', 'x']) assert.deepEqual([row(access).role, row(access).active], ['operator', false]);
+  // Mesmo que a conta estivesse ativa, o registro restringe.
+  assert.equal(effectiveAccess({ role: 'admin', active: true, operator_access: '{"profile":"danilo","enabled":true}' }).role, 'operator');
+  assert.deepEqual(effectiveAccess({ role: 'admin', active: true, operator_access: null }).role, 'admin');
+  assert.equal(effectiveAccess(null), null);
+  const status = auth => { let code = 200; requireAdmin({ auth }, { status(value) { code = value; return { json() {} }; } }, () => {}); return code; };
+  assert.deepEqual([status({ role: 'admin' }), status({ role: 'operator' }), status(undefined)], [200, 403, 403]);
+});
+
+test('servidor: a trava de administrador vem antes de todas as rotas do sistema', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../../server/index.js', import.meta.url), 'utf8');
+  const guard = source.indexOf('app.use("/api", requireAdmin);');
+  assert.ok(guard > source.indexOf('app.use("/api", ...authSystem.protectBusiness);'));
+  const routes = [...source.matchAll(/app\.(?:get|use|post|put|delete)\("(\/api[^"]*)"/g)].filter(match => match.index > guard).map(match => match[1]);
+  assert.ok(routes.includes('/api/catalog') && routes.includes('/api/product-foundation') && routes.includes('/api/users') && routes.includes('/api/status'));
+  const before = [...source.matchAll(/app\.(?:get|use|post|put|delete)\("(\/api[^"]*)"/g)].filter(match => match.index < guard).map(match => match[1]);
+  assert.deepEqual(before.filter(route => route !== '/api'), ['/api/auth', '/api/operator']);
+});
