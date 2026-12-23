@@ -307,7 +307,7 @@ function openPurchaseOrderModal(row, targetMonths) {
     <div class="po-qty-line"><label>Quantidade a comprar<input name="quantity" type="number" min="1" max="1000000000" step="1" required value="${row.need > 0 ? row.need : ''}"></label>
       <p class="po-months" id="po-months" role="status" aria-live="polite"></p></div>
     <label>Observação para o fornecedor (opcional)<input name="notes" maxlength="500"></label>
-    <p class="analysis-hint">Ao gerar, a OC fica registrada em Suprimentos → Ordens de Compra e o Excel é baixado para enviar à Brandex.</p>`, async form => {
+    <p class="analysis-hint">Ao gerar, a OC fica registrada em Estoque e Compras → Ordens de Compra e o Excel é baixado para enviar à Brandex.</p>`, async form => {
     const quantity = Number(form.get('quantity'));
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
     const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify({ requestId, lines: [{ productId: row.product_id, quantity }], notes: form.get('notes') }) });

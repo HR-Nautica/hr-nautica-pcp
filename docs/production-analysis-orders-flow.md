@@ -46,3 +46,13 @@ Consultar também `docs/hr-open-decisions.md`, em especial D-001 e D-006. Este r
 - Apenas peças dos lotes em produção entram na previsão. A quantidade aguardando fica visível no lote e volta à previsão após liberação.
 - O acompanhamento usa o roteiro registrado na abertura da ordem. A BOM e os saldos são os atuais do cadastro e o saldo após vendido é apresentado como referência antes de reservas.
 - Os apontamentos são versionados e auditados. O consumo de bruto ocorre na abertura da OP e a execução da hélice não movimenta o físico. As demais famílias e os fluxos de correção, cancelamento e estorno continuam fora desta implementação.
+
+## Menu por linha de produto (23/12/2026)
+
+Pedido do responsável: separar a produção de hélices da produção de suprimentos (os outros itens).
+
+- **Hélices**: Análise de Produção (Hélices, Brutos, Buchas) e Ordens de Produção (Quadro de prioridades, Hélices, Brutos, Buchas).
+- **Suprimentos**: Análise de Produção e Ordens de Produção dos demais produtos. Substitui as telas vazias de Componentes.
+- **Estoque e Compras**: a antiga categoria Suprimentos (Estoque Geral, Atualizar PCP, Ordens de Compra).
+- Análise de Suprimentos (`GET /api/catalog/analysis/suprimentos`, `server/supply-analysis.js`): somente leitura; todo produto ativo cujo tipo não é Hélice usinada, Hélice bruta nem Bucha. Livre = físico − vendido.
+- **Em aberto** (não presumir): quais itens são produzidos aqui, etapas, consumo de material, crédito em estoque e fonte da média mensal. O Tiny e a PCP_18.12.26 não trazem média desses itens; por isso não há cobertura, sugestão nem OP.

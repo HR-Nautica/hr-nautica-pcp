@@ -361,3 +361,17 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .lg-strip ~ .ba-table-wrap .ba-table, .lg-strip ~ .ba-table-wrap .ba-name { min-width: 0; }
 .lg-strip ~ .ba-table-wrap .row-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
 @media (max-width: 700px) { .lg-strip ~ .ba-table-wrap .row-actions button { min-height: 44px; } .lg-actions { margin-left: 0; } .lg-link { min-height: 44px; } }
+
+/* Suprimentos: produtos fora da linha de hélices */
+.sp-summary { gap: 10px; margin-bottom: 10px; }
+.sp-summary .stock-stat { padding: 8px 14px; }
+.sp-toolbar { margin-bottom: 10px; padding: 8px 14px; }
+.sp-toolbar label { margin: 0; }
+.sp-table .ba-table { min-width: 720px; }
+.sp-table .ba-table th, .sp-table .ba-table td { padding: 7px 10px; }
+.sp-table .sp-item { min-width: 260px; }
+.sp-table .sp-item strong { white-space: normal; }
+.sp-table .sp-short .stock-number strong { color: #ff9aa4; }
+.sp-more { margin-top: 12px; }
+.sp-orders { padding: 32px 20px; text-align: center; }
+.sp-orders p { margin: 8px auto 16px; max-width: 52ch; color: var(--muted); }
