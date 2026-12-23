@@ -5,6 +5,14 @@
 .operator-mode .app.hidden { display: none; }
 .ov-user { align-self: center; color: var(--muted); }
 .ov { display: grid; gap: 22px; }
+.ov-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.ov-tile { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); text-decoration: none; }
+.ov-tile:hover { border-color: var(--accent); }
+.ov-tile span, .ov-tile strong, .ov-tile small { display: block; }
+.ov-tile strong { font-size: 24px; line-height: 1.25; }
+.ov-tile small { color: var(--muted); }
+.ov-tile b { color: #ff9aa4; }
+.ov-section h2 { scroll-margin-top: 16px; }
 .ov-urgent { padding: 16px 18px; border: 1px solid rgba(255, 94, 108, .55); border-radius: 12px; background: rgba(255, 94, 108, .12); }
 .ov-urgent > strong { display: block; color: #ff9aa4; font-size: 15px; }
 .ov-urgent ul { margin: 4px 0 0; padding: 0; list-style: none; font-size: 21px; font-weight: 700; }

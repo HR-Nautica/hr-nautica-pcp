@@ -1180,4 +1180,8 @@ test('bucha vulcanizada pelo fornecedor só entra no estoque quando a HR confirm
   await hr(fresh.id,2,'3c',{approved:5});
   await danilo(fresh.id,3,'3d',{approved:0,scrap:5});
   assert.equal((await board()).recebimento,10);
+  // Bucha inativada sai do quadro da HR, mas o lote que está com o fornecedor continua na tela dele.
+  await admin.query("UPDATE public.master_items SET status='inactive' WHERE id=$1",[b1.product_id]);
+  assert.equal((await board()).recebimento,0);
+  assert.deepEqual((await getOperatorBoard('danilo')).sent.map(item=>item.pieces),[10]);
 });
