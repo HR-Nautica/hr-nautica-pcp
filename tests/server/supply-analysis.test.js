@@ -20,9 +20,9 @@ test('suprimentos: programados primeiro, com média, pedido, sugestão e origem'
 
 test('suprimentos: prioridade começa pelo que falta em maior quantidade, depois menor cobertura e menor estoque', () => {
   // [sku, físico, vendido, média]: pedidos em aberto e sugestão de compra não mudam a ordem.
-  const data = [['GRANDE', 390, 0, 200], ['MANGUEIRA', 224, 0, 233], ['EIXO', 1, 0, 0.1], ['PARADO 5', 5, 0, 0], ['PARADO 0', 0, 0, 0], ['ZERADO', 0, 0, 20], ['ZERADO POUCO', 0, 0, 0.5], ['FALTA 4', 0, 4, 1], ['FALTA 90', 50, 140, 57], ['SEM DADO', null, null, 99]];
+  const data = [['GRANDE', 390, 0, 200], ['MANGUEIRA', 224, 0, 233], ['EIXO', 1, 0, 0.1], ['PARADO 5', 5, 0, 0], ['PARADO 0', 0, 0, 0], ['NEGATIVO PARADO', -3, 0, 0], ['VENDIDO SEM MEDIA', 0, 2, 0], ['ZERADO', 0, 0, 20], ['ZERADO POUCO', 0, 0, 0.5], ['FALTA 4', 0, 4, 1], ['FALTA 90', 50, 140, 57], ['SEM DADO', null, null, 99]];
   const program = { target_months: 3, items: data.map(([sku]) => ({ sku, description: sku, unit: 'PÇ', responsible: 'SHEILA' })), averages: Object.fromEntries(data.map(([sku, , , monthly]) => [sku, monthly])), kits: {} };
   const rows = buildSupplyRows(data.map(([sku, physical, sold]) => item(sku, physical, sold)), { program, lines: [{ sku: 'FALTA 90', kit: null, pending: 300, stock_used: 0 }] });
-  assert.deepEqual(rows.map(row => row.sku), ['FALTA 90', 'FALTA 4', 'ZERADO', 'ZERADO POUCO', 'MANGUEIRA', 'GRANDE', 'EIXO', 'PARADO 0', 'PARADO 5', 'SEM DADO']);
-  assert.deepEqual(rows.map(row => row.rank), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(rows.map(row => row.sku), ['FALTA 90', 'FALTA 4', 'VENDIDO SEM MEDIA', 'ZERADO', 'ZERADO POUCO', 'MANGUEIRA', 'GRANDE', 'EIXO', 'PARADO 5', 'NEGATIVO PARADO', 'PARADO 0', 'SEM DADO']);
+  assert.deepEqual(rows.map(row => row.rank), rows.map((_, index) => index + 1));
 });

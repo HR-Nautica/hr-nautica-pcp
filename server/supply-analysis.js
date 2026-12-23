@@ -8,11 +8,12 @@ import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
 // Prioridade (decisão do responsável em 23/12/2026): primeiro o que falta (livre negativo), pela maior quantidade; depois a menor cobertura;
-// depois, sem média para calcular a cobertura, o menor estoque livre. Pedidos em aberto não mudam a prioridade. Sem estoque informado fica no fim.
+// depois, sem média para calcular a cobertura, o menor estoque livre. Sem média, sem venda e zerado (ou negativo) vai para baixo: não gira.
+// Pedidos em aberto não mudam a prioridade. Sem estoque informado fica no fim.
 // Fora da programação: vendido sem saldo, físico negativo e o resto.
 const loose = row => row.free === null || row.free >= 0 ? 2 : row.sold > 0 ? 0 : 1;
-const tier = row => row.free === null ? 3 : row.free < 0 ? 0 : row.coverage !== null ? 1 : 2;
-const scarcity = (a, b) => tier(a) - tier(b) || (tier(a) === 1 ? a.coverage - b.coverage : 0) || (tier(a) < 3 ? a.free - b.free : 0) || (b.monthly ?? 0) - (a.monthly ?? 0);
+const tier = row => row.free === null ? 4 : row.free < 0 && (row.sold > 0 || row.monthly > 0) ? 0 : row.monthly > 0 ? 1 : row.free > 0 ? 2 : 3;
+const scarcity = (a, b) => tier(a) - tier(b) || (tier(a) === 1 ? a.coverage - b.coverage : 0) || (tier(a) < 4 ? a.free - b.free : 0) || (b.monthly ?? 0) - (a.monthly ?? 0);
 const compare = (a, b) => a.programmed !== b.programmed ? (a.programmed ? -1 : 1) : a.programmed
   ? scarcity(a, b) || a.description.localeCompare(b.description, 'pt-BR')
   : loose(a) - loose(b) || (loose(a) < 2 ? a.free - b.free : 0) || (b.sold ?? 0) - (a.sold ?? 0) || a.description.localeCompare(b.description, 'pt-BR');
