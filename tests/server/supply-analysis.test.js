@@ -10,10 +10,19 @@ test('suprimentos: sem hélice, bruto e bucha; falta primeiro; não informado n�
   assert.deepEqual([rows[0].programmed, rows[0].buy, rows[6].type], [false, null, 'Sem tipo']);
 });
 
-test('suprimentos: programados primeiro, na ordem da planilha, com média, pedido, sugestão e origem', () => {
+test('suprimentos: programados primeiro, com média, pedido, sugestão e origem', () => {
   const plan = (sku, description, responsible) => ({ sku, description, unit: 'PÇ', responsible });
   const program = { target_months: 3, items: [plan('A', 'Vela - RV', 'ALBERTO'), plan('b  1', 'Mangueira', 'SHEILA'), plan('C', 'Kit', 'ALBERTO')], averages: { A: 10, 'B 1': 20.3, D: 5 }, kits: {} };
   const rows = buildSupplyRows([item('D', '0', 0), item('A', '30', 25), item('B 1', '10', 4), item('C', null, 0)], { program, lines: [{ sku: 'A', kit: null, pending: 100, stock_used: 0 }] });
-  assert.deepEqual(rows.map(row => [row.sku, row.origin, row.free, row.on_order, row.buy, row.suggested, row.priority]),
-    [['B 1', 'produzido', 6, 0, 54.9, 55, 0.2], ['A', 'revenda', 5, 100, 0, 0, 0.5], ['C', 'revenda', null, 0, null, 0, null], ['D', null, 0, 0, null, 0, 0]]);
+  assert.deepEqual(rows.map(row => [row.sku, row.origin, row.free, row.on_order, row.buy, row.suggested, row.rank]),
+    [['B 1', 'produzido', 6, 0, 54.9, 55, 1], ['A', 'revenda', 5, 100, 0, 0, 2], ['C', 'revenda', null, 0, null, 0, 3], ['D', null, 0, 0, null, 0, null]]);
+});
+
+test('suprimentos: prioridade começa pelo que falta em maior quantidade, depois menor cobertura e menor estoque', () => {
+  // [sku, físico, vendido, média]: pedidos em aberto e sugestão de compra não mudam a ordem.
+  const data = [['GRANDE', 390, 0, 200], ['MANGUEIRA', 224, 0, 233], ['EIXO', 1, 0, 0.1], ['PARADO 5', 5, 0, 0], ['PARADO 0', 0, 0, 0], ['ZERADO', 0, 0, 20], ['ZERADO POUCO', 0, 0, 0.5], ['FALTA 4', 0, 4, 1], ['FALTA 90', 50, 140, 57], ['SEM DADO', null, null, 99]];
+  const program = { target_months: 3, items: data.map(([sku]) => ({ sku, description: sku, unit: 'PÇ', responsible: 'SHEILA' })), averages: Object.fromEntries(data.map(([sku, , , monthly]) => [sku, monthly])), kits: {} };
+  const rows = buildSupplyRows(data.map(([sku, physical, sold]) => item(sku, physical, sold)), { program, lines: [{ sku: 'FALTA 90', kit: null, pending: 300, stock_used: 0 }] });
+  assert.deepEqual(rows.map(row => row.sku), ['FALTA 90', 'FALTA 4', 'ZERADO', 'ZERADO POUCO', 'MANGUEIRA', 'GRANDE', 'EIXO', 'PARADO 0', 'PARADO 5', 'SEM DADO']);
+  assert.deepEqual(rows.map(row => row.rank), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 });

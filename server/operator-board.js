@@ -92,7 +92,7 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
 }
 
 // Entradas Previstas de quem faz: um item por linha, com os pedidos em aberto. Só consulta; estoque, venda e média não saem do servidor.
-// Urgente: vendido acima do estoque (PRIO -1 da planilha). Depois, a prioridade da Necessidade PCP.
+// Urgente: vendido acima do estoque. Depois, a prioridade da Necessidade PCP.
 export function buildOperatorSupplies({ profile: key, lines, rows }) {
   const works = OPERATOR_PROFILES[key].supplies;
   if (!works) return null;

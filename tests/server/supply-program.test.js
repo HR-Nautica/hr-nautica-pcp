@@ -18,11 +18,11 @@ test('origem: marca RV no fim do nome ou item do Alberto é revenda', () => {
   assert.deepEqual([['HR CPY 010', 'CAPA P/ CAPÔ', 'ALBERTO'], ['HR TCJ 002', 'TAMPA - RV', 'SHEILA'], ['HR MG 007', 'MANGUEIRA', 'SHEILA'], ['UN4996', 'KIT BB', 'ALBERTO']].map(([sku, description, responsible]) => supplyOrigin({ sku, description, responsible })), ['revenda', 'revenda', 'produzido', 'produzido']);
   assert.deepEqual(['VELA B8HS - RV', 'VELA -RV ', 'CAPA P/ CAPÔ', 'MARVEL', null].map(description => supplyOrigin({ description })), ['revenda', 'revenda', 'produzido', 'produzido', 'produzido']);
 });
-test('contas da planilha: comprar, coberturas e PRIO', () => {
-  const need = (physical, sold, incoming, monthly) => { const row = supplyNeed({ physical, sold, incoming, monthly, months: 3 }); return [row.free, row.virtual, row.buy, row.priority]; };
-  assert.deepEqual(need(658, 268, 50, 202.3), [390, 440, 166.9, 1.9]);
-  assert.deepEqual(need(0, 91, 303, 57.2), [-91, 212, 0, -1]);
-  assert.deepEqual(need(0, 0, 0, 0.9), [0, 0, 2.7, 4]);
+test('contas da planilha: comprar e coberturas', () => {
+  const need = (physical, sold, incoming, monthly) => { const row = supplyNeed({ physical, sold, incoming, monthly, months: 3 }); return [row.free, row.virtual, row.buy, row.coverage]; };
+  assert.deepEqual(need(658, 268, 50, 202.3), [390, 440, 166.9, 1.928]);
+  assert.deepEqual(need(0, 91, 303, 57.2), [-91, 212, 0, -1.591]);
+  assert.deepEqual(need(0, 0, 0, 0.9), [0, 0, 2.7, 0]);
   assert.deepEqual(need(null, 0, 0, 5), [null, null, null, null]);
 });
 test('kit em pedido conta só o que as peças completam', () => {
