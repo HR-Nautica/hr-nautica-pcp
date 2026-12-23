@@ -162,7 +162,7 @@ export async function importSupplySheet(buffer, { actor, fileName, preview = tru
     const known = new Set((await client.query('SELECT primary_sku FROM public.master_items')).rows.map(row => supplySku(row.primary_sku)));
     const summary = { fileName: name, planToken, items: parsed.items.length, made: parsed.items.filter(item => supplyOrigin(item) === 'produzido').length,
       resale: parsed.items.filter(item => supplyOrigin(item) === 'revenda').length, averages: Object.keys(parsed.averages).length, months: program?.target_months ?? parsed.months, kits: Object.keys(parsed.kits).length,
-      openLines: parsed.lines.length, withOrders, received: withReceived ? parsed.received.length : 0, nextOrder: withOrders ? nextNumber(parsed.sequence, new Date()).number : null, unknown: parsed.items.filter(item => !known.has(supplySku(item.sku))).map(item => ({ sku: item.sku, description: item.description })) };
+      openLines: parsed.lines.length, withOrders, received: withReceived ? parsed.received.length : 0, unknown: parsed.items.filter(item => !known.has(supplySku(item.sku))).map(item => ({ sku: item.sku, description: item.description })) };
     if (preview) return summary;
     if (planToken !== expectedPlan) throw new CatalogError('Os dados mudaram desde a conferência. Analise a planilha novamente.', 'SUPPLY_IMPORT_STALE', 409);
     const source = { file_name: name, file_hash: fileHash, imported_by: actor, imported_at: new Date().toISOString() };
@@ -197,36 +197,39 @@ export function supplyNeed({ physical, sold, incoming, monthly, months }) {
 }
 
 // ---------- Pedidos ----------
-export function nextNumber(sequence, now) {
-  const year = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', year: '2-digit' }).format(now), last = sequence.year === year ? sequence.last + 1 : 1;
-  return { sequence: { year, last }, number: String(last).padStart(3, '0') + '/' + year };
-}
+// Como nos brutos (decisão do responsável em 23/12/2026): produzido gera uma OP por item (OPS-000001) e o que se compra vai junto em uma OC (OCS-000001).
+// Cada tipo tem sequência própria. Os pedidos vindos da planilha mantêm o número dela.
+const orderNumber = (prefix, value) => prefix + '-' + String(value).padStart(6, '0');
 const today = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date(at));
 
 export function buildSupplyOrder({ program, orders, entries, materials = [], catalog = new Map(), at }) {
   if (!program) throw new CatalogError('Envie primeiro a planilha de suprimentos.');
-  const items = new Map(program.items.map(item => [supplySku(item.sku), item])), { sequence, number } = nextNumber(orders.sequence, new Date(at));
+  const items = new Map(program.items.map(item => [supplySku(item.sku), item])), numbers = { op: orders.numbers?.op ?? 0, oc: orders.numbers?.oc ?? 0 }, ops = [];
+  let oc = null;
+  const numberFor = origin => { if (origin !== 'produzido') return oc ??= orderNumber('OCS', ++numbers.oc); ops.push(orderNumber('OPS', ++numbers.op)); return ops.at(-1); };
   const secondary = { ...orders.secondary }, lines = [], used = [];
   for (const { sku, quantity } of entries) {
     const key = supplySku(sku), item = items.get(key), kit = program.kits[key];
     if (!item) throw new CatalogError(`${sku}: item fora da programação de suprimentos.`);
-    const base = { order: number, date: today(at), due: null };
-    if (!kit) { lines.push({ id: randomUUID(), ...base, sku: item.sku, description: item.description, unit: item.unit, responsible: item.responsible, kit: null, stock_used: 0, ordered: quantity, pending: quantity }); continue; }
-    // Kit: usa primeiro o estoque secundário de cada peça e pede só o que falta.
+    const base = { date: today(at), due: null }, origin = supplyOrigin(item);
+    if (!kit) { lines.push({ id: randomUUID(), order: numberFor(origin), ...base, sku: item.sku, description: item.description, unit: item.unit, responsible: item.responsible, kit: null, stock_used: 0, ordered: quantity, pending: quantity }); continue; }
+    // Kit: usa primeiro o estoque secundário de cada peça e pede só o que falta, tudo no número do kit.
+    let number = null;
     for (const part of kit) {
       const partKey = supplySku(part.sku), need = quantity * part.per_kit, take = Math.min(secondary[partKey] ?? 0, need), owner = items.get(partKey) ?? items.get(partKey.replace(/\.$/, '')) ?? item;
       if (take > 0) { secondary[partKey] = round(secondary[partKey] - take); used.push({ sku: part.sku, quantity: take }); }
-      if (need - take > 0) lines.push({ id: randomUUID(), ...base, sku: part.sku, description: part.description, unit: owner.unit, responsible: owner.responsible, kit: key, stock_used: take, ordered: round(need - take), pending: round(need - take) });
+      if (need - take > 0) lines.push({ id: randomUUID(), order: number ??= numberFor(origin), ...base, sku: part.sku, description: part.description, unit: owner.unit, responsible: owner.responsible, origin, kit: key, stock_used: take, ordered: round(need - take), pending: round(need - take) });
     }
   }
   for (const { sku, quantity } of materials) {
     const found = catalog.get(supplySku(sku)), item = items.get(supplySku(sku));
     if (!found) throw new CatalogError(`${sku}: material sem cadastro ativo.`);
     if (isPieceUnit(found.unit) && !Number.isSafeInteger(quantity)) throw new CatalogError(`${found.description}: informe uma quantidade inteira.`);
-    lines.push({ id: randomUUID(), order: number, date: today(at), due: null, sku: found.sku, description: found.description, unit: found.unit, responsible: item?.responsible ?? null, origin: item ? supplyOrigin(item) : found.made ? 'produzido' : 'material',
+    const origin = item ? supplyOrigin(item) : found.made ? 'produzido' : 'material';
+    lines.push({ id: randomUUID(), order: numberFor(origin), date: today(at), due: null, sku: found.sku, description: found.description, unit: found.unit, responsible: item?.responsible ?? null, origin,
       kit: null, stock_used: 0, ordered: quantity, pending: quantity });
   }
-  return { number, sequence, secondary, lines, used };
+  return { ops, oc, numbers, secondary, lines, used };
 }
 async function readMaterialCatalog(client, materials) {
   const { units } = await readSupplyState(client), wanted = new Set(materials.map(entry => supplySku(entry.sku)));
@@ -243,8 +246,8 @@ export async function sendSupplyOrder(input, actor) {
   const catalog = materials.length ? await withConnection(client => readMaterialCatalog(client, materials)) : new Map();
   return change({ requestId: input.requestId, lines: entries, ...(materials.length ? { materials } : {}) }, actor, 'SUP_ENVIAR', ({ program, orders, at }) => {
     const order = buildSupplyOrder({ program, orders, entries, materials, catalog, at });
-    Object.assign(orders, { sequence: order.sequence, secondary: order.secondary, lines: [...orders.lines, ...order.lines.map(line => ({ ...line, by: actor }))] });
-    return { number: order.number, lines: order.lines.length, used: order.used };
+    Object.assign(orders, { numbers: order.numbers, secondary: order.secondary, lines: [...orders.lines, ...order.lines.map(line => ({ ...line, by: actor }))] });
+    return { ops: order.ops, oc: order.oc, lines: order.lines.length, used: order.used };
   });
 }
 

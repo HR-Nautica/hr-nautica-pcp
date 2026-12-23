@@ -1,5 +1,5 @@
 import { withConnection } from './database.js';
-import { HELICE_LINE_TYPES, incomingBySku, lineOrigin, nextNumber, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
+import { HELICE_LINE_TYPES, incomingBySku, lineOrigin, readSupplyState, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 
 // Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
@@ -42,8 +42,8 @@ const sourceOf = program => program ? { fileName: program.file_name, importedBy:
 
 export async function getSupplyAnalysis() {
   return withConnection(async client => {
-    const { program, orders, averages, rows } = await readSupplies(client), found = new Set(rows.map(row => supplySku(row.sku)));
-    return { rows, program: sourceOf(program), averages: averages ? { fileName: averages.file_name, updatedAt: averages.updated_at } : null, nextOrder: program ? nextNumber(orders.sequence, new Date()).number : null,
+    const { program, averages, rows } = await readSupplies(client), found = new Set(rows.map(row => supplySku(row.sku)));
+    return { rows, program: sourceOf(program), averages: averages ? { fileName: averages.file_name, updatedAt: averages.updated_at } : null,
       missing: (program?.items ?? []).filter(item => !found.has(supplySku(item.sku))).map(item => item.sku) };
   });
 }

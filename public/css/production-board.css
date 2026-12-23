@@ -384,7 +384,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .sp-toolbar .sp-months input { width: 64px; padding-inline: 8px; }
 .sp-confirm { max-height: 46vh; overflow: auto; }
 .sp-confirm .ba-table { min-width: 0; }
-.sp-confirm .po-qty { width: 92px; }
+.sp-confirm .po-qty { width: 72px; padding-inline: 8px; }
+#modal-body .sp-confirm .ba-table th, #modal-body .sp-confirm .ba-table td { padding: 8px 5px; }
+#modal-body .sp-confirm .ba-table th { font-size: 11px; letter-spacing: 0; }
 .sp-history { margin-top: 14px; }
 @media (max-width: 700px) { .sp-table .row-actions button, .sp-table .po-qty { min-height: 44px; } }
 .app .sp-table .sp-item { width: 34%; min-width: 220px; white-space: normal; overflow-wrap: anywhere; }

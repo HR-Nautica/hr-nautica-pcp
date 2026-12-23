@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSupplyOrder, incomingBySku, nextNumber, parseSupplySheet, supplyNeed, supplyOrigin } from '../../server/supply-program.js';
+import { buildSupplyOrder, incomingBySku, parseSupplySheet, supplyNeed, supplyOrigin } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
 
 const kits = [['KIT 1', 'CABEÇOTE - RV', 'P1', 1, 7], ['KIT 1', 'JOGO - RV', 'KIT 1.', 2, null], ['SO 1', 'REPARO - RV', 'SO 1.', 1, 3]];
@@ -33,9 +33,13 @@ test('kit em pedido conta só o que as peças completam', () => {
 test('pedido: numeração por ano e kit aberto em peças, usando antes o estoque secundário', () => {
   const at = '2026-12-23T12:00:00Z', program = parseSupplySheet(buffer);
   const order = buildSupplyOrder({ program, orders: { sequence: program.sequence, secondary: program.secondary }, entries: [{ sku: 'KIT 1', quantity: 10 }, { sku: 'HR M 1', quantity: 5 }], at });
-  assert.equal(order.number, '010/26');
+  // Kit de revenda: uma OC; mangueira produzida: uma OP. Cada tipo segue a própria sequência.
+  assert.deepEqual([order.ops, order.oc, order.numbers], [['OPS-000001'], 'OCS-000001', { op: 1, oc: 1 }]);
+  assert.deepEqual(order.lines.map(line => line.order), ['OCS-000001', 'OCS-000001', 'OPS-000001']);
   assert.deepEqual(order.lines.map(line => [line.sku, line.kit, line.pending, line.stock_used, line.responsible, line.date]), [['P1', 'KIT 1', 3, 7, 'ALBERTO', '2026-12-23'], ['KIT 1.', 'KIT 1', 20, 0, 'ALBERTO', '2026-12-23'], ['HR  M 1', null, 5, 0, 'SHEILA', '2026-12-23']]);
   assert.deepEqual([order.secondary, order.used], [{ P1: 0 }, [{ sku: 'P1', quantity: 7 }]]);
-  assert.equal(nextNumber({ year: '26', last: 40 }, new Date('2027-01-04T12:00:00Z')).number, '001/27');
+  const made = { ...program, items: [...program.items, { sku: 'M 2', description: 'BULBO', responsible: 'SHEILA' }, { sku: 'V 1', description: 'VELA - RV', responsible: 'ALBERTO' }, { sku: 'V 2', description: 'CABO - RV', responsible: 'ALBERTO' }] };
+  const next = buildSupplyOrder({ program: made, orders: { numbers: { op: 41, oc: 7 }, secondary: {} }, entries: ['HR M 1', 'V 1', 'M 2', 'V 2'].map(sku => ({ sku, quantity: 1 })), at });
+  assert.deepEqual([next.lines.map(line => line.order), next.ops, next.oc, next.numbers], [['OPS-000042', 'OCS-000008', 'OPS-000043', 'OCS-000008'], ['OPS-000042', 'OPS-000043'], 'OCS-000008', { op: 43, oc: 8 }]);
   assert.throws(() => buildSupplyOrder({ program, orders: { sequence: program.sequence, secondary: {} }, entries: [{ sku: 'X', quantity: 1 }], at }), /fora da programação/);
 });
