@@ -141,6 +141,7 @@ async function renderHeliceAnalysis() {
     + '<div class="stock-stat"><small>Hélices vendidas <span id="pcp-position"></span></small><strong id="helice-total-sold">' + brutoPieces(totals.sold) + (totals.sold === null ? '' : ' pç') + '</strong></div>'
     + '<div class="stock-stat"><small>Entrar estoque para ' + goal + ' ' + infoIcon(entryTip, 'Entrar estoque') + '</small><strong id="helice-total-entry">' + (totals.entry === null ? '—' : brutoPieces(Math.round(totals.entry)) + ' pç') + '</strong></div>'
     + '<div class="stock-stat"><small>Colocar OP ' + infoIcon(suggestedTip, 'Colocar OP') + '</small><strong id="helice-total-suggested">' + brutoPieces(totals.suggested) + (totals.suggested === null ? '' : ' pç') + '</strong></div></section>'
+    + (source.overdue ? '<section class="card pb-warning average-due" role="status"><span><strong>Média de venda sem revisão há mais de 3 meses.</strong> Sugestões e prioridades usam a planilha ' + escapeHtml(source.planilha.fileName) + ', carregada em ' + new Date(source.planilha.importedAt).toLocaleDateString('pt-BR') + '.</span><button type="button" id="average-reload">Atualizar médias</button><button type="button" class="secondary" id="average-keep">Continuam valendo</button></section>' : '')
     + (urgent.size ? '<section class="helice-urgent" role="status"><strong>Gerar OP urgente: ' + urgent.size + (urgent.size === 1 ? ' hélice' : ' hélices') + '</strong>' + infoIcon('Menos de ' + HeliceTableView.leadMonths + ' mês em estoque (físico − vendido) e nenhuma peça em produção. A hélice leva cerca de 1 mês para entrar no estoque. São as primeiras da tela Colocar OP; as outras sugestões de lá já têm peças em produção ou 1 mês ou mais em estoque.', 'OP urgente') + '<button type="button" class="secondary" id="helice-urgent-view" aria-pressed="false">Ver hélices</button></section>' : '')
     + '<section class="query-toolbar ba-toolbar helice-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="helice-search" type="search" placeholder="Produto, SKU ou bruto" autocomplete="off"></label>'
     + '<div class="helice-average"><label>Média de venda<select id="average-source"><option value="planilha"' + (source.source === 'planilha' ? ' selected' : '') + '>Planilha</option><option value="tiny"' + (source.source === 'planilha' ? '' : ' selected') + '>Tiny</option></select></label>' + infoIcon(averageSourceTip(source), 'Média de venda') + '</div>'
@@ -211,6 +212,14 @@ async function renderHeliceAnalysis() {
   tools.querySelectorAll('[data-column]').forEach(input=>input.onchange=()=>{visible=HeliceTableView.visibleColumns(labels.map(([,key])=>key),[...tools.querySelectorAll('[data-column]:checked')].map(control=>control.dataset.column).join(','));persistColumns();refresh();});
   const setView=keys=>{visible=HeliceTableView.visibleColumns(labels.map(([,key])=>key),keys.join(','));tools.querySelectorAll('[data-column]').forEach(input=>input.checked=visible.includes(input.dataset.column));persistColumns();refresh();};
   $('analysis-essential').onclick=()=>setView(HeliceTableView.essential);$('analysis-all').onclick=()=>setView(labels.map(([,key])=>key));
+  if ($('average-reload')) {
+    $('average-reload').onclick = async () => { await navigateErpPage('analysis-brutos'); renderBrutoPlanilha(); };
+    $('average-keep').onclick = async event => {
+      event.currentTarget.disabled = true;
+      try { await request('/api/catalog/analysis/helices/average-source', { method: 'PUT', body: JSON.stringify({ source: 'planilha', version: source.version }) }); await render(); notify('Médias confirmadas por mais 3 meses.'); }
+      catch (error) { if ($('average-keep')) $('average-keep').disabled = false; notify(error.message, true); }
+    };
+  }
   $('average-source').onchange = async event => {
     const select = event.currentTarget, next = select.value;
     select.disabled = true;

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { HELICE_ORDER_PREFIX, readHeliceOrders, recordHeliceOrder } from './helice-order-store.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { COVERAGE_DEFAULTS, calculateHeliceCoverage, rankHeliceCoverage } from './helice-coverage.js';
+import { averageReview } from './average-review.js';
 import { HELICE_FIRST_STAGE, standardRouting } from './production-stages.js';
 
 const SETTINGS_KEY = 'hrn_helice_coverage_v1';
@@ -50,7 +51,9 @@ async function readAverageSource(client) {
   const sheet = planilha ? JSON.parse(planilha.value) : null;
   // Sem escolha salva: planilha quando as médias da planilha estão carregadas (pedido de 21/12/2026), senão Tiny.
   const value = row ? JSON.parse(row.value) : { source: sheet ? 'planilha' : 'tiny' };
-  return { source: value.source === 'planilha' ? 'planilha' : 'tiny', changedAt: value.changedAt ?? null, changedBy: value.changedBy ?? null, reviewAt: value.reviewAt ?? null,
+  // A revisão conta da última carga da planilha ou da última vez que alguém confirmou a fonte.
+  const source = value.source === 'planilha' ? 'planilha' : 'tiny', { reviewAt, overdue } = averageReview(source === 'planilha' && sheet ? [value.changedAt, sheet.imported_at] : []);
+  return { source, changedAt: value.changedAt ?? null, changedBy: value.changedBy ?? null, reviewAt, overdue,
     version: row ? Number(row.version) : 0, sheet, planilha: sheet ? { fileName: sheet.file_name, importedAt: sheet.imported_at, helices: sheet.helices?.length ?? 0 } : null };
 }
 // Substitui a média do Tiny pela da planilha nas hélices que estão na aba Cobertura (as demais seguem com o Tiny).
@@ -77,8 +80,7 @@ export async function saveAverageSource(input, actor) {
   return transaction(async client => {
     const current = await readAverageSource(client);
     if (source === 'planilha' && !current.sheet) throw new CatalogError('Carregue as médias da planilha antes (Hélices → Análise de Brutos → Atualizar médias pela planilha).', 'AVERAGE_PLANILHA_MISSING', 409);
-    const now = new Date(), review = new Date(now); review.setMonth(review.getMonth() + 3);
-    const value = JSON.stringify({ source, changedAt: now.toISOString(), changedBy: actor, reviewAt: source === 'planilha' ? review.toISOString().slice(0, 10) : null });
+    const value = JSON.stringify({ source, changedAt: new Date().toISOString(), changedBy: actor });
     const changed = expected === 0
       ? await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO NOTHING RETURNING version', [AVERAGE_SOURCE_KEY, value])
       : await client.query('UPDATE public.app_state SET value=$2,version=version+1,updated_at=clock_timestamp() WHERE key=$1 AND version=$3 RETURNING version', [AVERAGE_SOURCE_KEY, value, expected]);

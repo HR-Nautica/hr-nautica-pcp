@@ -243,10 +243,10 @@ export function awaitingTiny(history, positions) {
   }
   return loose;
 }
-// Comprar = meses × média − (físico − vendido + pedidos), arredondado para cima.
-export function supplyNeed({ physical, sold, incoming, monthly, months }) {
+// Comprar = meses × média + o que as OPs em aberto vão usar do item − (físico − vendido + pedidos), arredondado para cima.
+export function supplyNeed({ physical, sold, incoming, monthly, months, used = 0 }) {
   if (physical === null || sold === null) return { free: null, virtual: null, coverage: null, coverage_incoming: null, buy: null };
-  const free = round(physical - sold), virtual = round(free + incoming), buy = Math.max(0, round(months * monthly - virtual));
+  const free = round(physical - sold), virtual = round(free + incoming - used), buy = Math.max(0, round(months * monthly - virtual));
   return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: monthly ? round(virtual / monthly) : null, buy };
 }
 
@@ -259,17 +259,18 @@ export function supplyMonths(program) {
   return { total, stock, production: round(total - stock), urgent: Math.min(SUPPLY_FLOW.urgent, stock) };
 }
 // O pedido mais antigo do item atende primeiro. Sem saldo, ou sem média e sem falta, não há regra; material segue as OPs, não a venda.
+// Componente: o que as OPs em aberto vão usar dele soma à venda. Só a parte das OPs urgentes conta como urgente.
 // Peça de kit que já chegou, e o Tiny ainda não mostra no kit, atende antes do que falta chegar.
 export function splitSupplyLines(lines, rows, program, receipts = {}) {
   const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), taken = new Map(), split = new Map(), months = supplyMonths(program), kits = program?.kits ?? {};
   for (const order of kitOrders({ lines, kits, ...receipts })) for (const part of order.parts) { const key = order.kit + '|' + part.sku; taken.set(key, round((taken.get(key) ?? 0) + Math.max(0, part.arrived - order.delivered * part.per))); }
   for (const line of lines.toSorted((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))) {
     const sku = supplySku(line.sku), row = line.kit ? bySku.get(line.kit) : bySku.get(sku) ?? bySku.get(sku.replace(/\.$/, ''));
-    if (!row || row.free === null || !(row.monthly > 0) && !(row.sold > 0 && row.free < 0) || lineOrigin(line) === 'material') continue;
+    if (!row || row.free === null || !(row.monthly > 0) && !(row.sold > 0 && row.free < 0) && !(row.used > 0) || lineOrigin(line) === 'material') continue;
     const per = line.kit ? kits[line.kit]?.find(part => supplySku(part.sku) === sku)?.per_kit ?? 1 : 1, up = value => line.kit || isPieceUnit(line.unit) ? Math.ceil(value) : value;
     const key = (line.kit ?? '') + '|' + sku, before = taken.get(key) ?? 0;
-    const reach = target => Math.min(line.pending, Math.max(0, round(up(round(target * row.monthly - row.free)) * per - before)));
-    const urgent = reach(months.urgent), stock = reach(months.stock), total = reach(months.total);
+    const reach = (target, used = 0) => Math.min(line.pending, Math.max(0, round(up(round(target * row.monthly + used - row.free)) * per - before)));
+    const urgent = reach(months.urgent, row.used_urgent), stock = reach(months.stock, row.used), total = reach(months.total, row.used);
     split.set(line, { urgent, stock: round(stock - urgent), ready: round(total - stock), extra: round(line.pending - total) });
     taken.set(key, round(before + line.pending));
   }
