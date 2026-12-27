@@ -49,7 +49,7 @@ assert.deepEqual(plain(c.heliceBatchFill(items)),[['A',60],['B',40],['C',12]]);
 assert.deepEqual(plain(c.heliceBatchBalance(items,new Map([['A',60],['B',60],['C',NaN]]))),[['X',-20],['Y',25],['Z',-3]]);
 });
 test('Ordens de Produção: uma linha por OP; lotes só quando a OP foi dividida e aberta',()=>{
-const c=vm.createContext({escapeHtml:String,brutoLevels:{alta:['Alta','pb-danger']}});vm.runInContext(readFileSync('public/js/helice-orders-ui.js','utf8'),c);
+const c=vm.createContext({HeliceTableView:view,escapeHtml:String,brutoLevels:{alta:['Alta','pb-danger']}});vm.runInContext(readFileSync('public/js/helice-orders-ui.js','utf8'),c);
 const routing=['Usinagem','Tratamento','Polimento'].map(name=>({name}));
 const lot=(id,status,remaining,stage,extra={})=>({id,number:id,sku:'HR A',description:'Hélice A',status,quantity:100,remaining_quantity:remaining,completed_stage_count:stage,current_stage:routing[stage]??null,routing,created_at:'2026-12-22T12:00:00Z',...extra});
 const [simple]=c.groupHeliceOrders([lot('OPH-1','open',100,1)]);
@@ -81,4 +81,22 @@ const ids=list=>JSON.parse(JSON.stringify(list.map(entry=>entry.id))),groups=c.h
 assert.deepEqual(ids(groups.lines),['U1','U2','comOP','doisMeses']);assert.deepEqual(ids(groups.blocked),['semBruto','outroBloqueio']);assert.deepEqual(ids(groups.others),['coberta']);
 const shown=[...groups.lines,...groups.blocked];assert.ok(items.filter(view.needsUrgentOrder).every(entry=>shown.includes(entry)));
 assert.deepEqual(JSON.parse(JSON.stringify([...c.heliceBatchFill(groups.lines)])),[['U1',30],['comOP',10],['doisMeses',10]]);
+});
+
+test('lote em espera mostra há quantos dias está parado e, em falta sem nada andando, avisa no lugar da OP urgente',()=>{
+const now=new Date('2026-12-28T01:00:00Z'); // ainda dia 27 em São Paulo
+assert.deepEqual(['2026-12-27T12:00:00Z','2026-12-27T01:00:00Z','2026-12-17T12:00:00Z',null].map(since=>view.stalled(since,now)),['parado desde hoje','parado há 1 dia','parado há 10 dias','']);
+const lot=(status,created_at='2026-12-17T12:00:00Z')=>({status,created_at}),notice=(stock_one_quantity,...open_orders)=>view.stalledShortage({stock_one_quantity,monthly_average:10,open_orders},now);
+assert.equal(notice(-5,lot('waiting'),lot('waiting','2026-12-20T12:00:00Z')),'Lote parado há 10 dias');
+assert.deepEqual([notice(-5,lot('waiting'),lot('open')),notice(50,lot('waiting')),notice(-5)],['','','']);
+});
+test('previsão soma as peças sem bucha e detalha por OP',()=>{
+const c=vm.createContext({});vm.runInContext(readFileSync('public/js/production-board-ui.js','utf8'),c);
+const summary=c.forecastSummary([{id:'1',number:'OPH-1'},{id:'2',number:'OPH-2'}],{1:{status:'dated',date:'2027-01-10',pieces:50,bucha_missing:20},2:{status:'dated',date:'2027-01-08',pieces:30}});
+assert.deepEqual([summary.date,summary.missing,summary.detail],['2027-01-08',20,'08/01: 30 pç (OPH-2) · 10/01: 50 pç (OPH-1, falta bucha: 20 pç)']);
+});
+test('Colocar OP lista as hélices sem média de venda',()=>{
+const c=vm.createContext({HeliceTableView:view});vm.runInContext(readFileSync('public/js/helice-batch-ui.js','utf8'),c);
+const item=(id,monthly_average,suggested_op)=>({id,monthly_average,suggested_op,stock_one_quantity:50,open_orders:[],raws:[]});
+assert.deepEqual(Array.from(c.heliceBatchGroups([item('A',10,0),item('B',null,100),item('C',null,null),item('D',0,0)]).unmeasured,entry=>entry.id),['B','C']);
 });

@@ -7,9 +7,7 @@ function userPassword(form) {
   return form.get('password');
 }
 function userModal(title, body, save) {
-  openModal(title, 'USUÁRIOS', body + '<p id="user-status" role="alert"></p>', async form => {
-    try { await save(form); } catch (error) { $('user-status').textContent = error.message; throw error; }
-  });
+  openModal(title, 'USUÁRIOS', body, save);
 }
 async function renderUsers() {
   const data = await request('/api/users');

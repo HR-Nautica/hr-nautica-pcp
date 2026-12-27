@@ -837,6 +837,7 @@ test('média de venda pela planilha substitui a do Tiny em todas as análises e 
 
 import { createLataoOrder, receiveLataoOrder } from '../../server/purchase-orders.js';
 import { adjustLataoStock } from '../../server/latao-stock.js';
+import { readBuchaSupply } from '../../server/bucha-stock.js';
 test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao apontar a usinagem da bucha',async()=>{
   await orderFixture('COQUILHA 02');
   const file=buchaSheet();
@@ -976,7 +977,7 @@ test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho 
   const {order}=await openBuchaOrder(b1.product_id,{quantity:100,requestId:'2a'.repeat(16)},'pcp');
   let view=await getBuchaBoard();
   // 8 m − 4,92 m da OP em usinagem = 3,08 m livres; a OP usa 8,2 m e a OC de 6 m cobre o resto.
-  assert.deepEqual(view.stages[0].cards.map(card=>[card.id,card.materials[0].need_m,card.materials[0].missing_m,card.materials[0].status]),[[order.id,8.2,5.12,'COMPRADO']]);
+  assert.deepEqual(view.stages[0].cards.map(card=>[card.id,card.materials[0].need_m,card.materials[0].missing_m,card.materials[0].status]),[[order.id,8.2,6,'COMPRADO']]);
   assert.deepEqual(view.purchases.map(line=>[line.number,line.pending_m,line.buchas]),[['OC-000001',6,['HR BH 001']]]);
   const act=(id,version,request,input)=>executeHeliceOrder(id,{requestId:request.repeat(16),version,...input},'pcp');
   await assert.rejects(act(order.id,1,'3a',{action:'start',quantity:101}),/100 peças aguardando/);
@@ -1055,7 +1056,7 @@ test('Estoque usinado: só vai para a Pintura o que a cobertura pede; o resto fi
   const plan=await previewHeliceOrder(product.id,100);
   const {order}=await openHeliceOrder(product.id,{quantity:100,requestId:'8a'.repeat(16),expectedPlan:plan.planToken},'pcp');
   const send=(id,version,request,approved,fields={})=>executeHeliceOrder(id,{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...fields},'operador');
-  await assert.rejects(send(order.id,1,'8b',90,{held:10}),/Estoque usinado/);
+  await assert.rejects(send(order.id,1,'8b',100,{limitReason:'x'}),/tem limite/);
   assert.equal(await getFlowPlan(order.id),null);
   await send(order.id,1,'8b',100);
   // Físico 6 − vendido 16 = −10; média 5: repõe até 5 meses (35), mas a Pintura recebe no mínimo 50.
@@ -1255,6 +1256,9 @@ test('liga: entrada em toneladas, baixa única ao fundir, ajuste e pesos com ver
   assert.deepEqual(cast.order.events.at(-1).liga,{kg:7.62,weight_kg:.762,previous_kg:null,current_kg:null});
   assert.deepEqual([(await read()).stock_kg,(await read()).production_kg],[null,0]);
   const entry={requestId:'3d'.repeat(16),tons:1.25,invoice:'123',notes:''};
+  // Entrada antes da contagem inicial viraria o saldo inteiro.
+  await assert.rejects(receiveLiga(entry,'recebimento'),{code:'LIGA_STOCK_UNKNOWN'});
+  await adjustLiga({tons:0,version:(await read()).version,notes:'Contagem inicial'},'recebimento');
   const twice=await Promise.all([receiveLiga(entry,'recebimento'),receiveLiga(entry,'recebimento')]);
   assert.deepEqual(twice.map(result=>result.idempotent).sort(),[false,true]);
   assert.equal((await read()).stock_kg,1250);
@@ -1278,7 +1282,7 @@ test('liga: entrada em toneladas, baixa única ao fundir, ajuste e pesos com ver
   liga=await read();
   assert.deepEqual([liga.stock_kg,liga.production_kg,liga.items.find(item=>item.sku==='COQUILHA 23').weight_kg,liga.items.find(item=>item.sku==='COQUILHA 03').weight_kg],[2000,15,1.1,.772]);
   const actions=(await admin.query("SELECT action,count(*)::int AS total FROM public.audit_log WHERE action LIKE 'LIGA%' GROUP BY 1 ORDER BY 1")).rows;
-  assert.deepEqual(actions,[{action:'LIGA_ADJUST',total:1},{action:'LIGA_IN',total:1},{action:'LIGA_OUT',total:2},{action:'LIGA_PESOS',total:1}]);
+  assert.deepEqual(actions,[{action:'LIGA_ADJUST',total:2},{action:'LIGA_IN',total:1},{action:'LIGA_OUT',total:2},{action:'LIGA_PESOS',total:1}]);
 });
 
 import { getSupplyAnalysis } from '../../server/supply-analysis.js';
@@ -1591,6 +1595,9 @@ test('buchas: a baixa só começa depois do inventário completo e sai no Embuch
   await executeHeliceOrder(child.id,{action:'release',requestId:id(),version:1},'u');
   await executeHeliceOrder(child.id,{action:'report',requestId:id(),version:2,approved:30,scrap:0,waiting:0},'u');
   assert.equal(await stock(),650);
+  // Aviso de falta de bucha na previsão: usa o vínculo pelo nome atual e o saldo pronto.
+  const supply=await readBuchaSupply(admin,['HE','HE 2']);
+  assert.deepEqual([[...supply.needs.get('HE 2')],[...supply.needs.get('HE')],[...supply.stock]],[[['HR BH 001',1]],[['HR BH 001',1]],[['HR BH 001',650]]]);
   // Gravação não baixa de novo.
   await executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved:300,scrap:0,waiting:0},'u');
   assert.equal(await stock(),650);
@@ -1602,4 +1609,92 @@ test('buchas: a baixa só começa depois do inventário completo e sai no Embuch
   assert.deepEqual(await saveBuchaInventory({counts:[line(negative,15)]},'pcp'),{changes:[{sku:'HR BH 001',previous:-50,current:15}],enabled:false});
   assert.equal(await stock(),15);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='DEBIT_BUCHA'")).rows[0].total,3);
+});
+
+test('produção parcial: a fundição de 5 dias tem 5 registros e 5 lotes, sem usar a espera',async()=>{
+  const {raw}=await orderFixture('COQUILHA 02');let next=0;const id=()=>(++next).toString(16).padStart(32,'0');
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=0 WHERE product_id=$1',[raw.id]);
+  await adjustLiga({tons:5,version:0},'pcp');
+  let lot=(await openBrutoOrder(raw.id,{quantity:2000,requestId:id()},'pcp')).order;const done=[];
+  await assert.rejects(executeHeliceOrder(lot.id,{action:'report',requestId:id(),version:1,approved:0,scrap:0,waiting:0,held:2000},'f'),/continuam em Produzindo fundido/);
+  await assert.rejects(executeHeliceOrder(lot.id,{action:'report',requestId:id(),version:1,approved:400,scrap:0,waiting:0,held:1500},'f'),/Distribua/);
+  for(let left=2000;left;left-=400){
+    const command={action:'report',requestId:id(),version:1,approved:400,scrap:0,waiting:0,...(left>400?{held:left-400}:{})},result=await executeHeliceOrder(lot.id,command,'f');
+    assert.equal((await executeHeliceOrder(lot.id,command,'f')).idempotent,true);
+    done.push(result.order);
+    if(left>400){assert.deepEqual([result.child.status,result.child.current_stage.name,result.child.remaining_quantity],['open','Produzindo fundido',left-400]);lot=result.child;}
+  }
+  const orders=(await listHeliceOrders()).filter(order=>order.kind==='bruto');
+  assert.deepEqual([orders.length,orders.every(order=>order.status==='open'&&order.current_stage.name==='Polimento'),orders.reduce((sum,order)=>sum+order.remaining_quantity,0)],[5,true,2000]);
+  assert.equal((await getBrutoAnalysis()).liga.stock_kg,5000-2000*.762);
+  for(const order of done)await executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved:400,scrap:0,waiting:0},'f');
+  assert.equal(Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity),2000);
+});
+test('contagem igual ao saldo encerra as peças que aguardavam o Tiny',async()=>{
+  const {product}=await orderFixture();let next=0;const id=()=>(++next).toString(16).padStart(32,'0');
+  const plan=await previewHeliceOrder(product.id,3);let {order}=await openHeliceOrder(product.id,{quantity:3,requestId:id(),expectedPlan:plan.planToken},'u');
+  while(order.status==='open')({order}=await executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved:3,scrap:0,waiting:0},'u'));
+  const read=async()=>{const [item]=(await getHeliceAnalysis()).items;return [Number(item.physical_quantity),item.awaiting_tiny_quantity];};
+  assert.deepEqual(await read(),[6,3]);
+  const workbook=XLSX.read(await exportStockInventory(),{type:'buffer'}),sheet=workbook.Sheets[workbook.SheetNames[0]];
+  const row=XLSX.utils.sheet_to_json(sheet,{header:1}).findIndex(line=>line[0]==='HE')+1;XLSX.utils.sheet_add_aoa(sheet,[[6]],{origin:'F'+row});
+  const file=XLSX.write(workbook,{type:'buffer',bookType:'xlsx'}),options={actor:'operador',fileName:'contagem.xlsx'};
+  const preview=await importStockInventory(file,{...options,preview:true});
+  assert.deepEqual([preview.changes.length,preview.unchanged,preview.confirmed[0].sku],[0,1,'HE']);
+  assert.deepEqual(await read(),[6,3]);
+  await importStockInventory(file,{...options,expectedPlan:preview.planChecksum});
+  assert.deepEqual(await read(),[6,0]);
+});
+test('latão sem estoque informado recusa a entrada até a contagem inicial',async()=>{
+  await orderFixture('COQUILHA 02');
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBuchaModels({preview:false},'pcp');
+  const diameter='7/8"',stock=async()=>(await getBuchaAnalysis()).latao.find(row=>row.diameter===diameter).stock_m;
+  await adjustLataoStock({balances:{[diameter]:null},version:0},'pcp');
+  const {order}=await createLataoOrder({requestId:'1f'.repeat(16),diameter,meters:3,buchas:['HR BH 002']},'compras'),receipt={requestId:'2f'.repeat(16),version:1,meters:3,invoice:'1'};
+  await assert.rejects(receiveLataoOrder(order.id,receipt,'estoque'),{code:'LATAO_STOCK_UNKNOWN'});
+  assert.equal(await stock(),null);
+  await adjustLataoStock({balances:{[diameter]:200},version:1},'pcp');
+  assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).order.status,'received');
+  assert.equal(await stock(),203);
+});
+
+import { deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, saveSupplier } from '../../server/product-catalog.js';
+test('cadastro: cada mudança guarda quem fez, o valor de antes e o de depois',async()=>{
+  const {product,raw}=await orderFixture();
+  const last=async action=>(await admin.query('SELECT state_key,payload,actor FROM public.audit_log WHERE action=$1 ORDER BY id DESC LIMIT 1',[action])).rows[0],json=row=>typeof row.payload==='string'?JSON.parse(row.payload):row.payload;
+  const line=(await admin.query('SELECT id FROM public.product_bom_lines WHERE parent_product_id=$1 AND child_product_id=$2',[product.id,raw.id])).rows[0];
+  await deleteBomLine(product.id,line.id,'ana');
+  let row=await last('BOM_REMOVE');
+  assert.deepEqual([row.state_key,row.actor,json(row).before.child_sku,Number(json(row).before.quantity),json(row).after],['product:'+product.id,'ana','BR',2,null]);
+  const {version}=(await admin.query('SELECT version FROM public.master_items WHERE id=$1',[product.id])).rows[0];
+  await updateProduct(product.id,{sku:product.primary_sku,description:'Nome novo',itemType:product.item_type,family:product.family,unit:product.unit,status:'active',version},'ana');
+  row=json(await last('PRODUCT_EDIT'));
+  assert.deepEqual([row.before.description,row.after.description,'primary_sku' in row.after],[product.description,'Nome novo',false]);
+  const step=await saveStep({code:'T1',name:'Teste'},'ana'),routing=await addRoutingStep(product.id,{productionStepId:step.id,sequence:90},'ana');
+  await deleteRoutingStep(product.id,routing.id,routing.version,'bia');
+  assert.deepEqual([(await last('ROUTE_ADD')).actor,(await last('ROUTE_REMOVE')).actor,json(await last('ROUTE_REMOVE')).before.step_name],['ana','bia','Teste']);
+  await saveStep({code:'T1',name:'Outro'},'bia',step.id);assert.deepEqual(json(await last('STEP_EDIT')),{before:{name:'Teste'},after:{name:'Outro'}});
+  await deleteStep(step.id,'bia');assert.equal(json(await last('STEP_DEL')).before.name,'Outro');
+  const supplier=await saveSupplier({legalName:'Fornecedor X'},'ana');await saveSupplier({legalName:'Fornecedor X',phone:'1'},'bia',supplier.id);
+  assert.deepEqual(json(await last('SUPPLIER_EDIT')).after,{phone:'1'});
+  await deleteSupplier(supplier.id,'bia');assert.equal((await last('SUPPLIER_DEL')).actor,'bia');
+  // Recusada: não sobra registro do que não aconteceu.
+  await assert.rejects(deleteBomLine(product.id,line.id,'ana'),{code:'BOM_NOT_FOUND'});
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='BOM_REMOVE'")).rows[0].total,1);
+});
+
+import { execFileSync } from 'node:child_process';
+import { createPostgresAuthRepository } from '../../server/auth.js';
+test('acesso: a contagem de tentativas recomeça depois do bloqueio e o administrador pode ter a senha redefinida no servidor',async t=>{
+  const {id}=(await admin.query("INSERT INTO public.auth_users(username,password_hash,must_change_password,active) VALUES('gestor','x',false,true) RETURNING id")).rows[0];
+  t.after(()=>admin.query('DELETE FROM public.auth_users WHERE id=$1',[id]));
+  const repository=createPostgresAuthRepository(),start=new Date('2027-01-05T12:00:00Z'),fail=minutes=>repository.recordFailedLogin(id,new Date(start.getTime()+minutes*60000));
+  let state;for(let attempt=0;attempt<5;attempt++)state=await fail(0);
+  assert.deepEqual([state.failed_login_attempts,state.locked_until.toISOString()],[5,'2027-01-05T12:15:00.000Z']);
+  state=await fail(16);assert.deepEqual([state.failed_login_attempts,state.locked_until],[1,null]);
+  const reset=username=>execFileSync(process.execPath,['scripts/auth/reset-admin.js'],{env:{...process.env,RESET_ADMIN_USERNAME:username,RESET_ADMIN_PASSWORD:'Temporaria-De-Teste-1'},encoding:'utf8',stdio:'pipe'});
+  assert.match(reset('gestor'),/Senha temporária definida para gestor/);assert.throws(()=>reset('ninguem'));
+  const user=(await admin.query('SELECT password_hash,must_change_password,failed_login_attempts FROM public.auth_users WHERE id=$1',[id])).rows[0];
+  assert.deepEqual([user.password_hash.startsWith('$argon2id$'),user.must_change_password,user.failed_login_attempts],[true,true,0]);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='ADMIN_RESET' AND state_key='admin:gestor'")).rows[0].total,1);
 });

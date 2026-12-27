@@ -26,7 +26,7 @@ Controles B3:B5: estoque futuro 2 meses; fator da média 1; horizonte de produç
 - L7: média Tiny × fator B4.
 - M7: Estoque 1 negativo → −1; virtual negativo → virtual/média; descrição contendo `max.` → zero; média < 2 → 5; demais → Estoque 1/média. Truncar em uma casa como ROUNDDOWN.
 - N7: virtual/média; média zero → 6, preservando `1 + 5` da fórmula Excel. Ausência de fonte fica não informada.
-- O7: máximo entre zero e a falta para média × meses de produção, arredondada para cima em dezenas. Prefixo `COQ` preserva a exceção zero da referência, embora brutos não façam parte desta análise.
+- O7: máximo entre zero e a falta para média × meses de produção, arredondada para cima em dezenas. Prefixo `COQ` preserva a exceção zero da referência, embora brutos não façam parte desta análise. Sem média (27/12/2026): sugere só o que já foi vendido e falta, em dezenas.
 - P7: máximo entre zero e (média × meses de estoque − Estoque 1), sem arredondamento comercial adicional.
 
 Orientação do usuário: Prioridade GERAL é a ordenação crescente de Prio2, desempate por SKU e ID. Prio2 ausente fica por último e sem prioridade numérica. Classificar/filtrar a tabela não recalcula a prioridade global sobre um subconjunto.

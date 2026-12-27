@@ -66,7 +66,9 @@ export async function receiveLiga(input, actor) {
       if (previous.kg !== kg || previous.actor !== actor) throw new CatalogError('Identificador já usado em outra entrada.', 'LIGA_REQUEST_CONFLICT', 409);
       return { movement: previous, idempotent: true };
     }
-    return { movement: await move(client, liga, { type: 'entrada', kg, current_kg: roundKg((liga.balance_kg ?? 0) + kg), invoice, notes, actor, request_id: requestId }, 'LIGA_IN'), idempotent: false };
+    // Somar a entrada a um estoque não informado faria dela o saldo inteiro (auditoria de 27/12/2026, M4).
+    if (liga.balance_kg === null) throw new CatalogError('Informe primeiro o estoque atual de liga em Ajustar estoque, sem contar esta chegada (0 se não houver). Depois registre a entrada.', 'LIGA_STOCK_UNKNOWN', 409);
+    return { movement: await move(client, liga, { type: 'entrada', kg, current_kg: roundKg(liga.balance_kg + kg), invoice, notes, actor, request_id: requestId }, 'LIGA_IN'), idempotent: false };
   });
 }
 

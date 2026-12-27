@@ -36,7 +36,7 @@ test('CODAN: urgente primeiro, quantidade a enviar e a segurar, sem dados de est
   // Dois lotes do mesmo item: 40 livres + 100 do primeiro já passam de 1 mês, então só o primeiro é urgente.
   assert.deepEqual(machine.cards.map(item => [item.id, item.urgent]), [['A', 100], ['B', 0], ['C', 0]]);
   assert.deepEqual(board.raws, [{ sku: 'NR 45', description: 'NR', priority: 1, pieces: 160 }, { sku: 'NR 10', description: 'NR', priority: 2, pieces: 20 }]);
-  assert.deepEqual(Object.keys(paint.cards[0]).sort(), ['description', 'hold', 'id', 'location', 'number', 'paint', 'park', 'pieces', 'priority', 'send', 'sku', 'urgent', 'version', 'waiting']);
+  assert.deepEqual(Object.keys(paint.cards[0]).sort(), ['description', 'hold', 'id', 'location', 'number', 'paint', 'park', 'pieces', 'priority', 'send', 'since', 'sku', 'urgent', 'version', 'waiting']);
   assert.equal(JSON.stringify(board).includes('HR X'), false);
   // Lista única: urgentes, depois o que segue para a pintura, por fim o que fica parado. C já tem 3 meses: usina e não envia.
   assert.deepEqual(board.items.map(item => [item.priority, item.sku, item.urgent, item.later, item.parked, item.lots.map(lot => lot.id)]),

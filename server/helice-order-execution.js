@@ -14,11 +14,12 @@ import { BUSHING_STAGE, buchaStageOf, currentBuchaOrder, withReceipt, withRework
 const AUDIT_ACTIONS = { report: 'REPORT_OP_STAGE', release: 'RELEASE_OP_LOT', start: 'START_BUCHA_OP', hold: 'HOLD_BUCHA_OP' };
 
 // Hélice no Estoque bruto ou no Estoque usinado: quantas peças do lote podem seguir agora (regra em stage-flow.js).
+// Lote em espera está parado: não conta como peça à frente (auditoria de 27/12/2026, A10).
 const flowGate = order => order.kind ? null : FLOW_GATES[boardStageOf(order)] ?? null;
 async function readFlowPlan(client, order) {
   const item = await readHeliceCoverage(client, order.product_id);
   if (!item || item.stock_one_quantity === null) return null;
-  const stage = boardStageOf(order), ahead = item.open_orders.filter(other => other.id !== order.id && boardStageOf(other) > stage).reduce((sum, other) => sum + other.remaining_quantity, 0);
+  const stage = boardStageOf(order), ahead = item.open_orders.filter(other => other.id !== order.id && other.status === 'open' && boardStageOf(other) > stage).reduce((sum, other) => sum + other.remaining_quantity, 0);
   return { ...flowPlan({ stage, productionMonths: item.parameters.productionMonths, available: item.stock_one_quantity + ahead, monthly: item.monthly_average, pieces: order.remaining_quantity }), stock: item.stock_one_quantity, ahead, monthly: item.monthly_average };
 }
 export async function getFlowPlan(orderId) {
@@ -133,15 +134,16 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
       const { approved, scrap, waiting, rework = 0, extra = 0, held = 0, limitReason, location } = command;
       const gate = flowGate(order);
       const receiving = buchaStage === 'recebimento';
-      if ((held && !gate && !receiving) || (limitReason && !gate)) throw new CatalogError('Só a hélice no Estoque bruto ou no Estoque usinado pode ter peças seguradas.');
-      if (held && held === order.remaining_quantity) throw new CatalogError(receiving ? 'Nenhuma peça chegou: não há o que confirmar.' : `Todas as peças continuam no ${gate.here}: não há o que registrar.`);
+      if (limitReason && !gate) throw new CatalogError('Só o envio da hélice no Estoque bruto ou no Estoque usinado tem limite.');
       if (rework && !['usinagem', 'vulcanizacao', 'recebimento'].includes(buchaStage)) throw new CatalogError('Retrabalho só pode ser separado na Usinagem, na Vulcanização ou no recebimento da bucha.');
       // Peças a mais (decisão do responsável em 22/12/2026): a contagem real pode passar da OP em bruto e bucha. Na hélice usinada
       // não: cada peça a mais usaria um bruto que não foi baixado na abertura.
       if (extra && !['bruto', 'bucha'].includes(order.kind)) throw new CatalogError('Peças a mais só podem ser apontadas em OP de bruto ou de bucha.');
       const counted = order.remaining_quantity + extra;
+      // Produção parcial (auditoria de 27/12/2026, A9): em qualquer etapa, `held` são as peças que continuam nela, em um lote aberto.
+      if (held && held === counted) throw new CatalogError(receiving ? 'Nenhuma peça chegou: não há o que confirmar.' : `Todas as peças continuam em ${step.name}: não há o que registrar.`);
       if (approved + scrap + waiting + rework + held !== counted) {
-        throw new CatalogError(`Distribua as ${counted} peças entre aprovadas, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
+        throw new CatalogError(`Distribua as ${counted} peças entre aprovadas, as que continuam na etapa, refugo${order.kind === 'bucha' ? ', retrabalho' : ''} e espera.`);
       }
       Object.assign(event, { stage_index: stageIndex, step, approved, scrap, waiting, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location });
       const belowLot = Boolean(gate) && splitsBelowPaintLot(boardStageOf(order), counted - held, held);

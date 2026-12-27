@@ -33,3 +33,4 @@ Autorizado pelo responsável a partir da auditoria do PCP. Um único quadro, que
 - **Peças ainda não lançadas no Tiny** (`server/tiny-posting.js`): lista as hélices finalizadas, os recebidos e os kits prontos que sairiam da conta com a nova posição e pergunta, item a item, se já estão no Tiny (`TINY_POSTING_REQUIRED`). "Não" mantém as peças no estoque livre até a próxima planilha, que pergunta de novo. Grava `not_in_tiny_at` na OP (`FORA_TINY`) ou no recebimento (`SUP_FORA_TINY`).
 - **Vendidos incompletos**: ver acima. Peças que entram no Tiny nesta posição contam como entrada ao medir o que foi entregue.
 - As respostas ficam no registro do envio. Sem migration.
+- **Contagem igual ao saldo** (27/12/2026): na contagem pelo Estoque Geral, a linha preenchida com o mesmo valor confirma o saldo naquela data e encerra as finalizadas que aguardavam o Tiny. Linha em branco não conta.

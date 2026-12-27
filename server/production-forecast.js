@@ -78,6 +78,7 @@ export function workDate(now, days, stop = null) {
 }
 
 // `cards`: cartões das etapas 1 a 8, já com `flow` nas etapas de espera. `paths`: etapas que faltam a cada lote, por id.
+// Lote em espera está parado: não ganha data nem conta como peça a caminho.
 // Devolve por id: { status: 'dated', date, pieces, hold } | { status: 'hold', stage } | { status: 'waiting' } | { status: 'unknown' }.
 export function forecastLots({ cards, paths, stages, stop = null, productionMonths, now = new Date() }) {
   const result = new Map(), queue = [];
@@ -104,13 +105,13 @@ export function forecastLots({ cards, paths, stages, stop = null, productionMont
   // Espera: quem já está na etapa usa o plano do quadro; quem ainda vai chegar divide a necessidade que sobrar, com a cobertura de hoje.
   function holdAtGate(here, stage) {
     const sent = new Map(), add = (id, pieces) => sent.set(id, (sent.get(id) ?? 0) + pieces);
-    for (const card of cards) if (card.kind === 'helice' && card.stage === stage) add(card.product_id, card.flow?.send ?? 0);
+    for (const card of cards) if (card.kind === 'helice' && card.stage === stage && card.status !== 'waiting') add(card.product_id, card.flow?.send ?? 0);
     for (const lot of here) {
       const { card } = lot;
       if (card.kind !== 'helice') continue;
       let plan = card.stage === stage ? card.flow : null;
       if (card.stage < stage && card.stock_one_quantity !== null) {
-        const ahead = cards.reduce((sum, other) => sum + (other.kind === 'helice' && other.product_id === card.product_id && other.stage > stage ? other.pieces : 0), 0);
+        const ahead = cards.reduce((sum, other) => sum + (other.kind === 'helice' && other.product_id === card.product_id && other.stage > stage && other.status !== 'waiting' ? other.pieces : 0), 0);
         plan = flowPlan({ stage, productionMonths, available: Number(card.stock_one_quantity) + ahead + (sent.get(card.product_id) ?? 0), monthly: card.monthly_average, pieces: lot.pieces });
         add(card.product_id, plan?.send ?? 0);
       }

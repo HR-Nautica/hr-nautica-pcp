@@ -57,15 +57,15 @@ const opViews = {};
 const opIsActive = lot => ['open', 'waiting'].includes(lot.status);
 const opLotPieces = lot => lot.status === 'completed' ? lot.finished_quantity ?? 0 : lot.remaining_quantity;
 const opLotStage = lot => lot.status === 'completed' ? 'Encerrado' : lot.status === 'cancelled' ? 'Cancelado' : heliceOrderStage(lot);
-const opStageStep = lot => opIsActive(lot) && lot.routing.length ? `Etapa ${lot.completed_stage_count + 1} de ${lot.routing.length}` : '';
+const opStageStep = lot => lot.status === 'waiting' ? HeliceTableView.stalled(lot.created_at) : opIsActive(lot) && lot.routing.length ? `Etapa ${lot.completed_stage_count + 1} de ${lot.routing.length}` : '';
 function opRowPieces({ lots }) {
   const active = lots.filter(opIsActive);
   return (active.length ? active : lots).reduce((sum, lot) => sum + opLotPieces(lot), 0);
 }
 // Entrada prevista de um ou mais lotes: primeira data e, se houver, a última.
 function opForecast(lots, forecasts) {
-  const active = lots.filter(opIsActive), { date, last } = forecastSummary(active, forecasts);
-  if (date) return `${forecastDay(date)}${last !== date ? `<small>até ${forecastDay(last)}</small>` : ''}`;
+  const active = lots.filter(opIsActive), { date, last, missing } = forecastSummary(active, forecasts);
+  if (date) return `${forecastDay(date)}${last !== date ? `<small>até ${forecastDay(last)}</small>` : ''}${missing ? `<small class="hb-short">${buchaShortage(missing)}</small>` : ''}`;
   const held = active.map(lot => forecasts?.[lot.id]).find(entry => entry?.status === 'hold');
   return held ? `—<small>espera no ${forecastHolds[held.stage]}</small>` : '—';
 }
@@ -83,7 +83,7 @@ function opRowMarkup(group, { expanded, rank, forecasts }) {
     ${forecasts ? `<td>${opForecast(lots, forecasts)}</td>` : ''}
     <td class="po-actions">${several ? `<button type="button" class="secondary" data-op-toggle="${root.id}" aria-expanded="${expanded}">${lots.length} lotes <span aria-hidden="true">${expanded ? '▾' : '▸'}</span></button>` : view(root)}</td>
   </tr>${several && expanded ? `<tr class="po-detail"><td colspan="${5 + (rank !== undefined) + Boolean(forecasts)}"><div class="po-detail-body"><table class="po-lines"><thead><tr><th>Lote</th><th>Etapa</th>${forecasts ? '<th>Previsão</th>' : ''}<th class="stock-number">Peças</th><th></th></tr></thead><tbody>
-    ${lots.map(lot => `<tr><td><strong>${escapeHtml(lot.number)}</strong></td><td>${escapeHtml(opLotStage(lot))}</td>${forecasts ? `<td>${opForecast([lot], forecasts)}</td>` : ''}<td class="stock-number">${helicePieces(opLotPieces(lot))}</td><td class="po-actions">${view(lot)}</td></tr>`).join('')}</tbody></table>
+    ${lots.map(lot => `<tr><td><strong>${escapeHtml(lot.number)}</strong></td><td>${escapeHtml(opLotStage(lot))}${lot.status === 'waiting' ? `<small>${HeliceTableView.stalled(lot.created_at)}</small>` : ''}</td>${forecasts ? `<td>${opForecast([lot], forecasts)}</td>` : ''}<td class="stock-number">${helicePieces(opLotPieces(lot))}</td><td class="po-actions">${view(lot)}</td></tr>`).join('')}</tbody></table>
     <div class="po-detail-side">${[['Quantidade inicial', root.quantity], ...extras].map(([label, value]) => `<span>${label}: <strong>${helicePieces(value)}</strong></span>`).join('')}</div></div></td></tr>` : ''}`;
 }
 
@@ -195,10 +195,10 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
       ${heliceOrderTotals(group)}
     </section>
     ${stage && !['completed', 'cancelled'].includes(order.status) ? `<section class="card op-panel op-current">
-      <div><small>Etapa ${order.completed_stage_count + 1} de ${order.routing.length} · ${waiting ? 'Lote em espera' : 'Etapa atual'}</small>
+      <div><small>Etapa ${order.completed_stage_count + 1} de ${order.routing.length} · ${waiting ? 'Lote em espera · ' + HeliceTableView.stalled(order.created_at) : 'Etapa atual'}</small>
         <h3>${escapeHtml(stage.name)}</h3><strong>${helicePieces(order.remaining_quantity)} peças neste lote</strong></div>
       <div><small>Depois desta etapa</small><strong>${escapeHtml(order.routing[order.completed_stage_count + 1]?.name ?? (order.kind === 'bruto' ? 'Entrada no estoque do bruto' : order.kind === 'bucha' ? 'Finalizada (entrada no estoque)' : 'Conclusão do lote'))}</strong></div>
-      ${forecastLabel(forecast) ? `<div><small>${order.kind === 'bruto' ? 'Bruto pronto (previsão)' : 'Entrada prevista no estoque'}</small><strong>${forecast.status === 'dated' ? new Date(forecast.date + 'T12:00:00').toLocaleDateString('pt-BR') + (forecast.hold ? ` · ${helicePieces(forecast.pieces)} peças` : '') : escapeHtml(forecastLabel(forecast))}</strong></div>` : ''}
+      ${forecastLabel(forecast) ? `<div><small>${order.kind === 'bruto' ? 'Bruto pronto (previsão)' : 'Entrada prevista no estoque'}</small><strong>${forecast.status === 'dated' ? new Date(forecast.date + 'T12:00:00').toLocaleDateString('pt-BR') + (forecast.hold ? ` · ${helicePieces(forecast.pieces)} peças` : '') : escapeHtml(forecastLabel(forecast))}</strong>${forecast.bucha_missing ? `<small class="hb-short">${buchaShortage(forecast.bucha_missing)}</small>` : ''}</div>` : ''}
       <div class="op-current-actions">
         ${flowGate(order) ? '<p class="op-flow" id="op-flow" role="status">Calculando quantas peças podem seguir…</p>' : ''}
         <a href="#op-route" class="op-route-link">Ver todas as etapas</a>
@@ -224,6 +224,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
             <span class="op-scrap">${helicePieces(event.scrap)} em refugo</span>
             ${event.extra ? `<span class="op-approved">${helicePieces(event.extra)} a mais que o lote</span>` : ''}
             ${event.rework ? `<span class="op-waiting">${helicePieces(event.rework)} em retrabalho</span>` : ''}
+            ${event.held ? `<span>${helicePieces(event.held)} continuam na etapa</span>` : ''}
             <span class="op-waiting">${helicePieces(event.waiting)} em espera</span>
           </p><p class="op-stage-audit">${event.approved ? 'Aprovado por' : 'Apontado por'} <strong>${escapeHtml(event.actor)}</strong>
             · <time datetime="${escapeHtml(event.at)}">${escapeHtml(heliceOrderDate(event.at))}</time></p>` : ''}
@@ -251,7 +252,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
         <strong>${event.action === 'release' ? 'Lote liberado' : event.action === 'start' ? 'Usinagem iniciada' : event.action === 'hold' ? 'Voltou para aguardando matéria-prima' : event.action === 'cancel' ? 'Lote cancelado' : escapeHtml(event.step.name)}</strong>
         <small>${escapeHtml(event.actor)} · ${escapeHtml(heliceOrderDate(event.at))}</small>
         ${event.location ? `<p>Estoque temporário · ${escapeHtml(event.location)}${event.child_number ? ` · ${escapeHtml(event.child_number)}` : ''}</p>` : ''}
-        ${event.held ? `<p>${helicePieces(event.held)} peças ${event.step.code === 'BUC-04' ? 'ainda não chegaram' : event.held_number ? 'ficaram no ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
+        ${event.held ? `<p>${helicePieces(event.held)} peças ${event.step.code === 'BUC-04' ? 'ainda não chegaram' : event.held_number ? 'continuam em ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
         ${(event.flow ?? event.paint)?.reason ? `<p>${event.flow?.min_lot ? `Dividido abaixo do lote mínimo da pintura (${event.flow.min_lot})` : `Enviado acima do recomendado (${helicePieces((event.flow ?? event.paint).limit)})`}: ${escapeHtml((event.flow ?? event.paint).reason)}</p>` : ''}
         ${event.rework ? `<p>${helicePieces(event.rework)} peças para retrabalho · ${escapeHtml(event.rework_number)}</p>` : ''}
         ${(event.raw_return ?? []).map(raw => `<p>${escapeHtml(raw.sku)} · +${helicePieces(raw.quantity)} de volta ao estoque · saldo ${helicePieces(raw.previous)} → ${helicePieces(raw.current)}</p>`).join('')}
@@ -361,14 +362,14 @@ function heliceExecutionForm(order, stage) {
     </p>
     <p>${waiting ? `Local de espera: ${escapeHtml(order.waiting_location)}` :
       receipt ? 'Confira o que chegou. Informe o que ainda não chegou ou veio com problema; o restante entra no estoque.' :
-      `Informe quantas peças tiveram refugo${rework ? ', vão para retrabalho' : ''} ou ficaram em espera. As aprovadas são calculadas na hora.`}</p>
+      `Se a etapa ainda não terminou, informe em ${gate ? `Ficam no ${gate.here}` : 'Continuam nesta etapa'} quantas peças faltam. Em espera é só para lote parado. As aprovadas são calculadas na hora.`}</p>
     ${gate ? '<p class="analysis-hint" id="op-flow-hint"></p>' : ''}
     ${!waiting && !receipt && ['bruto', 'bucha'].includes(order.kind) && !order.routing[order.completed_stage_count + 1] ? `<p class="analysis-hint">Esta é a última etapa: as peças aprovadas entram no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'físico do bruto'}.</p>` : ''}
     ${!waiting && order.kind === 'bruto' && stage.code === 'PCP-01' ? '<p class="analysis-hint">A liga das peças aprovadas sai do estoque neste registro.</p>' : ''}
-    ${!waiting && order.kind === 'bucha' && stage.code === 'BUC-01' ? '<p class="analysis-hint">O latão das peças aprovadas, em refugo e em retrabalho sai do estoque neste registro. As em espera baixam quando forem registradas.</p>' : ''}
-    ${waiting ? '<p class="analysis-hint">O lote volta para esta mesma etapa ao ser liberado.</p>' : `<div class="op-fields${rework || gate ? ' op-fields--4' : ''}">
+    ${!waiting && order.kind === 'bucha' && stage.code === 'BUC-01' ? '<p class="analysis-hint">O latão das peças aprovadas, em refugo e em retrabalho sai do estoque neste registro. As que continuam e as em espera baixam quando forem registradas.</p>' : ''}
+    ${waiting ? '<p class="analysis-hint">O lote volta para esta mesma etapa ao ser liberado.</p>' : `<div class="op-fields${receipt || !rework ? ' op-fields--4' : ' op-fields--5'}">
       <label class="op-approved">${gate ? 'Vão para a ' + gate.next : receipt ? 'Entram no estoque' : 'Aprovadas'} · cálculo automático<input type="number" name="approved" value="${order.remaining_quantity}" readonly></label>
-      ${gate ? `<label>Ficam no ${gate.here}<input type="number" name="held" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
+      ${!receipt ? `<label>${gate ? 'Ficam no ' + gate.here : 'Continuam nesta etapa'}<input type="number" name="held" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
       ${receipt ? `<label class="op-waiting">Ainda não chegaram<input type="number" name="held" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
       <label class="op-scrap">Refugo<input type="number" name="scrap" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>
       ${rework ? `<label class="op-waiting">Retrabalho<input type="number" name="rework" min="0" max="${order.remaining_quantity}" step="1" value="0" required></label>` : ''}
@@ -434,9 +435,9 @@ function bindHeliceExecution(order) {
     button.disabled = !valid;
     const allocation = $('op-allocation');
     allocation.classList.toggle('op-scrap', !valid);
-    allocation.textContent = nothing ? (isReceipt(order) ? 'Nenhuma peça chegou: não há o que confirmar agora.' : `Todas as peças ficam no ${gate.here}: não há o que registrar agora.`) : valid
+    allocation.textContent = nothing ? (isReceipt(order) ? 'Nenhuma peça chegou: não há o que confirmar agora.' : 'Todas as peças continuam nesta etapa: não há o que registrar agora.') : valid
       ? extra ? `${helicePieces(counted)} peças distribuídas: ${helicePieces(order.remaining_quantity)} do lote + ${helicePieces(extra)} a mais.` : `${helicePieces(counted)} peças distribuídas.${short ? ` Lote mínimo da pintura: ${gate.minLot} para ir e ${gate.minLot} para ficar.` : ''}`
-      : `Informe quantidades inteiras. ${isReceipt(order) ? 'O que não chegou, refugo e retrabalho' : canRework(order) ? 'Refugo, retrabalho e espera' : 'Refugo e espera'}, somados, não podem exceder ${helicePieces(counted)} peças.`;
+      : `Informe quantidades inteiras. ${isReceipt(order) ? 'O que não chegou, refugo e retrabalho' : canRework(order) ? 'As que continuam, refugo, retrabalho e espera' : 'As que continuam, refugo e espera'}, somados, não podem exceder ${helicePieces(counted)} peças.`;
   };
   form.oninput = update;
   update();

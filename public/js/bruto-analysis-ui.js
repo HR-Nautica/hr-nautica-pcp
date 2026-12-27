@@ -69,7 +69,7 @@ async function renderBrutoAnalysis() {
   const tips = {
     stock: 'Saldo físico do bruto + OPs de bruto do Polimento em diante (já fundido).',
     in_progress: 'Coquilhas: OPs de bruto em Produzindo fundido. NR: peças pedidas em OC ainda não recebidas.',
-    monthly: 'Soma da média mensal das hélices usinadas que usam o bruto (Tiny; sem Tiny, aba Cobertura da planilha).',
+    monthly: 'Soma da média mensal das hélices usinadas que usam o bruto: a mesma média da Análise de Hélices, do Tiny ou da planilha. Sem ela, a da aba Cobertura.',
     coverage: 'Estoque ÷ média mensal. A meta é a cobertura desejada.',
     virtual: '(Estoque + em fundição ou em pedido) ÷ média mensal.',
     need: 'Produzir (coquilhas e injetada) = média × meses + Colocar OP das hélices − estoque − em fundição, arredondado para cima em centenas. Comprar (NR) só quando alguma hélice do bruto está abaixo de 2 meses de cobertura (1 mês no fornecedor + 1 mês de produção interna): média dessas hélices × meses − estoque − em pedido.'
@@ -108,7 +108,7 @@ async function renderBrutoAnalysis() {
     data.initialImport ? '' : 'Carga inicial do Quadro de prioridades não feita: o estoque em polimento só aparece depois dela.',
     data.opsImport ? '' : 'OPs de fundição da planilha não carregadas (Mais ações → Importar OPs de fundição).'
   ].filter(Boolean);
-  const sources = data.planilha ? 'Médias e vínculos hélice → bruto: ' + data.planilha.fileName + ' (' + data.planilha.helices + ' hélices, ' + data.planilha.codes + ' brutos), atualizado por ' + data.planilha.importedBy + ' em ' + new Date(data.planilha.importedAt).toLocaleDateString('pt-BR') + '. Hélice com média do Tiny usa a do Tiny.' : '';
+  const sources = data.planilha ? 'Médias e vínculos hélice → bruto: ' + data.planilha.fileName + ' (' + data.planilha.helices + ' hélices, ' + data.planilha.codes + ' brutos), atualizado por ' + data.planilha.importedBy + ' em ' + new Date(data.planilha.importedAt).toLocaleDateString('pt-BR') + '. A média é a da Análise de Hélices; a desta planilha entra só na hélice que não tem.' : '';
   host.innerHTML = '<section class="pb-summary ba-summary" aria-label="Resumo dos brutos">'
     + '<div class="stock-stat"><small>Estoque de bruto ' + infoIcon(tips.stock, 'Estoque de bruto') + '</small><strong>' + brutoPieces(total('stock')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Em fundição ' + infoIcon('OPs de bruto em Produzindo fundido.', 'Em fundição') + '</small><strong>' + brutoPieces(total('casting')) + ' pç</strong></div>'
@@ -122,7 +122,7 @@ async function renderBrutoAnalysis() {
     + '<label>Mostrar<select id="ba-origin"><option value="">Todos</option><option value="own">Produção própria</option><option value="supplier">Fornecedor (NR)</option></select></label>'
     + '<label class="check"><input type="checkbox" id="ba-need"> Com OP/OC a gerar</label>'
     + '<span class="ba-count" id="ba-count" role="status" aria-live="polite"></span>'
-    + (pending.length ? infoIcon(pending.join(' '), 'Cargas pendentes', 'warn') : '') + infoIcon(sources || 'Fonte das médias: Tiny.', 'Origem dos dados')
+    + (pending.length ? infoIcon(pending.join(' '), 'Cargas pendentes', 'warn') : '') + infoIcon(sources || 'Médias: as mesmas da Análise de Hélices.', 'Origem dos dados')
     + '<span class="ba-status" id="ba-status" role="status" aria-live="polite"></span></div></section>'
     + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">'
     + '<table class="ba-table"><thead id="ba-head"></thead><tbody id="ba-rows"></tbody></table></div>';

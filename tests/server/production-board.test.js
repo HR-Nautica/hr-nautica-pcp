@@ -73,9 +73,9 @@ test('prioridade na etapa considera as peças do mesmo item nas etapas mais avan
   const polishing = board.stages[1].cards;
   assert.deepEqual(polishing.map(card => [card.number, card.stage_rank]), [['B2', 1], ['LB-0001', 2], ['A2', 3]]);
   const late = polishing.find(card => card.number === 'A2');
-  assert.equal(late.ahead, 220 + 348 + 10);
+  assert.equal(late.ahead, 220 + 348); // o lote em espera (10) está parado: não conta à frente
   assert.deepEqual([late.physical_quantity, late.stock_one_quantity, late.monthly_average], [85, 73, 829.2]);
-  assert.equal(late.stage_priority, prio2FromStock(73 + 578, 829.2, 'A'));
+  assert.equal(late.stage_priority, prio2FromStock(73 + 568, 829.2, 'A'));
   const brute = polishing.find(card => card.kind === 'bruto_lot');
   assert.equal(brute.coverage_months, 0.3);
   assert.equal(brute.missing_for_target, 1400);
@@ -195,4 +195,14 @@ test('Estoque bruto: só segue para a Usinagem o que completa o total de meses',
   // 100 livres + 120 no usinado = 2,2 meses: faltam 80. O saldo de bruto atende o Colocar OP (50).
   assert.deepEqual(board.stages[2].cards.map(card => [card.kind, card.flow.send, card.flow.hold]).sort(), [['bruto_stock', 50, 30], ['helice', 80, 320]]);
   assert.equal(board.stages[1].cards[0].flow, undefined);
+});
+
+test('lote parado no Embuchamento não segura o que está andando nem esconde a falta', () => {
+  const op = (id, stage, remaining_quantity, extra = {}) => ({ id, number: id, product_id: 'A', sku: 'A', description: 'A', status: 'open', completed_stage_count: stage - 1, routing: standardRouting(), remaining_quantity, ...extra });
+  const item = { id: 'A', primary_sku: 'A', description: 'A', stock_one_quantity: -20, monthly_average: 100, production_months: 3, raw_products: [] };
+  const board = buildProductionBoard({ items: [item], now: new Date('2026-12-28T12:00:00Z'), orders: [op('P', 7, 350, { status: 'waiting', created_at: '2026-12-20T12:00:00Z' }), op('L', 5, 150)] });
+  const [moving] = board.stages[4].cards, [stopped] = board.stages[6].cards;
+  assert.deepEqual([moving.ahead, moving.flow.send, moving.flow.hold, moving.forecast.status], [0, 150, 0, 'dated']);
+  assert.deepEqual([stopped.waiting_since, stopped.forecast.status], ['2026-12-20T12:00:00Z', 'waiting']);
+  assert.deepEqual(board.load.waiting, []);
 });

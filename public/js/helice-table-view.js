@@ -22,6 +22,19 @@
     if (balance === null || item.open_orders?.length) return false;
     return balance < 0 || (average > 0 && balance / average < leadMonths);
   }
+  // Dias corridos (São Paulo) desde que o lote ficou em espera.
+  const spDay = value => Date.parse(new Intl.DateTimeFormat('en-CA', {timeZone: 'America/Sao_Paulo'}).format(new Date(value)));
+  function stalled(since, now = new Date()) {
+    if (!since) return '';
+    const days = Math.max(0, Math.round((spDay(now) - spDay(since)) / 86400000));
+    return days ? `parado há ${days} ${days === 1 ? 'dia' : 'dias'}` : 'parado desde hoje';
+  }
+  // Em falta e com tudo o que está em produção parado: não pede OP nova, pede para liberar o lote.
+  function stalledShortage(item, now) {
+    const orders = item.open_orders ?? [];
+    if (!orders.length || orders.some(order => order.status !== 'waiting') || !needsUrgentOrder({...item, open_orders: []})) return '';
+    return 'Lote ' + stalled(orders.map(order => order.created_at).filter(Boolean).sort()[0], now);
+  }
   // Onde a hélice está na produção: peças por etapa, da mais adiantada para a mais atrasada (coluna Localização da planilha PCP).
   function location(item) {
     const stages = new Map();
@@ -55,5 +68,5 @@
       suggested: suggested.length ? sum(suggested) : null, withoutSuggested: items.length - suggested.length, toOpen: suggested.filter(value => value > 0).length
     };
   }
-  root.HeliceTableView = {stockStatus,needsUrgentOrder,location,leadMonths,totals,visibleColumns,essential};
+  root.HeliceTableView = {stockStatus,needsUrgentOrder,stalled,stalledShortage,location,leadMonths,totals,visibleColumns,essential};
 })(typeof window==='undefined'?globalThis:window);

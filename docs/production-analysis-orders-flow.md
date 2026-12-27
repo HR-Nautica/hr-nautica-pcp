@@ -41,7 +41,7 @@ Consultar também `docs/hr-open-decisions.md`, em especial D-001 e D-006. Este r
 
 ## Execução de hélices
 
-- O administrador aponta toda a quantidade da etapa entre aprovadas, refugo e espera. As aprovadas seguem à etapa seguinte. Se a etapa for a última, são registradas como concluídas.
+- O administrador aponta toda a quantidade da etapa entre aprovadas, refugo, espera e as que continuam na etapa (27/12/2026). As aprovadas seguem à etapa seguinte. Se a etapa for a última, são registradas como concluídas.
 - A espera exige um local e gera um lote filho com numeração hierárquica, como `OPH-000001.1`. A liberação retoma a mesma etapa. O refugo é registrado no apontamento.
 - Apenas peças dos lotes em produção entram na previsão. A quantidade aguardando fica visível no lote e volta à previsão após liberação.
 - O acompanhamento usa o roteiro registrado na abertura da ordem. A BOM e os saldos são os atuais do cadastro e o saldo após vendido é apresentado como referência antes de reservas.
