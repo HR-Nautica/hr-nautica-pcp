@@ -120,10 +120,12 @@ export async function importBrutoOps(buffer, { actor, fileName, preview = true, 
   });
 }
 
+// Prioridade única do bruto (auditoria de 27/12/2026, item 15): produção própria segue a regra das OPs e do Quadro (compareBrutos).
 export function rankBrutoRows(rows) {
   return [...rows].sort((a, b) => {
     // Brutos de fornecedor (NR) não geram OP de fundição: ficam depois da produção própria.
     if (a.supplier !== b.supplier) return a.supplier ? 1 : -1;
+    if (!a.supplier) return compareBrutos(a, b);
     const needA = (a.need ?? 0) > 0, needB = (b.need ?? 0) > 0;
     if (needA !== needB) return needA ? -1 : 1;
     if ((a.coverage === null) !== (b.coverage === null)) return a.coverage === null ? 1 : -1;
@@ -159,13 +161,14 @@ export function buildBrutoRows(context) {
       : Math.ceil(Math.max(0, (triggerAverage ?? 0) * months - group.physical - onOrder));
     const virtualBase = own ? group.stock : group.physical + onOrder;
     const virtualCoverage = group.monthly ? Math.trunc(virtualBase / group.monthly * 10) / 10 : null;
+    const { value, ...priority } = brutoPriority(group, months);
     const sources = new Set(group.users.filter(item => item.monthly_average !== null && item.monthly_average !== undefined).map(item => item.average_source ?? 'tiny'));
     return {
       key: group.key, product_id: group.product?.id ?? null, sku: group.code, description: group.product?.description ?? null,
       registered: Boolean(group.product), own_production: own, supplier: !own,
       issue: group.product ? brutoStockIssue(group.product) : 'Bruto sem cadastro como Hélice bruta.',
       physical: group.physical, polishing: group.polishing, stock: group.physical + group.polishing, casting: group.casting,
-      in_production: group.inProduction, monthly: group.monthly, coverage: group.coverage, virtual_coverage: virtualCoverage, need: own ? produce : purchase, on_order: onOrder, helice_op: own ? heliceOp : null,
+      in_production: group.inProduction, monthly: group.monthly, monthly_average: group.monthly, stage_priority: value, ...priority, missing_after_casting: Math.max(0, priority.missing - group.casting), coverage: group.coverage, virtual_coverage: virtualCoverage, need: own ? produce : purchase, on_order: onOrder, helice_op: own ? heliceOp : null,
       purchase_triggers: triggers.map(item => ({ sku: item.primary_sku, coverage: Math.round(Number(item.coverage_months) * 10) / 10, monthly: item.monthly_average })),
       average_source: sources.size > 1 ? 'misto' : [...sources][0] ?? null,
       used_by: group.users.map(item => item.primary_sku)
@@ -257,7 +260,9 @@ async function readOnOrder(client) {
 }
 
 // Resumo das OPs de bruto por prioridade (regra em brutoPriority, a mesma do Quadro de prioridades).
+// O número é o da Análise de Brutos: o mesmo bruto tem a mesma prioridade nas duas telas.
 export function buildBrutoPriorities({ hiddenCodes = new Set(), ...context }) {
+  const ranks = new Map(buildBrutoRows({ hiddenCodes, ...context }).map(row => [row.key, row.priority]));
   const models = new Set(BRUTO_MODEL_CODES), months = context.targetMonths ?? 2;
   const { groups, entries } = groupBrutos({ ...context, codes: [...BRUTO_MODEL_CODES, ...(context.codes ?? [])] });
   const rows = [...groups.values()].map(group => {
@@ -267,9 +272,9 @@ export function buildBrutoPriorities({ hiddenCodes = new Set(), ...context }) {
       lots_without_order: own.filter(entry => entry.card.kind === 'bruto_lot').reduce((sum, entry) => sum + entry.card.pieces, 0),
       monthly: group.monthly, monthly_average: group.monthly, stage_priority: value, ...priority, missing_after_casting: Math.max(0, priority.missing - group.casting), used_by: group.users.map(item => item.primary_sku),
       helices: group.users.filter(item => Number(item.suggested_op ?? 0) > 0).map(item => ({ sku: item.primary_sku, quantity: Number(item.suggested_op) })) };
-  }).sort(compareBrutos);
+  }).map(row => ({ ...row, priority: ranks.get(row.key) ?? null })).sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || compareBrutos(a, b));
   return {
-    rows: rows.filter(row => row.in_production > 0).map((row, index) => ({ ...row, priority: index + 1 })),
+    rows: rows.filter(row => row.in_production > 0),
     without_order: rows.filter(row => row.in_production === 0 && row.level === 'alta' && models.has(normalizeIdentifier(row.sku)) && (row.product_id || !hiddenCodes.has(normalizeIdentifier(row.sku))))
   };
 }

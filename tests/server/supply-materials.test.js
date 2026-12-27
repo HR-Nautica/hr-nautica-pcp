@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBomGraph, buildMaterials, unitFactor } from '../../server/supply-materials.js';
+import { buildMaterials } from '../../server/supply-materials.js';
+import { buildBomGraph, unitFactor } from '../../server/supply-bom.js';
 
 let next = 0;
 const line = (parent, child, quantity, extra = {}) => ({ id: 'l' + ++next, version: 1, parent_product_id: parent, child_product_id: child, quantity, unit: 'UN', link_status: quantity === null ? 'pending' : 'active', family: 'F1', ...extra });

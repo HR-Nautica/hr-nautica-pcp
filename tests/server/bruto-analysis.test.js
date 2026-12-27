@@ -123,8 +123,24 @@ test('prioridade das OPs de bruto: demanda das hélices passa na frente mesmo co
     brutoProducts: [product('A', 'COQUILHA 02', '300'), product('B', 'COQUILHA 03', '50'), product('C', 'COQUILHA 04', '900'), product('D', 'COQUILHA 05'), product('E', 'COQUILHA 06'), product('F', 'COQUILHA 07', '150'), product('G', 'COQUILHA 08')],
     items: [item('H1', 'A', 100, 350), item('H2', 'B', 100, 0), item('H3', 'C', 100, 100), item('H4', 'D', 0.2, 0), item('H5', 'E', 80, 0), item('H6', 'F', 100, null)],
     orders: [op('1', 'A', 1, 20), op('2', 'A', 2, 10), op('3', 'B', 1, 200), op('4', 'C', 1, 200), op('5', 'D', 1, 200), op('6', 'F', 1, 10), op('7', 'G', 1, 5)] });
+  // O número é o da Análise: COQUILHA 06 é a 2 lá e não aparece aqui porque está sem OP.
   // A tem 310 em estoque (3 meses), mas as hélices vão usar 350: falta 40 e passa à frente de B, com 0,5 mês.
-  assert.deepEqual(rows.map(row => [row.priority, row.sku, row.level, row.months_after]), [[1, 'COQUILHA 02', 'alta', -0.4], [2, 'COQUILHA 03', 'alta', 0.5], [3, 'COQUILHA 07', 'media', 1.5], [4, 'COQUILHA 05', 'baixa', 0], [5, 'COQUILHA 04', 'baixa', 8], [6, 'COQUILHA 08', 'sem_dados', null]]);
+  assert.deepEqual(rows.map(row => [row.priority, row.sku, row.level, row.months_after]), [[1, 'COQUILHA 02', 'alta', -0.4], [3, 'COQUILHA 03', 'alta', 0.5], [4, 'COQUILHA 07', 'media', 1.5], [5, 'COQUILHA 05', 'baixa', 0], [6, 'COQUILHA 04', 'baixa', 8], [7, 'COQUILHA 08', 'sem_dados', null]]);
   assert.deepEqual([rows[0].in_production, rows[0].stock, rows[0].helice_demand, rows[0].missing, rows[0].missing_after_casting, rows[0].helices], [30, 310, 350, 40, 20, [{ sku: 'H1', quantity: 350 }]]);
   assert.deepEqual(missing.map(row => row.sku), ['COQUILHA 06']);
+});
+
+test('a Análise de Brutos e as OPs dão a mesma prioridade ao mesmo bruto; NR vem depois', () => {
+  const product = (id, sku, physical) => ({ id, primary_sku: sku, description: sku, physical_quantity: physical, status: 'active', item_type: 'Hélice bruta', stock_authority: 'erp' });
+  const op = (id, sku) => ({ order: { id: 'o' + id, kind: 'bruto', number: id, product_id: id, sku, status: 'open', remaining_quantity: 10 }, stage: 1, pieces: 10 });
+  // A 06 tem menos cobertura (1 mês), mas as hélices não vão usar nada; a 15 tem 2 meses e as hélices vão usar tudo.
+  const context = { targetMonths: 2, bruteLinks: { 'NR 10': ['H3'] }, codes: ['NR 10'], orders: [op('A', 'COQUILHA 06'), op('B', 'COQUILHA 15')],
+    brutoProducts: [product('A', 'COQUILHA 06', '100'), product('B', 'COQUILHA 15', '200')],
+    items: [{ id: 'H1', primary_sku: 'H1', monthly_average: 100, suggested_op: 0, raw_products: [{ id: 'A' }] }, { id: 'H2', primary_sku: 'H2', monthly_average: 100, suggested_op: 200, raw_products: [{ id: 'B' }] },
+      { id: 'H3', primary_sku: 'H3', monthly_average: 100, suggested_op: 0, raw_products: [] }] };
+  const analysis = buildBrutoRows(context), orders = buildBrutoPriorities(context).rows;
+  assert.deepEqual(orders.map(row => [row.sku, row.priority]), [['COQUILHA 15', 1], ['COQUILHA 06', 2]]);
+  assert.deepEqual(analysis.filter(row => ['COQUILHA 06', 'COQUILHA 15'].includes(row.sku)).map(row => [row.sku, row.priority, row.level, row.coverage]), [['COQUILHA 15', 1, 'alta', 2], ['COQUILHA 06', 2, 'media', 1]]);
+  const supplier = analysis.findIndex(row => row.supplier);
+  assert.ok(analysis.slice(supplier).every(row => row.supplier));
 });

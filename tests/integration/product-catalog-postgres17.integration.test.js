@@ -799,16 +799,23 @@ test('média de venda pela planilha substitui a do Tiny em todas as análises e 
   const defaulted=await getHeliceAnalysis();
   assert.deepEqual([defaulted.averageSource.source,defaulted.averageSource.version,defaulted.items[0].monthly_average],['planilha',0,99]);
   const saved=await saveAverageSource({source:'planilha',version:0},'pcp');
-  assert.deepEqual([saved.source,saved.version,typeof saved.reviewAt],['planilha',1,'string']);
+  assert.deepEqual([saved.source,saved.version,typeof saved.reviewAt,saved.overdue],['planilha',1,'string',false]);
+  // Média parada: vence pela data da carga; confirmar a mesma fonte renova o prazo.
+  await admin.query("UPDATE public.app_state SET value=jsonb_set(value::jsonb,'{changedAt}','\"2026-01-05T12:00:00.000Z\"')::text WHERE key='hrn_helice_average_source_v1'");
+  await admin.query("UPDATE public.app_state SET value=jsonb_set(value::jsonb,'{imported_at}','\"2026-01-10T12:00:00.000Z\"')::text WHERE key='hrn_bruto_planilha_v1'");
+  const stale=(await getHeliceAnalysis()).averageSource;
+  assert.deepEqual([stale.reviewAt,stale.overdue],['2026-04-10',true]);
+  assert.equal((await saveAverageSource({source:'planilha',version:1},'pcp')).overdue,false);
   await assert.rejects(saveAverageSource({source:'tiny',version:0},'outro'),{code:'AVERAGE_SOURCE_CONFLICT'});
   analysis=await getHeliceAnalysis();
   const item=analysis.items[0];
   assert.deepEqual([item.monthly_average,item.tiny_monthly_average,item.average_source,item.suggested_op],[99,5,'planilha',310]);
   assert.equal((await getBrutoAnalysis()).rows.find(row=>row.sku==='COQUILHA 02').monthly,99);
   assert.equal((await previewHeliceOrder(item.id,1)).suggestedQuantity,310);
-  await saveAverageSource({source:'tiny',version:1},'pcp');
+  await saveAverageSource({source:'tiny',version:2},'pcp');
   assert.equal((await getHeliceAnalysis()).items[0].monthly_average,5);
-  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='AVERAGE_SOURCE'")).rows[0].total,2);
+  assert.equal((await getHeliceAnalysis()).averageSource.overdue,false);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='AVERAGE_SOURCE'")).rows[0].total,3);
 });
 
 import { createLataoOrder, receiveLataoOrder } from '../../server/purchase-orders.js';
@@ -1384,6 +1391,10 @@ test('suprimentos: Entradas OK da planilha, materiais pela BOM, compra de materi
   assert.deepEqual(Object.fromEntries(lines.map(line=>[line.sku,line.origin])),{'SMC 1':'produzido','SML 1':'material','SME 1':'material','SMP 1':'produzido'});
   // Tudo pedido: as OPs abertas não têm mais falta.
   assert.ok((await getSupplyMaterials({})).items.filter(row=>row.sku.startsWith('SM')).every(row=>row.missing===0));
+  // A Necessidade PCP mostra o mesmo consumo das OPs em aberto que a tela de materiais.
+  const usedBy=Object.fromEntries((await getSupplyAnalysis()).rows.map(row=>[row.sku,row.used])),reserved=(await getSupplyMaterials({})).items.filter(row=>row.sku.startsWith('SM'));
+  assert.ok(reserved.length>=3);
+  for(const row of reserved)assert.ok(Math.abs(usedBy[row.sku]-row.need)<0.001,row.sku);
   await assert.rejects(saveSupplyDue(brass.id,{requestId:id(),pending:0.5,due:'2026-02-31'},'lucas'),/inválida/);
   await saveSupplyDue(brass.id,{requestId:id(),pending:0.5,due:'2020-01-01'},'lucas');
   assert.equal((await receiveSupplyLine(brass.id,{requestId:id(),pending:0.5,quantity:0.25},'lucas')).left,0.25);

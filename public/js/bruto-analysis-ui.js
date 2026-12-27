@@ -65,6 +65,7 @@ async function renderBrutoAnalysis() {
   if ($('bruto-register')) $('bruto-register').onclick = () => registerMissingBrutos().catch(error => notify(error.message, true));
 
   let term = '', onlyNeed = false, origin = '';
+  const priorityTip = 'A mesma das OPs de bruto e do Quadro: estoque menos o que as hélices ainda vão usar (Colocar OP), em meses de venda. Menor sobra primeiro. NR vem depois da produção própria.';
   const tips = {
     stock: 'Saldo físico do bruto + OPs de bruto do Polimento em diante (já fundido).',
     in_progress: 'Coquilhas: OPs de bruto em Produzindo fundido. NR: peças pedidas em OC ainda não recebidas.',
@@ -94,7 +95,7 @@ async function renderBrutoAnalysis() {
     const active = sort.key === key;
     const next = active && !sort.desc ? 'decrescente' : 'crescente';
     return '<th class="' + (numeric ? 'stock-number' : '') + '" aria-sort="' + (active ? (sort.desc ? 'descending' : 'ascending') : 'none') + '"><span class="ba-th">'
-      + '<button type="button" class="stock-sort" data-ba-sort="' + key + '" aria-label="Ordenar por ' + label + ': ' + (key === 'sku' ? (next === 'crescente' ? 'A a Z' : 'Z a A') : next) + '"><span>' + label + '</span><span class="stock-sort-arrow" aria-hidden="true">' + (active ? (sort.desc ? '↓' : '↑') : '↕') + '</span></button>'
+      + '<button type="button" class="stock-sort" data-ba-sort="' + key + '"' + (key === 'priority' ? ' title="' + priorityTip + '"' : '') + ' aria-label="Ordenar por ' + label + ': ' + (key === 'sku' ? (next === 'crescente' ? 'A a Z' : 'Z a A') : next) + '"><span>' + label + '</span><span class="stock-sort-arrow" aria-hidden="true">' + (active ? (sort.desc ? '↓' : '↑') : '↕') + '</span></button>'
       + infoIcon(tips[key], label) + '</span></th>';
   }).join('') + '<th><span class="sr-only">Ações</span></th></tr>';
   const total = key => data.rows.reduce((sum, row) => sum + (row[key] ?? 0), 0);
@@ -142,7 +143,7 @@ async function renderBrutoAnalysis() {
       };
     });
     $('ba-rows').innerHTML = sorted(rows).map(row => {
-      const tone = !row.own_production || row.coverage === null ? '' : row.coverage < 1 ? 'pb-danger' : row.coverage < months ? 'pb-warn' : 'pb-calm';
+      const tone = row.own_production ? brutoLevels[row.level][1] : '';
       // NR cadastrado: botão sempre disponível. A quantidade sugerida está na coluna ao lado e já vem preenchida.
       const action = row.supplier ? (row.registered && !row.issue ? '<button class="secondary" data-bruto-po="' + escapeHtml(row.key) + '" aria-label="Gerar OC de ' + (row.need > 0 ? brutoPieces(row.need) + ' ' : '') + escapeHtml(row.sku) + '">Gerar OC</button>' : infoIcon(row.issue, 'Pendência', 'warn'))
         : row.need > 0 && row.registered && !row.issue
@@ -156,7 +157,7 @@ async function renderBrutoAnalysis() {
         : row.purchase_triggers?.length ? 'Hélices abaixo de 2 meses: ' + row.purchase_triggers.map(item => item.sku + ' (' + brutoMonths(item.coverage) + ')').join(', ') + '.' : 'Hélices com 2 meses ou mais de cobertura: sem sugestão.';
       const tags = (row.supplier ? '<span class="ba-tag">NR</span>' : '') + (row.registered ? '' : '<span class="ba-tag ba-tag--warn">sem cadastro</span>');
       return '<tr class="' + tone + '">'
-        + '<td class="stock-number"><span class="pb-rank">' + row.priority + '</span></td>'
+        + '<td class="stock-number"><span class="pb-rank"' + (row.own_production ? ' title="' + escapeHtml(brutoLevels[row.level][0] + '. ' + brutoPriorityReason(row)) + '"' : '') + '>' + row.priority + '</span></td>'
         + '<td class="ba-name"><strong>' + escapeHtml(row.sku) + '</strong>' + tags + infoIcon(row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + row.sku) + '</td>'
         + '<td class="stock-number">' + brutoPieces(row.stock) + infoIcon(stockTip, 'Composição do estoque') + '</td>'
         + '<td class="stock-number">' + brutoPieces(row.supplier ? row.on_order : row.casting) + (row.own_production && row.casting && ligaOf.get(row.sku)?.casting_kg ? infoIcon('Vai consumir ' + ligaKg(ligaOf.get(row.sku).casting_kg) + ' de liga.', 'Liga de ' + row.sku) : '') + '</td>'
@@ -311,10 +312,10 @@ function brutoPrioritiesMarkup(data) {
   return '<section class="card br-prio" aria-label="Brutos em produção por prioridade"><div class="br-prio-head"><h2>Em produção, por prioridade</h2><span>' + data.rows.length + (data.rows.length === 1 ? ' bruto · ' : ' brutos · ') + brutoPieces(data.rows.reduce((sum, row) => sum + row.in_production, 0)) + ' pç</span></div>'
     + (data.without_order.length ? '<p class="br-prio-alert"><strong>Em falta e sem OP:</strong> ' + data.without_order.map(row => escapeHtml(row.sku)).join(', ') + '. <button type="button" class="secondary" id="br-analysis">Analisar brutos</button></p>' : '')
     + (data.rows.length ? '<div class="table-wrap ba-table-wrap"><table class="ba-table"><thead><tr>'
-      + head('Prioridade', 'Estoque menos o que as hélices ainda vão consumir, em meses de venda. Alta: falta peça ou sobra menos de 1 mês. Média: abaixo de ' + brutoPieces(data.targetMonths) + ' meses. Baixa: na meta ou quase sem venda.') + head('Bruto', '')
+      + head('Prioridade', 'O número é o da Análise de Brutos; os que faltam na sequência não têm OP. Conta: estoque menos o que as hélices ainda vão consumir, em meses de venda. Alta: falta peça ou sobra menos de 1 mês. Média: abaixo de ' + brutoPieces(data.targetMonths) + ' meses. Baixa: na meta ou quase sem venda.') + head('Bruto', '')
       + head('Em OP', 'Peças nas OPs de bruto em aberto: fundição e polimento.', true) + head('Estoque', 'Saldo físico + peças em polimento (já fundidas), como na Análise de Brutos.', true)
       + head('Hélices vão usar', 'Colocar OP das hélices que usam este bruto. OP de hélice já aberta não entra: ela baixou o bruto na abertura.', true) + head('Situação', '') + '</tr></thead><tbody>'
-      + data.rows.map(row => { const [label, tone] = brutoLevels[row.level]; return '<tr class="' + tone + '"><td class="br-level"><span class="pb-rank">' + row.priority + '</span> <span>' + label + '</span></td>'
+      + data.rows.map(row => { const [label, tone] = brutoLevels[row.level]; return '<tr class="' + tone + '"><td class="br-level"><span class="pb-rank">' + (row.priority ?? '—') + '</span> <span>' + label + '</span></td>'
         + '<td class="ba-name"><button type="button" class="br-link" data-bruto-filter="' + escapeHtml(row.sku) + '" title="Ver as OPs deste bruto">' + escapeHtml(row.sku) + '</button>' + infoIcon(row.used_by.length ? 'Hélices: ' + row.used_by.join(', ') : 'Sem hélice vinculada.', 'Hélices que usam ' + row.sku) + '</td>'
         + '<td class="stock-number"><strong>' + brutoPieces(row.in_production) + '</strong><small>' + [[row.casting, 'fundição'], [row.polishing, 'polimento']].filter(([value]) => value > 0).map(([value, name]) => name + ' ' + brutoPieces(value)).join(' · ') + (row.lots_without_order ? ' · ' + brutoPieces(row.lots_without_order) + ' sem OP gerada' : '') + '</small></td>'
         + number(brutoPieces(row.stock)) + number(row.helice_demand ? brutoPieces(row.helice_demand) : '—', row.helices.map(item => item.sku + ': ' + brutoPieces(item.quantity)).join(' · '), 'Hélices a produzir')

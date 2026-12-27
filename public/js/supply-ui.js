@@ -29,8 +29,11 @@ function supplyModal(title, body, save, { label = 'Salvar', after = render } = {
   };
 }
 
+// Componente: o que as OPs em aberto vão usar dele, além da venda.
+const supplyUsed = row => row.used ? '<small title="As OPs em aberto vão usar esta quantidade na montagem">+ ' + supplyNumber(row.used) + ' em OPs</small>' : '';
+
 async function renderSupplyAnalysis() {
-  const { rows, program, averages, missing } = await request(SUPPLY_API);
+  const { rows, program, averages, averageReview, missing } = await request(SUPPLY_API);
   if (document.querySelector('nav button.active')?.dataset.page !== 'analysis-suprimentos') return;
   installInfoTips();
   $('page-actions').innerHTML = '<button class="secondary" id="sp-sync">Atualizar PCP</button>' + (program ? ['produzido', 'revenda'].map(origin => { const count = rows.filter(row => row.origin === origin && row.suggested).length; return '<button data-generate="' + origin + '">Gerar ' + (origin === 'produzido' ? 'OP' : 'OC') + (count ? ' (' + count + ')' : '') + '</button>'; }).join('') : '');
@@ -41,13 +44,15 @@ async function renderSupplyAnalysis() {
   const whos = [...new Set(planned.map(row => row.responsible ?? ''))].sort((a, b) => a.localeCompare(b, 'pt-BR')).map(value => [value || '-', supplyWho(value)]);
   const stat = (label, count, tip, tone = '') => '<span class="lg-item' + (count ? tone : '') + '">' + label + ' <strong>' + supplyNumber(count) + '</strong>' + infoIcon(tip, label) + '</span>';
   const head = (label, tip) => '<th class="stock-number"><span class="ba-th">' + label + (tip ? infoIcon(tip, label) : '') + '</span></th>';
-  const shown = [['urgent', 'Urgentes'], ['need', 'Precisa pedir'], ['send', 'Mandar para o estoque'], ['none', 'Não precisa agora'], ['short', 'Em falta'], ['order', 'Com pedido em aberto'], ['negative', 'Estoque negativo'], ['out', 'Fora da programação']];
+  const shown = [['urgent', 'Urgentes'], ['need', 'Precisa pedir'], ['send', 'Mandar para o estoque'], ['none', 'Não precisa agora'], ['average', 'Sem média de venda'], ['short', 'Em falta'], ['order', 'Com pedido em aberto'], ['negative', 'Estoque negativo'], ['out', 'Fora da programação']];
   $('content').innerHTML = (program ? '' : '<p class="card pb-warning">Estoque e vendido já vêm do Atualizar PCP. Envie uma vez a planilha de suprimentos para trazer quem faz cada item, os kits, a média atual e os pedidos em aberto.</p>')
     + (blank ? '<p class="card pb-warning">' + supplyNumber(blank) + (blank === 1 ? ' item está' : ' itens estão') + ' sem estoque ou vendido. Envie as duas planilhas em Atualizar PCP para preencher.</p>' : '')
+    + (averageReview?.overdue ? '<p class="card pb-warning">A média de venda é de ' + new Date(averageReview.since).toLocaleDateString('pt-BR') + ' e está parada há mais de 3 meses. Exporte do Tiny com um período escolhido, para vir a coluna Média mensal, e envie em Atualizar PCP.</p>' : '')
     + '<section class="lg-strip" aria-label="Resumo dos suprimentos">' + (program ? stat('Produzidos', planned.filter(row => row.origin === 'produzido').length, 'Itens da Sheila e do Danilo sem "- RV" no nome, e o KIT BB (compramos os insumos e produzimos).')
     + stat('Revenda', planned.filter(row => row.origin === 'revenda').length, 'Comprar, embalar e revender: itens com "- RV" no nome e os do Alberto, como as capas de capô.')
     + stat('Precisa pedir', planned.filter(row => row.suggested).length, 'Itens que não chegam à cobertura desejada nem com os pedidos em aberto.') : '')
     + (program ? stat('Urgente', planned.filter(row => row.urgent).length, 'Precisa de OP ou OC urgente: não chega a 1 mês de estoque nem quando entrar tudo o que está em aberto.', ' lg-short') : '')
+    + (planned.some(row => row.no_average) ? stat('Sem média', planned.filter(row => row.no_average).length, 'Sem média de venda o sistema não calcula cobertura: só sugere o que falta para o já vendido e para as OPs em aberto. Veja em Mostrar → Sem média de venda.') : '')
     + stat('Em falta', rows.filter(short).length, 'Vendido acima do estoque físico, com ou sem programação.', ' lg-short')
     + (missing.length ? stat('Sem cadastro', missing.length, 'Itens da planilha que não estão ativos em Cadastros → Produtos e por isso não aparecem na lista: ' + missing.slice(0, 40).join(', ') + (missing.length > 40 ? ' e mais ' + (missing.length - 40) : '') + '.', ' lg-short') : '')
     + '<span class="lg-actions">' + (program ? infoIcon('Estoque e vendido: Atualizar PCP. Média mensal: ' + (averages ? 'Atualizar PCP de ' + supplyMoment(averages.updatedAt) : 'planilha de suprimentos') + '. Itens, quem faz e kits: ' + program.fileName + ', enviada por ' + program.importedBy + ' em ' + supplyMoment(program.importedAt) + '.', 'Origem dos dados') : '') + '<button type="button" class="lg-link" id="sp-sheet">Enviar planilha</button></span></section>'
@@ -58,14 +63,14 @@ async function renderSupplyAnalysis() {
     + '<span class="ba-count" id="sp-count" role="status" aria-live="polite"></span>' + '</div></section>'
     + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Itens de suprimentos" tabindex="0"><table class="ba-table"><thead><tr><th title="Primeiro o que está em falta, pela maior quantidade; depois a menor cobertura; depois o menor estoque. Sem média de venda e zerado fica no fim. 1 é o mais urgente.">Prio</th><th>Item</th><th>Quem faz</th>' + head('Estoque') + head('Vendido') + head('Livre', 'Estoque físico menos o que já foi vendido. Conta o que já foi recebido e ainda não entrou no Tiny.')
     + head('Previstas', 'O que falta chegar das OPs e OCs em aberto. Para kit de juntas, quantos kits os pedidos ainda completam: peça que já chegou espera as outras. Mandar: a parte que já deve ir para o estoque, para completar os meses de estoque.') + head('Média mês', averages ? 'Média mensal do Tiny, do último Atualizar PCP que trouxe a coluna preenchida.' : 'Média mensal da planilha de suprimentos. Passa a vir do Atualizar PCP quando a planilha do Tiny trouxer a coluna Média mensal preenchida.')
-    + head('Cobertura', 'Livre ÷ média mensal, em meses. Depois da seta, contando o que já está em pedido.')
-    + head('Sugestão', '(Meses no estoque + em produção) × média − livre − em pedido, arredondado para cima.') + '<th>Gerar</th></tr></thead><tbody id="sp-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="sp-more" hidden>Mostrar mais</button>';
+    + head('Cobertura', 'Livre ÷ média mensal, em meses. Depois da seta, contando o que já está em pedido e o que as OPs vão usar.')
+    + head('Sugestão', '(Meses no estoque + em produção) × média + o que as OPs em aberto vão usar do item − livre − em pedido, arredondado para cima.') + '<th>Gerar</th></tr></thead><tbody id="sp-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="sp-more" hidden>Mostrar mais</button>';
   $('sp-sheet').onclick = () => renderSupplyImport();
   const value = id => $(id)?.value ?? '';
   let limit = SUPPLY_PAGE;
   const filtered = () => {
     const words = supplyWords(value('sp-search')), origin = value('sp-origin'), who = value('sp-who'), show = value('sp-show');
-    const test = { urgent: row => row.urgent > 0, need: row => row.suggested > 0, send: row => row.send > 0, none: row => row.programmed && row.free !== null && !row.suggested && !row.send, short, order: row => row.on_order > 0, negative, out: row => !row.programmed }[show] ?? (row => !program || row.programmed);
+    const test = { urgent: row => row.urgent > 0, need: row => row.suggested > 0, send: row => row.send > 0, none: row => row.programmed && row.free !== null && !row.suggested && !row.send, average: row => row.no_average, short, order: row => row.on_order > 0, negative, out: row => !row.programmed }[show] ?? (row => !program || row.programmed);
     return rows.filter(row => test(row) && (!origin || row.origin === origin) && (!who || row.programmed && (row.responsible ?? '-') === who) && supplyMatch(row, words));
   };
   const paint = () => {
@@ -73,8 +78,8 @@ async function renderSupplyAnalysis() {
     $('sp-count').textContent = supplyNumber(found.length) + ' de ' + supplyNumber(rows.length);
     $('sp-rows').innerHTML = found.slice(0, limit).map(row => '<tr class="' + (short(row) || negative(row) ? 'sp-short' : '') + '"><td>' + (row.rank ?? '—') + '</td><td class="sp-item"><strong>' + escapeHtml(row.description) + '</strong><small>' + escapeHtml(row.sku) + (row.kit ? ' · kit de ' + row.kit.length + ' peças' : '') + (row.origin === 'produzido' && !row.kit ? row.has_bom ? ' · <button type="button" class="sp-mat-link" data-bom="' + escapeHtml(row.id) + '">Materiais</button>' : ' · sem lista de materiais' : '') + '</small></td>'
       + '<td class="sp-who">' + (row.programmed ? escapeHtml(supplyWho(row.responsible)) + '<small>' + supplyTag(row.origin, supplyOrigins) + '</small>' : '—') + '</td>'
-      + cell(supplyNumber(row.physical) + (row.unit && !/^(pç|pc|un)$/i.test(row.unit) ? ' ' + escapeHtml(row.unit) : '')) + cell(supplyNumber(row.sold)) + cell('<strong>' + supplyNumber(row.free) + '</strong>' + (row.awaiting ? '<small>com ' + supplyNumber(row.awaiting) + ' recebidas</small>' : '')) + cell(row.on_order ? supplyNumber(row.on_order) + (row.send ? '<small class="sp-send">mandar ' + supplyNumber(row.send) + '</small>' : '') : '—') + cell(row.monthly ? supplyNumber(row.monthly) : '—')
-      + cell(supplyMonths(row.coverage) + (row.on_order && row.monthly ? ' → ' + supplyMonths(row.coverage_incoming) : ''), row.suggested ? ' sp-low' : '') + cell(row.suggested ? '<strong>' + supplyNumber(row.suggested) + '</strong>' : '—')
+      + cell(supplyNumber(row.physical) + (row.unit && !/^(pç|pc|un)$/i.test(row.unit) ? ' ' + escapeHtml(row.unit) : '')) + cell(supplyNumber(row.sold)) + cell('<strong>' + supplyNumber(row.free) + '</strong>' + (row.awaiting ? '<small>com ' + supplyNumber(row.awaiting) + ' recebidas</small>' : '')) + cell(row.on_order ? supplyNumber(row.on_order) + (row.send ? '<small class="sp-send">mandar ' + supplyNumber(row.send) + '</small>' : '') : '—') + cell((row.monthly ? supplyNumber(row.monthly) : '—') + supplyUsed(row))
+      + cell(supplyMonths(row.coverage) + ((row.on_order || row.used) && row.monthly ? ' → ' + supplyMonths(row.coverage_incoming) : ''), row.suggested ? ' sp-low' : '') + cell(row.suggested ? '<strong>' + supplyNumber(row.suggested) + '</strong>' : '—')
       + '<td class="row-actions">' + (row.programmed ? '<button class="secondary" data-make="' + escapeHtml(row.id) + '" aria-label="Gerar ' + (row.origin === 'produzido' ? 'OP' : 'OC') + ' de ' + escapeHtml(row.description) + '">' + (row.origin === 'produzido' ? 'OP' : 'OC') + '</button>' : '') + '</td>' + '</tr>').join('')
       || '<tr><td colspan="11"><div class="compact-empty"><strong>' + (rows.length ? 'Nenhum item para os filtros escolhidos.' : 'Nenhum item cadastrado fora da linha de hélices.') + '</strong></div></td></tr>';
     $('sp-more').hidden = found.length <= limit;
