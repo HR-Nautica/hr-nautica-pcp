@@ -47,6 +47,15 @@ function pcpChangesTable(rows) {
 }
 const pcpListTable = rows => `<table class="pcp-table"><thead><tr><th>Produto</th><th class="stock-number">Vendido</th><th>Motivo</th></tr></thead><tbody>${rows.map(item => `<tr><td><strong>${escapeHtml(item.sku || 'Sem SKU')}</strong><small>${escapeHtml(item.description ?? '')}</small></td><td class="stock-number">${pcpNumber(item.quantity)}</td><td>${escapeHtml(item.reason ?? '')}</td></tr>`).join('')}</tbody></table>`;
 
+// Vendido que some sem o estoque baixar (server/sales-drop.js): pede uma confirmação a mais.
+function pcpDropMarkup(drop) {
+  const hidden = drop.items.filter(item => item.hides_shortage).length, count = (value, one, many) => pcpNumber(value) + ' ' + (value === 1 ? one : many);
+  return `<section class="card pb-warning pcp-drop" role="alert"><strong>A planilha de vendidos parece incompleta.</strong>
+    <p>Na última atualização havia ${count(drop.previous_pieces, 'peça vendida', 'peças vendidas')} em ${count(drop.previous_items, 'item', 'itens')}. Agora ${count(drop.lost_pieces, 'peça some', 'peças somem')} sem o estoque baixar${drop.zeroed ? `, e ${count(drop.zeroed, 'item volta', 'itens voltam')} a zero` : ''}.${hidden ? ` ${count(hidden, 'item deixa', 'itens deixam')} de aparecer em falta.` : ''}</p>
+    <details${drop.items.length <= 8 ? ' open' : ''}><summary>Ver itens (${drop.items.length})</summary><div class="table-wrap"><table class="pcp-table"><thead><tr><th>Produto</th><th class="stock-number">Vendido antes</th><th class="stock-number">Vendido agora</th></tr></thead><tbody>${drop.items.map(item => `<tr><td><strong>${escapeHtml(item.sku)}</strong>${item.hides_shortage ? ' <span class="pcp-short">estava em falta</span>' : ''}<small>${escapeHtml(item.description ?? '')}</small></td><td class="stock-number">${pcpNumber(item.sold)}</td><td class="stock-number">${pcpNumber(item.now)}</td></tr>`).join('')}</tbody></table></div></details>
+    <label class="check"><input type="checkbox" id="pcp-drop-ok"> Conferi: a planilha de vendidos está completa</label></section>`;
+}
+
 function pcpReviewMarkup(result, done) {
   const groups = pcpGroups(result);
   const unknownSales = (result.unknownSales ?? []).map(item => ({ ...item, reason: item.sku ? 'SKU sem cadastro no sistema' : 'Linha sem SKU na planilha' }));
@@ -142,15 +151,19 @@ async function renderStockSync() {
     const empty = !(result.changes ?? []).some(item => Number(item.metrics?.expected_outgoing_quantity ?? 0) > 0);
     panel.innerHTML = pcpReviewMarkup(result, false)
       + (different ? `<p class="card pb-warning">As planilhas são de dias diferentes: estoque de ${days[0].day} e vendidos de ${days[1].day}. O saldo livre pode sair errado.</p>` : '')
-      + (empty ? '<p class="card pb-warning">Nenhum item cadastrado ficou com peças vendidas. Confira se a planilha de vendidos está completa.</p>' : '')
-      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" ${result.updated ? '' : 'disabled'}>Confirmar atualização</button></div></div>`;
+      + (result.salesDrop ? pcpDropMarkup(result.salesDrop) : '')
+      + (empty && !result.salesDrop ? '<p class="card pb-warning">Nenhum item cadastrado ficou com peças vendidas. Confira se a planilha de vendidos está completa.</p>' : '')
+      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" ${result.updated && !result.salesDrop ? '' : 'disabled'}>Confirmar atualização</button></div></div>`;
+    const checked = $('pcp-drop-ok');
+    if (checked) checked.onchange = () => { $('tiny-confirm').disabled = busy || !checked.checked || !result.updated; };
     $('tiny-cancel').onclick = () => { if (busy) return; clearReview(); files.stock = files.sales = null; paintSlots(); status.textContent = 'Atualização cancelada. Nada foi gravado.'; };
     $('tiny-confirm').onclick = async () => {
       if (busy || !payload) return;
       const confirm = $('tiny-confirm'), cancel = $('tiny-cancel');
-      setBusy(true); confirm.disabled = cancel.disabled = true; status.textContent = 'Gravando estoque e vendidos…';
+      const confirmSalesDrop = Boolean(checked?.checked);
+      setBusy(true); confirm.disabled = cancel.disabled = true; if (checked) checked.disabled = true; status.textContent = 'Gravando estoque e vendidos…';
       try {
-        const saved = await request('/api/catalog/stock/sync', { method: 'POST', body: JSON.stringify({ ...payload, expectedPlan: result.planChecksum }) });
+        const saved = await request('/api/catalog/stock/sync', { method: 'POST', body: JSON.stringify({ ...payload, expectedPlan: result.planChecksum, confirmSalesDrop }) });
         if (!host.contains(panel)) return;
         if (saved.lastUpdate) showLastUpdate(saved.lastUpdate);
         panel.innerHTML = pcpReviewMarkup(saved, true) + '<div class="sync-footer"><p>Atualização registrada. ' + pcpAverages(saved) + '</p><div class="sync-buttons"><button id="tiny-reset" class="secondary">Enviar outras</button><button id="pcp-supplies" class="secondary">Ver Suprimentos</button><button id="pcp-analysis">Ver Hélices</button></div></div>';
@@ -161,7 +174,7 @@ async function renderStockSync() {
       } catch (error) {
         if (!host.contains(panel)) return;
         status.textContent = error.message;
-        if (error.status === 409) clearReview(); else confirm.disabled = cancel.disabled = false;
+        if (error.status === 409) clearReview(); else { confirm.disabled = cancel.disabled = false; if (checked) checked.disabled = false; }
       } finally { setBusy(false); }
     };
   };

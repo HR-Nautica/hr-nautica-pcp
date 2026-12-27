@@ -29,3 +29,27 @@ test('média mensal do Tiny: coluna ausente ou vazia não é zero',()=>{
  assert.equal(parseTinyAverages(workbook([['A','A',1,null],['B','B',2,null]],head)),null);
  assert.deepEqual([...parseTinyAverages(workbook([['A','hr a',1,7.5],['B','B',2,0],['C','C',2,null]],head))],[['HR A',7.5],['B',0]]);
 });
+
+import {salesDrop} from '../../server/sales-drop.js';
+const change=(sku,previous,current,before,now)=>({sku,description:sku,previous,current,fields:['physical_quantity','expected_outgoing_quantity'],previousMetrics:{expected_outgoing_quantity:before},metrics:{expected_outgoing_quantity:now}});
+test('vendidos incompletos: avisa quando o vendido some sem o estoque baixar',()=>{
+ // Exemplo da auditoria: 50 no físico e 140 vendidos; sai do relatório e a falta de 90 some.
+ const drop=salesDrop([change('A','50',50,'140',0),change('B','10',10,'20',20)]);
+ assert.deepEqual([drop.previous_items,drop.previous_pieces,drop.zeroed,drop.lost_pieces],[2,160,1,140]);
+ assert.deepEqual(drop.items,[{sku:'A',description:'A',sold:140,now:0,lost:140,hides_shortage:true}]);
+ // Muitos itens a zero, com poucas peças: 3 de 9.
+ const many=[...'ABC'].map(sku=>change(sku,5,5,2,0)),rest=[...'DEFGHI'].map(sku=>change(sku,50,50,40,40));
+ assert.equal(salesDrop([...many,...rest]).zeroed,3);
+ assert.equal(salesDrop([...many,...rest,change('J',50,50,40,40)]),null);
+ assert.equal(salesDrop([...many.slice(1),...rest]),null);
+});
+test('vendidos: entrega, venda nova e primeira carga não pedem confirmação',()=>{
+ // As 140 vendidas saíram do estoque.
+ assert.equal(salesDrop([change('A',200,60,140,0)]),null);
+ assert.equal(salesDrop([change('A',200,130,140,0)]).lost_pieces,70);
+ assert.equal(salesDrop([change('A',200,131,140,71)]),null);
+ assert.equal(salesDrop([change('A',null,60,null,30),change('B',5,5,0,9)]),null);
+ // Sem linha no Tiny o físico não muda: a queda não tem explicação.
+ assert.equal(salesDrop([change('A',null,null,4,0)]).items[0].hides_shortage,false);
+ assert.equal(salesDrop([{...change('A',5,5,40,0),fields:['physical_quantity']}]),null);
+});
