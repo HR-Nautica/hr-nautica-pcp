@@ -1069,6 +1069,10 @@ test('entrada prevista: usa a capacidade salva, com versão e auditoria, sem alt
   const forecast=async()=>(await getProductionForecast()).orders[order.id],first=await forecast();
   assert.deepEqual([first.status,first.pieces,first.hold],['dated',40,0]);
   assert.equal((await getProductionBoard()).capacity.version,0);
+  // Carga por etapa: a OP nova soma da usinagem em diante; com roteiro próprio, nas etapas dele.
+  const load=(await getProductionForecast()).load;
+  assert.deepEqual(load.stages.map(row=>[row.stage,row.pieces]),[[1,0],[2,0],[4,40],[6,40],[7,40],[8,40]]);
+  assert.deepEqual([load.new_order,load.routes],[[4,5,6,7,8],{}]);
   const stages={...CAPACITY_DEFAULTS,4:{monthly:21,days:0}};
   assert.deepEqual((await getProductionBoard()).capacity.stop,{from:'2026-12-19',to:'2027-01-05'});
   const saved=await saveCapacity({stages,stop:null,version:0},'pcp');
@@ -1081,6 +1085,9 @@ test('entrada prevista: usa a capacidade salva, com versão e auditoria, sem alt
   assert.deepEqual((await saveCapacity({stages:CAPACITY_DEFAULTS,stop:away,version:1},'pcp')).stop,away);
   assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.audit_log WHERE state_key='hrn_stage_capacity_v1'")).rows[0].n,2);
   assert.equal((await listHeliceOrders()).find(item=>item.id===order.id).version,order.version);
+  const step=await saveStep({code:'PCP-08',name:'Gravação'},'pcp');
+  await addRoutingStep(product.id,{productionStepId:step.id,sequence:1},'pcp');
+  assert.deepEqual((await getProductionForecast()).load.routes,{[product.id]:[8]});
 });
 
 import express from 'express';

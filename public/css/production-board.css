@@ -435,3 +435,13 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .sp-mat-line small { display: block; color: var(--muted); }
 .sp-mat-line input, .sp-mat-line select { width: 92px; min-height: 36px; margin: 0; }
 @media (max-width: 700px) { .sp-table .sp-mat-link, .sp-table .sp-due { min-height: 44px; } }
+.load-strip { column-gap: 12px; }
+.load-strip h2 { display: inline-flex; align-items: center; }
+.load-strip #hb-load, .load-strip #bruto-load { display: contents; }
+.lg-item.load-long strong { color: #fbbf24; }
+.load-note { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+.load-table { max-height: 55vh; overflow: auto; }
+.load-table .ba-table { min-width: 600px; }
+.load-table .ba-table th, .load-table .ba-table td { padding: 8px 7px; }
+.load-table .ba-table td.ba-name { white-space: normal; min-width: 170px; }
+.load-table .br-link { font-size: 12px; }

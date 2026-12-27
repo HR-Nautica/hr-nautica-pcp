@@ -119,6 +119,7 @@ async function renderProductionBoard() {
       <div class="stock-stat"><small>Brutos (coquilhas) em produção</small><strong>${boardPieces(brutoPieces)} pç</strong></div>
       <div class="stock-stat"><small>Lotes de hélices em falta</small><strong>${shortage.length}</strong></div>
     </section>
+    ${data.load ? `<section class="lg-strip load-strip" aria-label="Carga por etapa, em meses"><h2>Carga em meses${infoIcon('Peças que ainda vão passar por cada etapa ÷ capacidade por mês. Em laranja, fila maior que o prazo de 1 mês da hélice.', 'Carga por etapa')}</h2>${stageLoadItems(data.load)}<span class="lg-actions">${waitingButton(data.load)}</span></section>` : ''}
     <section class="query-toolbar pb-toolbar pb-traffic"><div class="query-top">
       <label>Buscar<input id="pb-search" type="search" placeholder="SKU, descrição ou OP" autocomplete="off"></label>
       <label>Mostrar<select id="pb-kind"><option value="">Hélices e brutos</option><option value="helice">Somente hélices</option><option value="bruto">Somente brutos</option></select></label>
@@ -130,6 +131,7 @@ async function renderProductionBoard() {
     ${data.unmapped.length ? `<p class="card pb-warning">${data.unmapped.length} OP(s) com etapa fora das 9 etapas padrão não aparecem no quadro: ${data.unmapped.map(order => escapeHtml(order.number)).join(', ')}.</p>` : ''}
     <div class="pb-board" id="pb-board" role="region" aria-label="Quadro de etapas; role horizontalmente para ver todas" tabindex="0"></div>`;
 
+  if (data.load?.waiting.length) host.querySelector('[data-load-waiting]').onclick = () => openWaitingLots(data.load);
   const paint = () => {
     const needle = term.trim().toLocaleLowerCase('pt-BR');
     let shown = 0;
@@ -228,7 +230,7 @@ const boardRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16
 
 // Nova OP de bruto (coquilha): começa em Produzindo fundido; ao concluir o polimento, as aprovadas entram no estoque do bruto.
 async function openBrutoOrderModal(preset = {}) {
-  const { items, seenAt: loadedAt } = await request('/api/catalog/board/brutos/products');
+  const [{ items, seenAt: loadedAt }, load] = await Promise.all([request('/api/catalog/board/brutos/products'), request('/api/catalog/board/forecast').then(result => result.load, () => null)]);
   // Aberta por uma sugestão: vale o momento em que a sugestão foi calculada.
   const seenAt = preset.seenAt ?? loadedAt;
   const requestId = boardRequestId();
@@ -243,6 +245,7 @@ async function openBrutoOrderModal(preset = {}) {
       <label class="wide">Bruto<select name="productId" required>${options}</select></label>
       <label>Quantidade de peças<input name="quantity" type="number" min="1" max="1000000000" step="1" required></label>
     </div>
+    ${load ? '<div class="lg-strip load-strip"><h2>Carga em meses</h2><span id="bruto-load"></span></div>' : ''}
     <p class="analysis-hint">A OP começa em Produzindo fundido e segue para Polimento. Ao apontar o polimento, as peças aprovadas entram no estoque físico do bruto. Nenhum insumo é baixado na abertura.</p>
     ${ready.length < items.length ? '<p class="analysis-hint">Brutos com estoque controlado pelo Tiny ficam indisponíveis até serem configurados para controle interno no cadastro.</p>' : ''}`
     : '<p>Nenhum produto do tipo Hélice bruta cadastrado. Cadastre o bruto em Cadastros → Produtos.</p>', async form => {
@@ -257,6 +260,11 @@ async function openBrutoOrderModal(preset = {}) {
   else if (select) select.value = presetReady ? preset.productId : ready[0].id;
   const quantity = document.querySelector('#modal-body input[name="quantity"]');
   if (quantity && preset.quantity > 0) quantity.value = preset.quantity;
+  if (quantity && load) {
+    const paintLoad = () => { const pieces = Number(quantity.value) || 0; $('bruto-load').innerHTML = stageLoadItems(load, new Map([[1, pieces], [2, pieces]]), [1, 2]); };
+    quantity.addEventListener('input', paintLoad);
+    paintLoad();
+  }
 }
 
 function renderBrutoConversion() {

@@ -49,8 +49,9 @@ async function renderHeliceBatch() {
   $('hb-back').onclick = () => render();
   host.innerHTML = '<section class="sync-shell po-create hb-create"><p id="hb-loading" role="status" aria-live="polite">Calculando as OPs…</p><div id="hb-panel"></div></section>';
   const panel = $('hb-panel');
-  let data;
-  try { data = await request('/api/catalog/orders/helices/suggestion'); }
+  let data, load;
+  // Sem a carga por etapa a tela continua funcionando.
+  try { [data, load] = await Promise.all([request('/api/catalog/orders/helices/suggestion'), request('/api/catalog/board/forecast').then(result => result.load, () => null)]); }
   catch (error) { if (host.contains(panel)) $('hb-loading').textContent = error.message; return; }
   if (!host.contains(panel)) return;
   $('hb-loading').remove();
@@ -71,6 +72,7 @@ async function renderHeliceBatch() {
   const canCreate = lines.length || others.length;
   panel.innerHTML = `<div class="sync-review-head"><div><h3>Colocar OP${infoIcon('Cada hélice preenchida vira uma OP; em branco fica de fora. Ao abrir, o bruto da BOM sai do estoque. Todas entram juntas: se faltar bruto em uma, nenhuma é aberta.', 'Como funciona')}</h3></div>
       ${lines.length ? `<span class="hb-fill"><button type="button" class="secondary" id="hb-fill">Usar sugestões</button>${infoIcon('Preenche primeiro as urgentes e depois as outras, pela prioridade, até onde o bruto em estoque alcança. Você pode alterar depois.', 'Usar sugestões')}</span>` : ''}</div>
+    ${canCreate && load ? `<section class="lg-strip load-strip" aria-label="Carga por etapa, em meses"><h2>Carga em meses${infoIcon('Peças que ainda vão passar por cada etapa ÷ capacidade por mês, contando hélices e brutos em produção. Depois da seta, com as OPs preenchidas aqui. Em laranja, fila maior que o prazo de 1 mês da hélice. A capacidade é editada no Quadro de prioridades.', 'Carga por etapa')}</h2><span id="hb-load"></span><span class="lg-actions">${waitingButton(load)}</span></section>` : ''}
     ${canCreate ? `<div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th class="stock-number">Prio.</th><th>Hélice</th><th class="stock-number">Em produção</th>
         <th class="stock-number"><span class="ba-th">Cobertura${infoIcon('Estoque virtual ÷ média mensal, em meses. Já conta o que está em produção.', 'Cobertura')}</span></th>
         <th class="stock-number"><span class="ba-th">Sugestão${infoIcon('Coluna Colocar OP: média × ' + horizon + ' − estoque virtual, arredondada para cima em dezenas.', 'Sugestão')}</span></th>
@@ -84,6 +86,7 @@ async function renderHeliceBatch() {
     ${canCreate ? `<div class="sync-actions po-create-actions"><span id="po-create-status" role="alert"></span><strong id="hb-total" role="status" aria-live="polite"></strong><button type="button" class="secondary" id="hb-cancel">Cancelar</button><button type="button" id="hb-confirm" disabled>Abrir OPs</button></div>` : ''}`;
   if (!canCreate) return;
 
+  if (load?.waiting.length) panel.querySelector('[data-load-waiting]').onclick = () => openWaitingLots(load);
   const rows = $('hb-rows'), status = $('po-create-status'), confirmButton = $('hb-confirm');
   const inputs = () => [...rows.querySelectorAll('.po-qty')];
   // timer/generation: só a última conferência vale. payload: abertura enviada, repetida igual se a resposta se perder.
@@ -117,6 +120,7 @@ async function renderHeliceBatch() {
         : '<strong>' + poMonths((item.virtual_quantity + quantity) / item.monthly_average) + ' meses</strong>'
           + (quantity > Math.max(0, item.suggested_op ?? 0) ? '<small class="hb-short">acima do total de ' + poMonths(item.production_months) + '</small>' : '');
     });
+    if (load) $('hb-load').innerHTML = stageLoadItems(load, stageLoadAdded(load, quantities), [4, 6, 7, 8]);
     const filled = [...quantities.values()].filter(quantity => quantity > 0);
     $('hb-total').textContent = filled.length ? filled.length + (filled.length === 1 ? ' OP' : ' OPs') + ' · ' + poPieces(filled.reduce((sum, value) => sum + value, 0)) + ' pç' : 'Nenhuma hélice preenchida';
   };
