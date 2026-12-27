@@ -1,16 +1,17 @@
 import { Router } from "express";
 import { executeHeliceOrder, getFlowPlan } from '../helice-order-execution.js';
-import { convertBrutoLots, getProductionBoard, getProductionForecast, importProductionLots, listBrutoProducts, openBrutoOrder, resetManualProduction } from '../production-board.js';
+import { convertBrutoLots, getProductionBoard, getProductionForecast, importProductionLots, listBrutoProducts, openBrutoOrder } from '../production-board.js';
 import { getBrutoAnalysis, getBrutoPriorities, importBrutoOps, loadBrutoPlanilha, registerBrutoModels } from '../bruto-analysis.js';
 import { saveCapacity } from '../production-forecast.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
-import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaSettings } from '../bucha-analysis.js';
+import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaInventory, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
 import { getSupplyMaterials, saveBomConsumption } from '../supply-materials.js';
 import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply-analysis.js';
 import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
+import { cancelOrder, previewOrderCancel } from '../order-cancel.js';
 import { captureSeenAt, requireSeenAt } from '../open-guard.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
@@ -102,6 +103,9 @@ for (const preview of [true, false]) {
     try { res.json({ ok: true, ...await registerBuchaModels({ preview }, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
+router.put('/analysis/buchas/inventory', async (req, res, next) => {
+  try { res.json({ ok: true, ...await saveBuchaInventory(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
 router.get('/analysis/suprimentos', async (_req, res, next) => {
   try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getSupplyAnalysis() }); } catch (error) { reply(error, res, next); }
 });
@@ -167,11 +171,6 @@ for (const preview of [true, false]) {
     } catch (error) { reply(error, res, next); }
   });
 }
-for (const preview of [true, false]) {
-  router.post(preview ? '/board/reset/preview' : '/board/reset', async (req, res, next) => {
-    try { res.json({ ok: true, ...await resetManualProduction({ preview, expectedPlan: req.body?.expectedPlan, reason: req.body?.reason }, actor(req)) }); } catch (error) { reply(error, res, next); }
-  });
-}
 router.get('/board/brutos/products', async (_req, res, next) => {
   try { res.json({ ok: true, seenAt: await captureSeenAt(), items: await listBrutoProducts() }); } catch (error) { reply(error, res, next); }
 });
@@ -200,6 +199,12 @@ router.get('/orders/helices/suggestion',async(_req,res,next)=>{try{res.json({ok:
 router.get('/orders/helices/:id/flow',async(req,res,next)=>{try{res.json({ok:true,plan:await getFlowPlan(req.params.id)});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/batch/preview',async(req,res,next)=>{try{res.json({ok:true,...await previewHeliceOrders(req.body)});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/batch',async(req,res,next)=>{try{res.status(201).json({ok:true,...await openHeliceOrders(req.body,actor(req))});}catch(error){reply(error,res,next);}});
+router.get('/orders/helices/:id/cancel', async (req, res, next) => {
+  try { res.json({ ok: true, ...await previewOrderCancel(req.params.id) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/orders/helices/:id/cancel', async (req, res, next) => {
+  try { res.json({ ok: true, ...await cancelOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
 router.post('/orders/helices/:id/execution', async (req, res, next) => {
   try {
     res.json({ ok: true, ...await executeHeliceOrder(req.params.id, req.body, actor(req)) });

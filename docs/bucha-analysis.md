@@ -20,7 +20,7 @@ Menu: **Análise de Produção → Buchas** e **Ordens de Produção → Buchas*
 - **Latão**: ver "Latão" abaixo (regra de 22/12/2026).
 - **Dados da planilha** (`hrn_bucha_planilha_v1`, atualizável, `BUCHA_PLANILHA`): buchas, hélice → bucha, peças de latão, SKU de latão por diâmetro, estoque de latão.
 - **Carga inicial** (única, `hrn_bucha_import_v1`): OPs com ENTREGUE vazio → OP em Usinagem; Para Vulcanizar → OP em Vulcanização; Retrabalho → OP em Em retrabalho (`IMPORT_BUCHA_OP`); **Finalizada → saldo inicial só se a bucha não tem saldo** (`INIT_BUCHA_STOCK`) — nunca sobrescreve estoque. Exige todas as buchas cadastradas; repetir o mesmo arquivo é idempotente; outro arquivo é recusado.
-- OPs de bucha não aparecem no Quadro de prioridades das hélices; Cancelar OPs do sistema **não** altera OPs de bucha (corrigido em 22/12/2026).
+- OPs de bucha não aparecem no Quadro de prioridades das hélices. Cancelar uma OP: ver `production-board.md`.
 
 ## Quadro das buchas — 22/12/2026
 
@@ -54,3 +54,13 @@ Decisões do responsável: comprar por latão informando metros; OC com código,
 ## Conferência com PCP_18.12.26
 
 Finalizada 3.218; em produção 4.308 (Usinagem 3.274 + Vulcanização 1.034); consumo 3.371,6; sugestão 800 (HR BH 001 380, 003 310, 011 70, 004 20, 013 10, 016 10); urgente HR BH 008; latão 3/4" 61,74 m / 21 barras, 7/8" 126,57 m / 43, 1.1/8" 64,13 m (estoque 9) / 19, 1.1/2" 9,88 m (estoque 9) / 1, 2.1/4" 1,76 m / 1.
+
+## Baixa no Embuchamento e inventário — 27/12/2026
+
+Autorizado pelo responsável a partir da auditoria do PCP (item 1).
+
+- **Baixa** (`server/bucha-stock.js`, `DEBIT_BUCHA`): ao registrar o Embuchamento, (aprovadas + refugo) × buchas por hélice saem da Finalizada, na mesma transação. As em espera saem quando forem registradas. Usa o vínculo hélice → bucha da aba Estoque Buchas, o mesmo do consumo mensal.
+- **Desligada até o primeiro inventário** (`hrn_bucha_baixa_v1`). **Fazer inventário e ligar baixa** exige a contagem de todas as buchas ativas controladas pelo ERP e liga a baixa na mesma transação (`BUCHA_INVENTORY`, `BUCHA_DEBIT_ON`). Embuchamentos anteriores não são descontados. Depois, **Mais ações → Inventário de buchas** aceita só as contadas.
+- Contar as buchas prontas ainda não montadas, inclusive as que já estão no Embuchamento.
+- **Saldo negativo** é permitido e aparece: a peça já foi montada, então o registro não é barrado. A sugestão de OP repõe a diferença.
+- **A sugestão continua só pela média** (decisão do responsável em 27/12/2026): não soma as OPs de hélice em operação, para não aumentar compra de matéria-prima e custo de estoque. Para mais segurança, aumentar **Meses de cobertura** na Análise de Buchas.

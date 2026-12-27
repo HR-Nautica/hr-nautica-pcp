@@ -9,6 +9,7 @@ import { BUCHA_STAGES, buchaRouting, buchaStageOf, withRework } from './producti
 import { mergePlanilhaAverages, readPlanilha } from './bruto-analysis.js';
 import { normalizeIdentifier } from './production-board.js';
 import { readLataoStock, roundMeters } from './latao-stock.js';
+import { BUCHA_DEBIT_KEY, readBuchaDebit } from './bucha-stock.js';
 
 // Gestão de buchas (decisões do responsável em 21/12/2026), espelhando a aba "Estoque Buchas" da planilha PCP:
 // - OP de bucha: Usinagem → Vulcanização → Em retrabalho → Finalizada (estoque físico = só Finalizada).
@@ -214,6 +215,49 @@ export async function registerBuchaModels({ preview = true } = {}, actor) {
   });
 }
 
+// ---------- Inventário (27/12/2026) ----------
+// A contagem substitui o saldo. O primeiro inventário precisa trazer todas as buchas e liga a baixa no Embuchamento (bucha-stock.js);
+// os seguintes aceitam só as que foram contadas.
+export async function saveBuchaInventory(input, actor) {
+  validActor(actor);
+  const counts = input?.counts;
+  if (!Array.isArray(counts) || !counts.length || counts.length > 500) throw new CatalogError('Informe a contagem de ao menos uma bucha.');
+  if (counts.some(line => typeof line?.productId !== 'string' || !Number.isInteger(line.version) || !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > 1e9)) throw new CatalogError('Informe contagens inteiras, zero ou mais.');
+  const counted = new Map(counts.map(line => [line.productId, line]));
+  if (counted.size !== counts.length) throw new CatalogError('A mesma bucha foi informada mais de uma vez.');
+  return transaction(async client => {
+    // Mesmo bloqueio do apontamento: nenhuma etapa é registrada no meio da contagem.
+    await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    const { planilha, buchas } = await modelList(client), debit = await readBuchaDebit(client);
+    const products = new Map((await readBuchaProducts(client, buchas.map(item => item.code))).filter(product => !buchaStockIssue(product)).map(product => [product.id, product]));
+    if (!debit) {
+      if (!planilha?.helices?.length) throw new CatalogError('Carregue os dados das buchas da planilha antes: é ela que diz qual bucha cada hélice usa.', 'BUCHA_LINKS_MISSING', 409);
+      const missing = [...products.values()].filter(product => !counted.has(product.id)).map(product => product.primary_sku);
+      if (missing.length) throw new CatalogError('O primeiro inventário precisa de todas as buchas. Falta contar: ' + missing.join(', ') + '.');
+    }
+    const at = new Date().toISOString(), changes = [];
+    for (const { productId, quantity, version } of counts) {
+      const product = products.get(productId);
+      if (!product) throw new CatalogError('Uma das buchas não está ativa ou não é controlada pelo ERP. Recarregue a tela.', 'BUCHA_INVENTORY_STALE', 409);
+      if (Number(product.stock_version) !== version) throw new CatalogError(`${product.primary_sku}: o saldo mudou desde que a tela foi aberta. Recarregue e confira a contagem.`, 'BUCHA_INVENTORY_STALE', 409);
+      const previous = product.physical_quantity === null ? null : Number(product.physical_quantity);
+      if (previous === quantity) continue;
+      const changed = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=$2::numeric,version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
+        WHERE product_id=$1 AND version=$4 AND stock_authority='erp' RETURNING version`, [productId, quantity, actor, version]);
+      if (!changed.rowCount) throw new CatalogError(`${product.primary_sku}: o saldo mudou. Recarregue a tela.`, 'BUCHA_INVENTORY_STALE', 409);
+      const change = { sku: product.primary_sku, previous, current: quantity };
+      changes.push(change);
+      await audit(client, 'product_stock:' + productId, 'BUCHA_INVENTORY', Number(changed.rows[0].version), change, actor);
+    }
+    if (!debit) {
+      const record = { enabled_at: at, enabled_by: actor };
+      await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [BUCHA_DEBIT_KEY, JSON.stringify(record)]);
+      await audit(client, BUCHA_DEBIT_KEY, 'BUCHA_DEBIT_ON', 1, { ...record, counted: counts.length }, actor);
+    } else if (!changes.length) throw new CatalogError('As contagens são iguais ao saldo do sistema: nada a alterar.');
+    return { changes, enabled: !debit };
+  });
+}
+
 // ---------- OP de bucha ----------
 async function nextNumbers(client, count) {
   const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1 FOR UPDATE', [COUNTER_KEY])).rows[0];
@@ -350,7 +394,8 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
       if (prio2 === null || prio2 >= 1 || item.monthly_average === null || item.monthly_average === undefined) return sum;
       return sum + link.per_helice * Math.max(0, Number(item.monthly_average) - Number(item.stock_one_quantity ?? 0));
     }, 0);
-    const finalizada = product ? Math.max(0, Number(product.physical_quantity ?? 0)) : 0;
+    // Negativo: hélices embuchadas com mais buchas do que o saldo. Aparece assim, para conferir no inventário.
+    const finalizada = Number(product?.physical_quantity ?? 0);
     const aguardando = inStage('aguardando'), usinagem = inStage('usinagem'), vulcanizacao = inStage('vulcanizacao'), retrabalho = inStage('retrabalho'), recebimento = inStage('recebimento');
     // "OP em aberto" da planilha: ainda não usinadas (aguardando matéria-prima + usinagem).
     const openOrders = aguardando + usinagem, inProduction = openOrders + vulcanizacao + recebimento + retrabalho;
@@ -359,7 +404,7 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
     const need = consumption === null ? null : Math.max(0, Math.ceil((consumption * months - finalizada - inProduction) / 10) * 10);
     const urgent = critical > 0 && finalizada + vulcanizacao + recebimento + retrabalho < critical;
     return { code: model.code, description: product?.description ?? model.description ?? null, product_id: product?.id ?? null, registered: Boolean(product),
-      issue: buchaStockIssue(product), finalizada, aguardando, usinagem, open_orders: openOrders, vulcanizacao, recebimento, retrabalho, in_production: inProduction, consumption,
+      issue: buchaStockIssue(product), stock_version: product?.stock_version == null ? null : Number(product.stock_version), finalizada, aguardando, usinagem, open_orders: openOrders, vulcanizacao, recebimento, retrabalho, in_production: inProduction, consumption,
       coverage, virtual_coverage: virtualCoverage, critical: Math.round(critical * 10) / 10, urgent, need,
       used_by: users.map(({ item }) => item.primary_sku), average_source: [...new Set(known.map(({ item }) => item.average_source ?? 'tiny'))].join('+') || null };
   });
@@ -432,8 +477,8 @@ export async function readBuchaAnalysis() {
     const result = buildBuchaRows({ buchas: visible, products: products.filter(product => product.status === 'active'), orders, items,
       links: planilha?.helices ?? [], pieces: planilha?.pieces ?? [], latao: planilha?.latao ?? [], settings: settings.parameters,
       lataoStock: stock.balances, onOrder: lataoOnOrder(purchases), lataoDescriptions });
-    const start = await readJson(client, BUCHA_IMPORT_KEY);
-    return { orders, purchases, analysis: { ...settings, ...result, lataoStockVersion: stock.version, lataoMovements: stock.movements.slice(0, 30), missingModels: result.rows.filter(row => !row.registered).length,
+    const start = await readJson(client, BUCHA_IMPORT_KEY), debit = await readBuchaDebit(client);
+    return { orders, purchases, analysis: { ...settings, ...result, buchaDebit: debit, lataoStockVersion: stock.version, lataoMovements: stock.movements.slice(0, 30), missingModels: result.rows.filter(row => !row.registered).length,
       planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, buchas: planilha.buchas.length, helices: planilha.helices.length } : null,
       brutoPlanilha: Boolean(brutoPlanilha), initialImport: start ? { fileName: start.file_name, importedAt: start.imported_at, importedBy: start.imported_by } : null } };
   });

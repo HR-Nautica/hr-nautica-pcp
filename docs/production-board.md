@@ -68,16 +68,15 @@ Pedido do responsável: ver na aba Brutos quanto de liga a produção vai consum
 - **Baixa** (`LIGA_OUT`): ao registrar Produzindo fundido, aprovadas (com as peças a mais) × peso, como Qtd Produzida × Peso da planilha; refugo não baixa (volta a ser fundido); espera baixa quando for registrada. Na mesma transação do apontamento.
 - Estoque não informado não vira zero: a compra só aparece depois de informado. O saldo pode ficar negativo quando se funde mais do que o registrado. Cancelar OP não devolve liga já fundida.
 
-## Cancelar OPs do sistema (21/12/2026)
+## Cancelar uma OP (27/12/2026)
 
-Pedido do responsável: remover as OPs geradas no sistema e manter as da planilha; zerar o saldo físico dos brutos; cancelar mantendo histórico.
+Autorizado pelo responsável a partir da auditoria do PCP (item 6). Substitui o botão **Cancelar OPs do sistema** (21/12/2026), que cancelava todas as OPs e zerava os brutos; botão, rota e função foram retirados.
 
-- Botão **Cancelar OPs do sistema** (Quadro de prioridades e Análise de Brutos), prévia e confirmação digitando CANCELAR.
-- Cancela toda OP de hélice ou bruto (nunca de bucha) cuja OP raiz não tem origem de planilha (abertas pela Análise de Hélices, Nova OP de bruto ou Abrir OP), em qualquer situação, incluindo lotes separados delas. Mantém as OPs da carga inicial e as geradas dos lotes de bruto (e os lotes separados delas).
-- Status `cancelled` com motivo, autor e data; auditoria `CANCEL_OP`. Não credita nem estorna estoque.
-- Zera o saldo físico de todo Hélice bruta controlado pelo ERP (auditoria `ZERO_BRUTO_STOCK` com saldo anterior). Brutos com físico pelo Tiny são listados e mantidos.
-- OP cancelada sai do quadro, das análises e da lista de OPs (visível pelo filtro Cancelada) e não aceita apontamento.
-- O formulário de OP de bruto não troca mais o bruto sugerido por outro quando o sugerido está indisponível.
+- Botão **Cancelar OP** (ou **Cancelar lote**) no acompanhamento de hélice, bruto e bucha (`server/order-cancel.js`, `GET`/`POST /orders/helices/:id/cancel`). Só para quem acessa o catálogo; operadores não cancelam.
+- Cancela só o lote aberto ou em espera; os outros lotes da mesma OP continuam. Motivo obrigatório. OP encerrada não é cancelada.
+- **Bruto**: a hélice que ainda não passou da Usinagem devolve o bruto baixado na abertura. A tela sugere todas as peças do lote e aceita menos, se parte já foi usinada. Depois da Usinagem não volta. OP da carga da planilha não deu baixa: não há o que devolver.
+- Liga, latão e buchas já consumidos não voltam.
+- Status `cancelled` com motivo, autor e data; auditoria `CANCEL_OP` com o bruto devolvido. Versão da OP e `requestId` impedem devolver duas vezes.
 
 ## Prioridade das OPs de bruto (22/12/2026)
 

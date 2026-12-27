@@ -583,40 +583,56 @@ test('médias da planilha completam a análise de brutos sem sobrepor o Tiny e p
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='BRUTO_PLANILHA'")).rows[0].total,2);
 });
 
-import { resetManualProduction } from '../../server/production-board.js';
-test('cancelar OPs do sistema mantém as da planilha, cancela lotes filhos e zera saldo ERP dos brutos',async()=>{
+import { cancelOrder, previewOrderCancel } from '../../server/order-cancel.js';
+test('cancelar uma OP: só o lote escolhido, devolve o bruto não usinado uma única vez e mantém o registro',async()=>{
   const {product,raw}=await orderFixture('COQUILHA 02');
-  const tinyRaw=await createProduct({sku:'COQUILHA 09',description:'Bruto Tiny',itemType:'Hélice bruta',family:'brutos',unit:'UN',tinyImportFields:['physical_quantity']},'test');
-  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=7 WHERE product_id=$1',[tinyRaw.id]);
-  const file=pcpWorkbook([[null,'HÉLICE TESTE',null,'HE',null,null,null,null,20],[null,'COQUILHA 02',null,'COQUILHA 02',null,null,40]]);
-  const imported=await importProductionLots(file,{actor:'pcp',fileName:'PCP.xlsm'});
-  await importProductionLots(file,{actor:'pcp',fileName:'PCP.xlsm',preview:false,expectedPlan:imported.planToken});
-  const conversion=await convertBrutoLots({},'pcp');await convertBrutoLots({preview:false,expectedPlan:conversion.planToken},'pcp');
-  const [importedOrder]=(await listHeliceOrders()).filter(order=>order.origin?.type==='planilha');
-  const importedSplit=await executeHeliceOrder(importedOrder.id,{action:'report',requestId:'e1'.repeat(16),version:1,approved:19,scrap:0,waiting:1,location:'Mesa'},'op');
-  const preview=await previewHeliceOrder(product.id,3);
-  const manualHelice=(await openHeliceOrder(product.id,{quantity:3,requestId:'e2'.repeat(16),expectedPlan:preview.planToken},'tela')).order;
-  const manualBruto=(await openBrutoOrder(raw.id,{quantity:6,requestId:'e3'.repeat(16)},'tela')).order;
-  const brutoSplit=await executeHeliceOrder(manualBruto.id,{action:'report',requestId:'e4'.repeat(16),version:1,approved:4,scrap:0,waiting:2,location:'Forno'},'tela');
-  const plan=await resetManualProduction({},'admin');
-  assert.deepEqual(plan.orders.map(row=>row.number).sort(),[manualHelice.number,manualBruto.number,brutoSplit.child.number].sort());
-  assert.deepEqual(plan.zero.map(row=>[row.sku,row.physical_quantity]),[['COQUILHA 02',4]]);
-  assert.deepEqual(plan.kept.map(row=>row.sku),['COQUILHA 09']);
-  await assert.rejects(resetManualProduction({preview:false,expectedPlan:'0'.repeat(64)},'admin'),{code:'RESET_STALE'});
-  await resetManualProduction({preview:false,expectedPlan:plan.planToken,reason:'teste'},'admin');
-  const orders=new Map((await listHeliceOrders()).map(order=>[order.number,order]));
-  for(const number of [manualHelice.number,manualBruto.number,brutoSplit.child.number])assert.equal(orders.get(number).status,'cancelled');
-  assert.equal(orders.get(importedOrder.number).status,'open');assert.equal(orders.get(importedSplit.child.number).status,'waiting');
-  assert.equal([...orders.values()].filter(order=>order.origin?.type==='lote_bruto')[0].status,'open');
-  const stock=async id=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[id])).rows[0].physical_quantity);
-  assert.deepEqual([await stock(raw.id),await stock(tinyRaw.id)],[0,7]);
-  await assert.rejects(executeHeliceOrder(manualBruto.id,{action:'report',requestId:'e5'.repeat(16),version:orders.get(manualBruto.number).version,approved:4,scrap:0,waiting:0,location:''},'tela'));
-  const board=await getProductionBoard();
-  assert.ok(!board.stages.flatMap(stage=>stage.cards).some(card=>[manualHelice.id,manualBruto.id].includes(card.id)));
-  assert.equal((await getHeliceAnalysis()).items[0].incoming_quantity,20);
-  const again=await resetManualProduction({},'admin');assert.deepEqual([again.orders.length,again.zero.length],[0,0]);
-  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='CANCEL_OP'")).rows[0].total,3);
-  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='ZERO_BRUTO_STOCK'")).rows[0].total,1);
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=1000 WHERE product_id=$1',[raw.id]);
+  let next=0;const id=()=>(++next).toString(16).padStart(32,'0');
+  const stock=async()=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity);
+  const open=async quantity=>{const plan=await previewHeliceOrder(product.id,quantity);return (await openHeliceOrder(product.id,{quantity,requestId:id(),expectedPlan:plan.planToken},'ana')).order;};
+  const incoming=async()=>(await getHeliceAnalysis()).items.find(item=>item.id===product.id).incoming_quantity;
+  // 2 brutos por hélice (BOM): cancelada antes de qualquer etapa, volta tudo.
+  const wrong=await open(350);
+  assert.equal(await stock(),300);
+  const plan=await previewOrderCancel(wrong.id);
+  assert.deepEqual([plan.pieces,plan.returnable,plan.raws.map(item=>[item.sku,item.per_piece])],[350,350,[['COQUILHA 02',2]]]);
+  const command={requestId:id(),version:plan.version,reason:'Quantidade digitada errada',returned:350};
+  for(const [change,error] of [[{reason:' '},/motivo/],[{returned:351},/350 peças/],[{returned:-1},/zero ou mais/],[{version:9},{code:'ORDER_STALE'}]])await assert.rejects(cancelOrder(wrong.id,{...command,...change},'ana'),error);
+  assert.equal(await stock(),300);
+  const both=await Promise.all([cancelOrder(wrong.id,command,'ana'),cancelOrder(wrong.id,command,'ana')]);
+  assert.deepEqual(both.map(result=>result.idempotent).sort(),[false,true]);
+  assert.deepEqual([both[0].order.status,both[0].order.cancel_reason,await stock(),await incoming()],['cancelled','Quantidade digitada errada',1000,null]);
+  await assert.rejects(cancelOrder(wrong.id,{...command,requestId:id(),version:2},'ana'),{code:'ORDER_NOT_CANCELLABLE'});
+  await assert.rejects(executeHeliceOrder(wrong.id,{action:'report',requestId:id(),version:2,approved:350,scrap:0,waiting:0},'ana'));
+  // Lote dividido: o já usinado não devolve bruto; o que ficou em espera na Usinagem devolve só o informado.
+  const split=await open(100);
+  assert.equal(await stock(),800);
+  const {child}=await executeHeliceOrder(split.id,{action:'report',requestId:id(),version:1,approved:60,scrap:10,waiting:30,location:'Mesa'},'ana');
+  assert.equal((await previewOrderCancel(split.id)).returnable,0);
+  await assert.rejects(cancelOrder(split.id,{requestId:id(),version:2,reason:'teste',returned:1},'ana'),/não tem bruto/);
+  await cancelOrder(split.id,{requestId:id(),version:2,reason:'Cliente desistiu'},'ana');
+  assert.deepEqual([await stock(),await incoming()],[800,30]);
+  assert.equal((await previewOrderCancel(child.id)).returnable,30);
+  const done=(await cancelOrder(child.id,{requestId:id(),version:1,reason:'Cliente desistiu',returned:25},'ana')).order;
+  assert.deepEqual([await stock(),await incoming(),done.previous_status,done.events.at(-1).raw_return[0].quantity],[850,null,'waiting',50]);
+  // Bruto cancelado não mexe em estoque; as outras OPs e o saldo ficam como estavam.
+  const kept=await open(5),bruto=(await openBrutoOrder(raw.id,{quantity:6,requestId:id()},'ana')).order;
+  assert.equal((await previewOrderCancel(bruto.id)).returnable,0);
+  await cancelOrder(bruto.id,{requestId:id(),version:1,reason:'Duplicada'},'ana');
+  const orders=new Map((await listHeliceOrders()).map(order=>[order.id,order.status]));
+  assert.deepEqual([orders.get(kept.id),orders.get(bruto.id),await stock()],['open','cancelled',840]);
+  assert.ok(!(await getProductionBoard()).stages.flatMap(stage=>stage.cards).some(card=>card.id===bruto.id));
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='CANCEL_OP'")).rows[0].total,4);
+  await assert.rejects(cancelOrder('0'.repeat(36),{requestId:id(),version:1,reason:'teste'},'ana'),{code:'ORDER_NOT_FOUND'});
+});
+test('cancelar OP da planilha não devolve bruto, porque ela não deu baixa no sistema',async()=>{
+  const {raw}=await orderFixture('COQUILHA 02');
+  const file=pcpWorkbook([[null,'HÉLICE TESTE',null,'HE',null,null,null,null,20]]),who={actor:'pcp',fileName:'PCP.xlsm'};
+  await importProductionLots(file,{...who,preview:false,expectedPlan:(await importProductionLots(file,who)).planToken});
+  const [order]=await listHeliceOrders(),plan=await previewOrderCancel(order.id);
+  assert.deepEqual([plan.returnable,plan.raws],[0,[]]);
+  await cancelOrder(order.id,{requestId:'a'.repeat(32),version:order.version,reason:'Não existe na fábrica'},'pcp');
+  assert.equal(Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity),10);
 });
 
 import { cancelPurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../../server/purchase-orders.js';
@@ -983,12 +999,9 @@ test('quadro das buchas: aguardando matéria-prima, início parcial, retrabalho 
   assert.equal((await act(byQuantity(100),1,'5c',{action:'report',approved:100,scrap:0,waiting:0})).order.status,'completed');
   assert.equal((await act(byQuantity(3),1,'5d',{action:'report',approved:3,scrap:0,waiting:0})).order.status,'completed');
   assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:0,recebimento:0,estoque:178,retrabalho:0});
-  // Cancelar OPs do sistema (hélices e brutos) não lista nem altera OP de bucha, nem os lotes separados dela.
-  const bruto=(await openBrutoOrder((await listBrutoProducts())[0].id,{quantity:6,requestId:'6a'.repeat(16)},'tela')).order;
-  const reset=await resetManualProduction({},'admin');
-  assert.deepEqual(reset.orders.map(item=>item.number),[bruto.number]);
-  await resetManualProduction({preview:false,expectedPlan:reset.planToken},'admin');
-  assert.deepEqual(await board(),{aguardando:60,usinagem:63,vulcanizacao:0,recebimento:0,estoque:178,retrabalho:0});
+  // Cancelar uma OP de bucha tira só ela da produção e não muda o estoque.
+  await cancelOrder(byQuantity(60),{requestId:'6a'.repeat(16),version:3,reason:'Duplicada'},'tela');
+  assert.deepEqual(await board(),{aguardando:60,usinagem:3,vulcanizacao:0,recebimento:0,estoque:178,retrabalho:0});
 });
 
 import { getBrutoPriorities } from '../../server/bruto-analysis.js';
@@ -1410,4 +1423,49 @@ test('hélice finalizada não volta para a sugestão até o próximo Atualizar P
   assert.deepEqual(await view(),[46,30,null,0]);
   assert.equal((await run(8192,{inTiny:true})).in_tiny,true);
   assert.deepEqual(await view(),[46,30,null,0]);
+});
+
+import { saveBuchaInventory } from '../../server/bucha-analysis.js';
+test('buchas: a baixa só começa depois do inventário completo e sai no Embuchamento, com refugo e sem as em espera',async()=>{
+  const {product,raw}=await orderFixture('COQUILHA 02');
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=5000 WHERE product_id=$1',[raw.id]);
+  let next=0;const id=()=>(++next).toString(16).padStart(32,'0');
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBuchaModels({preview:false},'pcp');
+  const rows=async()=>(await getBuchaAnalysis()).rows.sort((a,b)=>a.code.localeCompare(b.code));
+  const line=(row,quantity)=>({productId:row.product_id,version:row.stock_version,quantity}),stock=async()=>(await rows())[0].finalizada;
+  // Leva uma OP nova até o Embuchamento e registra a etapa.
+  const mount=async(quantity,{approved=quantity,scrap=0,waiting=0}={})=>{
+    const plan=await previewHeliceOrder(product.id,quantity);let {order}=await openHeliceOrder(product.id,{quantity,requestId:id(),expectedPlan:plan.planToken},'u');
+    while(order.current_stage.name!=='Embuchamento')({order}=await executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved:quantity,scrap:0,waiting:0,location:'',...(order.current_stage.name==='Estoque usinado'?{limitReason:'teste'}:{})},'u'));
+    const command={action:'report',requestId:id(),version:order.version,approved,scrap,waiting,location:waiting?'Mesa':''},result=await executeHeliceOrder(order.id,command,'u');
+    assert.equal((await executeHeliceOrder(order.id,command,'u')).idempotent,true);
+    return result;
+  };
+  assert.equal((await getBuchaAnalysis()).buchaDebit,null);
+  assert.equal((await mount(10)).order.events.at(-1).buchas,undefined);
+  assert.equal(await stock(),0);
+  const [b1,b2]=await rows();
+  await assert.rejects(saveBuchaInventory({counts:[line(b1,1000)]},'pcp'),/Falta contar: HR BH 002/);
+  await assert.rejects(saveBuchaInventory({counts:[line(b1,1.5),line(b2,0)]},'pcp'),/inteiras/);
+  await assert.rejects(saveBuchaInventory({counts:[{...line(b1,1000),version:99},line(b2,0)]},'pcp'),{code:'BUCHA_INVENTORY_STALE'});
+  assert.equal((await getBuchaAnalysis()).buchaDebit,null);
+  assert.equal((await saveBuchaInventory({counts:[line(b1,1000),line(b2,0)]},'pcp')).enabled,true);
+  assert.deepEqual([await stock(),(await getBuchaAnalysis()).buchaDebit.enabled_by],[1000,'pcp']);
+  // 350 no Embuchamento: 300 aprovadas + 20 de refugo baixam agora; as 30 em espera, só quando forem registradas.
+  const {order,child}=await mount(350,{approved:300,scrap:20,waiting:30});
+  assert.deepEqual([await stock(),order.events.at(-1).buchas.map(item=>[item.sku,item.quantity,item.previous,item.current])],[680,[['HR BH 001',320,1000,680]]]);
+  await executeHeliceOrder(child.id,{action:'release',requestId:id(),version:1},'u');
+  await executeHeliceOrder(child.id,{action:'report',requestId:id(),version:2,approved:30,scrap:0,waiting:0},'u');
+  assert.equal(await stock(),650);
+  // Gravação não baixa de novo.
+  await executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved:300,scrap:0,waiting:0},'u');
+  assert.equal(await stock(),650);
+  // Falta no sistema não barra o apontamento: fica negativo até o próximo inventário, que aceita só a bucha contada.
+  await mount(700);
+  const negative=(await rows())[0];
+  assert.deepEqual([negative.finalizada,negative.need],[-50,60]);
+  await assert.rejects(saveBuchaInventory({counts:[line((await rows())[1],0)]},'pcp'),/nada a alterar/);
+  assert.deepEqual(await saveBuchaInventory({counts:[line(negative,15)]},'pcp'),{changes:[{sku:'HR BH 001',previous:-50,current:15}],enabled:false});
+  assert.equal(await stock(),15);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='DEBIT_BUCHA'")).rows[0].total,3);
 });
