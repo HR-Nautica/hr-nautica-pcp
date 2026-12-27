@@ -35,12 +35,15 @@ test('hélice finalizada conta no estoque livre até a próxima posição do Tin
   assert.deepEqual(await coverage([{ ...done, finished_at: BEFORE }]), [-50, null, -50, 350]);
   assert.deepEqual(await coverage([{ ...done, in_tiny: true }, { ...done, status: 'cancelled' }, { ...done, kind: 'bruto' }]), [-50, null, -50, 350]);
   assert.deepEqual(await coverage([done], null), [-50, null, -50, 350]);
+  assert.deepEqual(await coverage([{ ...done, finished_at: BEFORE, not_in_tiny_at: POSITION }]), [300, null, 300, 0]);
 });
 
 test('posição do Tiny: hora da exportação no nome do arquivo', () => {
   const now = new Date('2026-12-23T00:00:00Z');
   assert.equal(exportedAt('necessidade-compra_22-12-2026-17-14-04.xlsx', now), '2026-12-22T20:14:04.000Z');
   assert.equal(exportedAt('necessidade-compra_22-12-2026-17-14-04 (1).xlsx', now), '2026-12-22T20:14:04.000Z');
+  // Arquivo renomeado: vale a data em qualquer lugar do nome, igual à tela.
+  assert.equal(exportedAt('estoque 22-12-2026-17-14-04.xlsx', now), '2026-12-22T20:14:04.000Z');
   for (const name of ['tiny.xlsx', '', null, 'x_24-12-2026-10-00-00.xlsx', 'x_45-13-2026-10-00-00.xlsx']) assert.equal(exportedAt(name, now), null);
 });
 

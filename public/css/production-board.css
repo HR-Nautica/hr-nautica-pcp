@@ -446,8 +446,23 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .load-table .ba-table td.ba-name { white-space: normal; min-width: 170px; }
 .load-table .br-link { font-size: 12px; }
 .sync-groups + .pb-warning { margin-top: 12px; }
-.pcp-drop p { margin: 6px 0 10px; }
+.pcp-checks h4 { margin: 0; font-size: 15px; }
+.pcp-check { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(251, 191, 36, .25); }
+.pcp-check p { margin: 6px 0 10px; }
+.pcp-check .table-wrap { max-height: 300px; overflow: auto; color: var(--text); }
+.pcp-check .check { margin: 12px 0 0; color: var(--text); }
+.pcp-time { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; color: var(--text); }
+.pcp-time label { margin: 0; }
+.pcp-time .check { min-height: 38px; }
+.pcp-all { display: flex; gap: 8px; margin-bottom: 8px; }
+.pcp-all button { min-height: 30px; padding: 0 10px; font-size: 12px; }
+.pcp-posted { display: flex; gap: 16px; }
+.pcp-posted label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); white-space: nowrap; }
+.pcp-posted input { width: auto; min-height: 0; margin: 0; }
+.bu-debit-off { margin: 0 0 12px; }
+.ba-conflicts { margin-bottom: 12px; }
+.ba-conflicts summary { cursor: pointer; }
+.ba-conflicts ul { margin: 8px 0 0; padding-left: 18px; color: var(--text); }
 .pcp-drop summary { cursor: pointer; }
-.pcp-drop .table-wrap { max-height: 300px; margin-top: 8px; overflow: auto; color: var(--text); }
+.pcp-drop .table-wrap { margin-top: 8px; }
 .pcp-drop .pcp-table .pcp-short { font-size: 12px; }
-.pcp-drop .check { margin: 12px 0 0; color: var(--text); }

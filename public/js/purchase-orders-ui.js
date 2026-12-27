@@ -3,7 +3,7 @@
 
 const poPieces = value => value === null || value === undefined ? '—' : Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
 const poMonths = value => value === null || value === undefined ? 'sem média' : Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const poStatuses = { open: 'Aberta', partial: 'Recebida em parte', received: 'Recebida', cancelled: 'Cancelada' };
+const poStatuses = { open: 'Aberta', partial: 'Recebida em parte', received: 'Recebida', closed: 'Encerrada com saldo', cancelled: 'Cancelada' };
 const poRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 
 async function downloadPurchaseOrder(order) {
@@ -155,8 +155,8 @@ const poAge = days => days <= 0 ? 'hoje' : days === 1 ? 'há 1 dia' : 'há ' + d
 function poTotals(order) {
   const sum = key => Math.round(order.lines.reduce((total, line) => total + line[key], 0) * 1000) / 1000;
   const ordered = sum('quantity'), received = sum('received_quantity');
-  // Cancelada não tem nada a receber.
-  return { ordered, received, pending: poIsOpen(order) ? Math.round((ordered - received) * 1000) / 1000 : 0 };
+  // Cancelada ou encerrada não tem nada a receber. Um item que veio a mais não abate o pendente de outro.
+  return { ordered, received, pending: poIsOpen(order) ? Math.round(order.lines.reduce((total, line) => total + Math.max(0, poPending(line)), 0) * 1000) / 1000 : 0 };
 }
 const poUses = (order, line) => order.kind === 'latao' ? (line.buchas ?? []).map(item => item.code) : line.used_by ?? [];
 const poSearchText = order => poText([order.number, order.supplier.name, order.notes, order.created_by, order.kind === 'latao' ? 'latão' : 'bruto',
@@ -180,7 +180,7 @@ function poRowMarkup(order) {
     <td class="po-supplier" title="${escapeHtml(order.supplier.name)}">${escapeHtml(order.supplier.name)}<small>${latao ? 'Latão' : 'Bruto'}</small></td>
     <td class="stock-number">${poAmount(order, totals.ordered)}${totals.received > 0 ? `<small>recebido ${poAmount(order, totals.received)}${percent < 100 ? ` (${percent}%)` : ''}</small>` : ''}</td>
     <td class="stock-number"><strong>${totals.pending > 0 ? poAmount(order, totals.pending) : '—'}</strong></td>
-    <td><span class="badge ${order.status === 'received' ? 'ok' : order.status === 'cancelled' ? '' : 'warn'}">${poStatuses[order.status] ?? escapeHtml(order.status)}</span>${last ? `<small class="po-last" title="Último recebimento: ${escapeHtml(last.actor)}, ${poDateTime(last.at)}">${last.invoice ? 'NF ' + escapeHtml(last.invoice) + '<br>' : ''}${poDateTime(last.at)}<br>por ${escapeHtml(last.actor)}</small>` : ''}</td>
+    <td><span class="badge ${order.status === 'received' ? 'ok' : ['cancelled', 'closed'].includes(order.status) ? '' : 'warn'}">${poStatuses[order.status] ?? escapeHtml(order.status)}</span>${last ? `<small class="po-last" title="Último recebimento: ${escapeHtml(last.actor)}, ${poDateTime(last.at)}">${last.invoice ? 'NF ' + escapeHtml(last.invoice) + '<br>' : ''}${poDateTime(last.at)}<br>por ${escapeHtml(last.actor)}</small>` : ''}</td>
     <td class="po-actions">${open ? `<button type="button" data-po-receive="${order.id}">${latao ? 'Dar entrada' : 'Receber'}</button>` : ''}<button type="button" class="secondary" data-po-export="${order.id}" aria-label="Exportar ${escapeHtml(order.number)} em Excel">Excel</button></td>
   </tr>${expanded ? `<tr class="po-detail"><td colspan="7">${poDetailMarkup(order)}</td></tr>` : ''}`;
 }
@@ -190,16 +190,17 @@ function poDetailMarkup(order) {
   const history = [`<li><strong>Gerada</strong> por ${escapeHtml(order.created_by)} em ${poDateTime(order.created_at)}</li>`,
     ...(order.events ?? []).map(event => event.action === 'receive'
       ? `<li><strong>Recebida</strong> por ${escapeHtml(event.actor)} em ${poDateTime(event.at)}${event.invoice ? ' · NF ' + escapeHtml(event.invoice) : ''} · ${latao ? event.lines?.length > 1 ? escapeHtml(event.lines.map(line => line.sku + ': ' + poMeters(line.meters)).join(', ')) : poMeters(event.meters)
-        : escapeHtml((event.credits ?? []).map(credit => credit.sku + ': ' + poPieces(credit.quantity) + ' pç').join(', '))}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>`
+        : escapeHtml((event.credits ?? []).map(credit => credit.sku + ': ' + poPieces(credit.quantity) + ' pç' + (credit.excess ? ' (' + poPieces(credit.excess) + ' a mais)' : '')).join(', '))}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>`
+      : event.action === 'close' ? `<li><strong>Saldo encerrado</strong> por ${escapeHtml(event.actor)} em ${poDateTime(event.at)} · não vem mais: ${escapeHtml(event.lines.map(line => line.sku + ' ' + poAmount(order, line.quantity)).join(', '))} · ${escapeHtml(event.notes)}</li>`
       : event.action === 'cancel' ? `<li><strong>Cancelada</strong> por ${escapeHtml(event.actor)} em ${poDateTime(event.at)}${event.notes ? ' · ' + escapeHtml(event.notes) : ''}</li>` : '')];
   return `<div class="po-detail-body"><table class="po-lines"><thead><tr><th>Item</th><th>${latao ? 'Para as buchas' : 'Hélices que usam'}</th><th>${latao ? 'Barras' : 'Quando foi comprado'}</th><th class="stock-number">Pedido</th><th class="stock-number">Recebido</th><th class="stock-number">Pendente</th></tr></thead><tbody>
       ${order.lines.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong>${line.description && line.description !== line.sku ? `<small>${escapeHtml(line.description)}</small>` : ''}</td>
         <td>${escapeHtml(poUses(order, line).join(', ')) || '—'}</td>
         <td>${latao ? escapeHtml(line.bar_note) : line.stock === null || line.stock === undefined ? '—' : `Estoque ${poPieces(line.stock)} · média ${poPieces(line.monthly)}/mês · cobertura ${line.coverage === null || line.coverage === undefined ? '—' : poMonths(line.coverage) + ' m'}`}</td>
-        <td class="stock-number">${poAmount(order, line.quantity)}</td><td class="stock-number">${poAmount(order, line.received_quantity)}</td><td class="stock-number">${open ? poAmount(order, poPending(line)) : '—'}</td></tr>`).join('')}
+        <td class="stock-number">${poAmount(order, line.quantity)}</td><td class="stock-number">${poAmount(order, line.received_quantity)}</td><td class="stock-number">${open ? poAmount(order, Math.max(0, poPending(line))) : '—'}</td></tr>`).join('')}
     </tbody></table>
     <div class="po-detail-side">${order.notes ? `<p><strong>Observação:</strong> ${escapeHtml(order.notes)}</p>` : ''}<ul>${history.join('')}</ul>
-      ${order.status === 'open' ? `<button type="button" class="secondary" data-po-cancel="${order.id}">Cancelar OC</button>` : ''}</div></div>`;
+      ${order.status === 'open' ? `<button type="button" class="secondary" data-po-cancel="${order.id}">Cancelar OC</button>` : order.status === 'partial' ? `<button type="button" class="secondary" data-po-close="${order.id}" title="O que falta não vem mais: a OC sai de Em aberto">Encerrar saldo</button>` : ''}</div></div>`;
 }
 
 async function renderPurchaseOrders() {
@@ -225,7 +226,7 @@ async function renderPurchaseOrders() {
       ${stat('Mais antiga em aberto', oldest ? poAge(poDays(oldest.created_at)) : '—', oldest ? escapeHtml(oldest.number + ' · ' + oldest.supplier.name) : 'Nada pendente')}
     </section>
     <section class="card po-list"><div class="po-toolbar"><label class="po-search">Buscar<input id="po-search" type="search" placeholder="OC, item, fornecedor, hélice, bucha ou nota fiscal" autocomplete="off"></label>
-      <label>Situação<select id="po-status"><option value="open">Em aberto</option><option value="received">Recebidas</option><option value="cancelled">Canceladas</option><option value="">Todas</option></select></label>
+      <label>Situação<select id="po-status"><option value="open">Em aberto</option><option value="received">Recebidas</option><option value="closed">Encerradas com saldo</option><option value="cancelled">Canceladas</option><option value="">Todas</option></select></label>
       <label>Material<select id="po-kind"><option value="">Todos</option><option value="bruto">Brutos</option><option value="latao">Latão</option></select></label>
       <span class="po-count" id="po-count" role="status" aria-live="polite"></span></div>
       <div class="table-wrap ba-table-wrap"><table class="ba-table"><thead><tr id="po-head"></tr></thead><tbody id="po-rows"></tbody></table></div></section>`;
@@ -266,6 +267,7 @@ async function renderPurchaseOrders() {
     const button = event.target.closest('button');
     if (button?.dataset.poExport) return void downloadPurchaseOrder(find(button.dataset.poExport)).catch(error => notify(error.message, true));
     if (button?.dataset.poReceive) { const order = find(button.dataset.poReceive); return void (order.kind === 'latao' ? openLataoReceive(order) : openPurchaseReceive(order)); }
+    if (button?.dataset.poClose) return void closePurchase(find(button.dataset.poClose));
     if (button?.dataset.poCancel) return void cancelPurchase(find(button.dataset.poCancel));
     const id = button?.dataset.poToggle ?? event.target.closest('[data-po-row]')?.dataset.poRow;
     if (id && !String(getSelection())) toggle(id);
@@ -280,20 +282,38 @@ async function cancelPurchase(order) {
   catch (error) { notify(error.message, true); }
 }
 
+// O que falta não vem mais: deixa de contar como em pedido. O estoque não muda.
+function closePurchase(order) {
+  const pending = order.lines.filter(line => poPending(line) > 0);
+  openModal(`Encerrar saldo · ${order.number}`, 'COMPRAS', `<p>Não vem mais: <strong>${escapeHtml(pending.map(line => line.sku + ' ' + poAmount(order, poPending(line))).join(', '))}</strong>. O que já foi recebido continua no estoque, e a necessidade volta a considerar o que falta.</p>
+    <label>Motivo<input name="reason" maxlength="300" required autocomplete="off"></label>`, async form => {
+    const reason = String(form.get('reason') ?? '').trim();
+    if (!reason) throw new Error('Informe o motivo.');
+    await request(`/api/catalog/purchase-orders/${order.id}/close`, { method: 'POST', body: JSON.stringify({ version: order.version, reason }) });
+  });
+  $('modal-save').textContent = 'Encerrar saldo';
+  $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });
+}
+// Veio mais que o pedido: confirma antes. null = desistiu.
+function poExcess(lines) {
+  const more = lines.filter(line => line.extra > 0);
+  return more.length ? confirm('Chegou mais que o pendente: ' + more.map(line => line.sku + ' ' + line.text + ' a mais').join(', ') + '. Dar entrada em tudo?') || null : false;
+}
+
 function openPurchaseReceive(order) {
   const requestId = poRequestId();
   const pending = order.lines.filter(line => line.quantity > line.received_quantity);
   openModal(`Receber ${order.number}`, 'COMPRAS', `<p>${escapeHtml(order.supplier.name)} · informe as peças que chegaram. Elas entram no estoque físico do bruto.</p>
     <div class="table-wrap"><table class="ba-table"><thead><tr><th>Bruto</th><th class="stock-number">Pendente</th><th class="stock-number">Recebido agora</th></tr></thead><tbody>
     ${pending.map(line => `<tr><td><strong>${escapeHtml(line.sku)}</strong></td><td class="stock-number">${poPieces(line.quantity - line.received_quantity)}</td>
-      <td class="stock-number"><input class="po-qty" type="number" name="qty:${escapeHtml(line.product_id)}" min="0" max="${line.quantity - line.received_quantity}" step="1" value="${line.quantity - line.received_quantity}" aria-label="Recebido de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
+      <td class="stock-number"><input class="po-qty" type="number" name="qty:${escapeHtml(line.product_id)}" min="0" step="1" value="${line.quantity - line.received_quantity}" aria-label="Recebido de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
     </tbody></table></div><label>Observação (nota fiscal, data de chegada)<input name="notes" maxlength="500"></label>${poActorNote()}`, async form => {
     const lines = pending.map(line => ({ productId: line.product_id, quantity: Number(form.get('qty:' + line.product_id)) }));
-    if (lines.some((line, index) => !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > pending[index].quantity - pending[index].received_quantity)) {
-      throw new Error('Informe quantidades inteiras entre zero e o pendente.');
-    }
+    if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) throw new Error('Informe quantidades inteiras, zero ou mais.');
     if (!lines.some(line => line.quantity > 0)) throw new Error('Informe a quantidade recebida de ao menos um item.');
-    await request(`/api/catalog/purchase-orders/${order.id}/receive`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, lines, notes: form.get('notes') }) });
+    const confirmExcess = poExcess(lines.map((line, index) => { const extra = line.quantity - poPending(pending[index]); return { sku: pending[index].sku, extra, text: poPieces(extra) + ' pç' }; }));
+    if (confirmExcess === null) throw new Error('Confira a quantidade recebida.');
+    await request(`/api/catalog/purchase-orders/${order.id}/receive`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, confirmExcess, lines, notes: form.get('notes') }) });
   });
 }
 
@@ -334,15 +354,17 @@ function openLataoReceive(order) {
   openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
     <div class="table-wrap"><table class="ba-table la-list"><thead><tr><th>Latão</th><th class="stock-number">Pendente</th><th class="stock-number">Metros que chegaram</th></tr></thead><tbody>
     ${pending.map((line, index) => `<tr><td><strong>${escapeHtml(line.sku)}</strong><small>${escapeHtml(line.description)} · ${escapeHtml(line.bar_note)}</small></td><td class="stock-number">${poMeters(poPending(line))}</td>
-      <td class="stock-number"><input class="po-qty" name="meters:${index}" type="number" min="0" max="${poPending(line)}" step="any" value="${poPending(line)}" aria-label="Metros que chegaram de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
+      <td class="stock-number"><input class="po-qty" name="meters:${index}" type="number" min="0" step="any" value="${poPending(line)}" aria-label="Metros que chegaram de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
     </tbody></table></div><label>Observação (opcional)<input name="notes" maxlength="500"></label>
     <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.${pending.length > 1 ? ' Use zero no latão que não veio nesta nota.' : ''}</p>${poActorNote()}`, async form => {
     const invoice = String(form.get('invoice') ?? '').trim(), lines = pending.map((line, index) => ({ diameter: line.diameter, meters: Number(form.get('meters:' + index)) }));
     if (!invoice) throw new Error('Informe o número da nota fiscal.');
-    const wrong = lines.findIndex((line, index) => !Number.isFinite(line.meters) || line.meters < 0 || line.meters > poPending(pending[index]));
-    if (wrong >= 0) throw new Error(pending[wrong].sku + ': informe os metros que chegaram, até ' + poMeters(poPending(pending[wrong])) + '.');
+    const wrong = lines.findIndex(line => !Number.isFinite(line.meters) || line.meters < 0);
+    if (wrong >= 0) throw new Error(pending[wrong].sku + ': informe os metros que chegaram, zero ou mais.');
     if (!lines.some(line => line.meters > 0)) throw new Error('Informe os metros que chegaram de ao menos um latão.');
-    await request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, lines: lines.filter(line => line.meters > 0), invoice, notes: form.get('notes') }) });
+    const confirmExcess = poExcess(lines.map((line, index) => { const extra = Math.round((line.meters - poPending(pending[index])) * 1000) / 1000; return { sku: pending[index].sku, extra, text: poMeters(extra) }; }));
+    if (confirmExcess === null) throw new Error('Confira os metros recebidos.');
+    await request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, confirmExcess, lines: lines.filter(line => line.meters > 0), invoice, notes: form.get('notes') }) });
   });
   $('modal-save').textContent = 'Dar entrada';
   $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });

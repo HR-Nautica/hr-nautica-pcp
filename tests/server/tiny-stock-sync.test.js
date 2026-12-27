@@ -43,6 +43,14 @@ test('vendidos incompletos: avisa quando o vendido some sem o estoque baixar',()
  assert.equal(salesDrop([...many,...rest,change('J',50,50,40,40)]),null);
  assert.equal(salesDrop([...many.slice(1),...rest]),null);
 });
+test('falta que some pede confirmação mesmo com pouca perda; peça lançada entra na conta da entrega',()=>{
+ // Auditoria, A6: 1 hélice com 280 de 579 peças.
+ const drop=salesDrop([change('A',50,50,280,0),change('B',500,500,299,299)]);
+ assert.deepEqual([drop.incomplete,drop.lost_pieces,drop.items.map(item=>item.sku)],[false,280,['A']]);
+ // 40 prontas entraram no Tiny e 40 vendidas saíram: o físico não mudou, mas houve entrega.
+ const item={...change('A',50,50,40,0),productId:'a'};
+ assert.equal(salesDrop([item]).lost_pieces,40);assert.equal(salesDrop([item],new Map([['a',40]])),null);
+});
 test('vendidos: entrega, venda nova e primeira carga não pedem confirmação',()=>{
  // As 140 vendidas saíram do estoque.
  assert.equal(salesDrop([change('A',200,60,140,0)]),null);

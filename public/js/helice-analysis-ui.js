@@ -7,7 +7,7 @@ async function showPcpPosition(soldTip) {
   try {
     const { lastUpdate } = await request('/api/catalog/stock/last-update?scope=helices');
     if (!lastUpdate) show('Estoque e vendidos ainda não foram enviados: use Atualizar PCP.', 'warn');
-    else show(`Estoque${lastUpdate.salesFileName ? ' e vendidos' : ''} de ${pcpDateTime(lastUpdate.updatedAt)}, por ${lastUpdate.username}.`, '');
+    else show(`Estoque${lastUpdate.salesFileName ? ' e vendidos' : ''}: ${pcpPosition(lastUpdate)}, por ${lastUpdate.username}.`, '');
   } catch { show('Não foi possível consultar a data das planilhas.', 'warn'); }
 }
 

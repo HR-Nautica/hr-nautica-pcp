@@ -75,7 +75,7 @@ O sistema está em produção **sem usuários ativos**; o responsável valida ca
 1. Partir da `main` atualizada (`git pull`) e implementar a mudança com diff mínimo.
 2. Rodar `npm run test:ci` e `npm run build` localmente (e testes de domínio quando aplicável). Se falhar, corrigir antes de publicar — nunca publicar com teste vermelho.
 3. A `main` é protegida (exige PR, 0 aprovações): criar branch `claude/<assunto>`, commit com mensagem clara em português, `git push -u origin <branch>`, `gh pr create` e `gh pr merge --merge --delete-branch` imediatamente. Não alterar a proteção da branch.
-4. O merge dispara no GitHub Actions o `test` e, se passar, o `deploy` (com rollback automático se o health check não confirmar o SHA).
+4. O merge dispara no GitHub Actions o `test` e o `database` (`npm run product-catalog:test:integration` em PostgreSQL 17 descartável) e, se os dois passarem, o `deploy` (com rollback automático se o health check não confirmar o SHA).
 5. Acompanhar a execução até o fim e reportar: commit/SHA, resultado de `test` e `deploy`, e o que o responsável deve conferir na tela.
 
 Quando houver usuários ativos, esta seção deve ser revista (merge manual após revisão humana).

@@ -169,3 +169,16 @@ Pedido do responsável: prever a entrada da hélice pela produção mensal de ca
 - **Podem esperar**: a conta do Colocar OP ao contrário, estoque livre + em produção − média × meses, a partir de 10 peças. O excesso sai primeiro dos lotes mais no começo do roteiro. Hélice sem saldo ou sem média informada fica de fora. É só informação: não muda OP, prioridade nem sugestão.
 - Peças já feitas de um lote ainda não registrado não são conhecidas: a etapa atual conta desde o início. Brutos têm data de chegada ao Estoque bruto.
 - Aparece no quadro, na Análise de Hélices (texto da produção e coluna opcional **Entrada prevista**), na lista e na tela da OP.
+
+## Vínculo hélice → bruto (27/12/2026)
+
+Autorizado a partir da auditoria do PCP (`server/sku-links.js`).
+
+- **Um vínculo por hélice**: bruto ativo da BOM; sem ele, a aba Cobertura carregada; sem ela, a carga inicial. Antes os três somavam, e trocar o bruto fazia os dois serem produzidos. Se BOM e planilha divergem, a Análise de Brutos lista as hélices e vale a BOM.
+- **SKU trocado** segue `master_item_sku_history`: média, bruto e bucha da planilha valem para o SKU novo (também na baixa do Embuchamento).
+- **Hélice inativa** sai da necessidade de brutos e buchas. Só entra "sem cadastro" o SKU que nunca existiu em Produtos.
+
+## OC recebida em parte e excedente (27/12/2026)
+
+- **Encerrar saldo** (detalhe da OC recebida em parte, brutos e latão): exige motivo; situação "Encerrada com saldo" e `CLOSE_PO` no `audit_log`. O pendente deixa de contar em pedido; o estoque não muda. Sem recebimento, usar Cancelar OC.
+- **Chegou mais que o pedido**: a tela confirma e dá entrada em tudo; sem a confirmação o servidor recusa (`PO_EXCESS`).

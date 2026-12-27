@@ -122,7 +122,8 @@ test("ativacao de homologacao fixa IP, banco, rede e verifica HTTP e SHA", async
 test("workflow faz deploy por SHA em runner interno somente apos testes", async () => {
   const workflow = await read("workflow");
   assert.match(workflow, /push:\s*\n\s+branches: \[main\]/);
-  assert.match(workflow, /needs: test/);
+  assert.match(workflow, /needs: \[test, database\]/);
+  assert.match(workflow, /database:[\s\S]*npm run product-catalog:test:integration[\s\S]*deploy:/);
   assert.match(workflow, /self-hosted, linux, x64, hr-nautica-production/);
   assert.match(workflow, /APP_COMMIT_SHA="\$RELEASE_SHA"/);
   assert.match(workflow, /--tag "hr-nautica-pcp:\$RELEASE_SHA"/);

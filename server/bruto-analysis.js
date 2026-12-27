@@ -7,6 +7,7 @@ import { readHeliceOrders } from './helice-order-store.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { BRUTO_MODEL_CODES } from './production-stages.js';
 import { buildLigaPlan, readLiga } from './liga-stock.js';
+import { followHelices, linkBrutos, readSkuNames } from './sku-links.js';
 import {
   BRUTO_LOT_PREFIX, boardStageOf, brutoPriority, brutoStockIssue, compareBrutos, groupBrutos, normalizeIdentifier,
   readBrutoProducts, readImport, readOpenBrutoLots, sumAverages
@@ -221,9 +222,7 @@ export function mergePlanilhaAverages(items, planilha) {
       coverage_months: entry.coverage ?? null, suggested_op: entry.colocar_op ?? null, prio2: entry.prio2 ?? null, stock_one_quantity: entry.stock_one ?? null,
       raw_products: [], average_source: 'planilha' });
   }
-  const links = {};
-  for (const entry of planilha.helices) (links[entry.bruto_code] ??= []).push(entry.sku);
-  return { items: merged, links };
+  return { items: merged };
 }
 
 export async function readPlanilha(client) {
@@ -284,11 +283,11 @@ export async function getBrutoPriorities() {
 }
 
 export async function getBrutoAnalysis() {
-  const { context, settings, brutoLots, initial, planilha, opsImport, liga } = await readBrutoContext();
+  const { context, settings, brutoLots, initial, planilha, linkConflicts, opsImport, liga } = await readBrutoContext();
   const rows = buildBrutoRows(context);
   return {
     ...settings, rows, liga: buildLigaPlan({ rows, liga }), pendingBrutoLots: brutoLots.length, missingModels: rows.filter(row => !row.registered).length,
-    initialImport: Boolean(initial),
+    initialImport: Boolean(initial), linkConflicts,
     planilha: planilha ? { fileName: planilha.file_name, importedAt: planilha.imported_at, importedBy: planilha.imported_by, helices: planilha.helices.length, codes: planilha.codes.length } : null,
     opsImport: opsImport ? { fileName: opsImport.file_name, importedAt: opsImport.imported_at, importedBy: opsImport.imported_by, totals: opsImport.totals } : null
   };
@@ -296,10 +295,15 @@ export async function getBrutoAnalysis() {
 
 // Hélices (com as médias da planilha onde faltar Tiny) e vínculos hélice → bruto usados em toda conta de demanda de bruto.
 export async function readBrutoDemand(client, analysisItems, initial) {
-  const planilha = await readPlanilha(client), { items, links } = mergePlanilhaAverages(analysisItems, planilha);
-  const bruteLinks = { ...(initial?.brute_links ?? {}) };
-  for (const [code, skus] of Object.entries(links)) bruteLinks[code] = [...new Set([...(bruteLinks[code] ?? []), ...skus])];
-  return { items, bruteLinks, planilha };
+  const planilha = await readPlanilha(client), first = Object.entries(initial?.brute_links ?? {}).flatMap(([code, skus]) => skus.map(sku => ({ sku, bruto_code: code })));
+  const names = await readSkuNames(client, [...(planilha?.helices ?? []), ...first].flatMap(entry => [entry.sku, entry.bruto_code]));
+  const follow = entries => followHelices(names, entries).map(entry => ({ ...entry, bruto_code: normalizeIdentifier(names.current(entry.bruto_code)) }));
+  const sheet = planilha && { ...planilha, helices: follow(planilha.helices), codes: planilha.codes.map(code => normalizeIdentifier(names.current(code))) };
+  const { items } = mergePlanilhaAverages(analysisItems, sheet), initialLinks = {};
+  for (const entry of follow(first)) (initialLinks[entry.bruto_code] ??= []).push(entry.sku);
+  const activeBrutos = new Set((await client.query("SELECT id FROM public.master_items WHERE item_type='Hélice bruta' AND status='active'")).rows.map(row => row.id));
+  const { links: bruteLinks, conflicts } = linkBrutos({ items, sheet: sheet?.helices, initial: initialLinks, activeBrutos });
+  return { items, bruteLinks, linkConflicts: conflicts, planilha: sheet, initialCodes: Object.keys(initial?.brute_links ?? {}).map(code => normalizeIdentifier(names.current(code))) };
 }
 async function readBrutoContext() {
   const analysis = await getHeliceAnalysis();
@@ -310,11 +314,11 @@ async function readBrutoContext() {
     const brutoLots = await readOpenBrutoLots(client);
     const brutoProducts = await readBrutoProducts(client);
     const initial = await readImport(client), opsImport = await readOpsImport(client);
-    const { items, bruteLinks, planilha } = await readBrutoDemand(client, analysis.items, initial);
-    const codes = [...(planilha?.codes ?? []), ...Object.keys(initial?.brute_links ?? {}), ...(opsImport?.codes ?? [])];
+    const { items, bruteLinks, linkConflicts, planilha, initialCodes } = await readBrutoDemand(client, analysis.items, initial);
+    const codes = [...(planilha?.codes ?? []), ...initialCodes, ...(opsImport?.codes ?? [])];
     const onOrder = await readOnOrder(client);
     const hiddenCodes = new Set((await client.query("SELECT primary_sku_normalized FROM public.master_items WHERE status='inactive' AND item_type='Hélice bruta' AND source_metadata->>'hiddenWhenInactive'='true'")).rows.map(row => row.primary_sku_normalized));
-    return { settings, brutoLots, initial, planilha, opsImport, liga: await readLiga(client),
+    return { settings, brutoLots, initial, planilha, linkConflicts, opsImport, liga: await readLiga(client),
       context: { items, orders, brutoLots, brutoProducts, bruteLinks, codes, onOrder, hiddenCodes, targetMonths: settings.parameters.targetMonths } };
   });
 }

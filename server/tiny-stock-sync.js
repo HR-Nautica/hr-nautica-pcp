@@ -5,6 +5,7 @@ import { CatalogError } from './product-catalog.js';
 import { TINY_STOCK_METRICS, attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
 import { salesDrop } from './sales-drop.js';
+import { keepOutsideTiny, readPosting } from './tiny-posting.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
 import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
 
@@ -99,17 +100,37 @@ export function identifyPcpFiles(files) {
 
 export async function getLastTinyStockUpdate(scope = 'all') {
   if (!TINY_SCOPES.includes(scope)) throw new CatalogError('Família de sincronização inválida.');
-  return withConnection(async client => (await client.query(`SELECT imported_by AS username,imported_at AS "updatedAt",source_name AS "fileName",result->>'salesFileName' AS "salesFileName",item_count AS count
+  const last = await withConnection(async client => (await client.query(`SELECT imported_by AS username,imported_at AS "updatedAt",source_name AS "fileName",result->>'salesFileName' AS "salesFileName",item_count AS count,result->>'position' AS position
     FROM public.product_catalog_imports WHERE source_schema='tiny_stock_v1' AND status='completed' AND item_count>0
       AND ($1='all' OR COALESCE(result->>'scope','all') IN ('all',$1)) ORDER BY imported_at DESC,id DESC LIMIT 1`, [scope])).rows[0] || null);
+  // `position`: de quando é o saldo; o envio pode ter sido depois.
+  return last && { ...last, position: last.position ?? exportedAt(last.fileName, new Date(last.updatedAt)) };
 }
 
 // O Tiny põe a hora da exportação no nome do arquivo (necessidade-compra_22-12-2026-17-14-04.xlsx). O físico é daquele momento, não do envio:
 // o que ficou pronto entre os dois ainda não está nele. Nome sem data, ou com data futura, vale a hora do envio.
 export function exportedAt(fileName, now = new Date()) {
-  const [, day, month, year, hour, minute, second] = /_(\d{2})-(\d{2})-(\d{4})-(\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(String(fileName ?? '')) ?? [];
+  const [, day, month, year, hour, minute, second] = /(?:^|\D)(\d{2})-(\d{2})-(\d{4})-(\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(String(fileName ?? '')) ?? [];
   const at = year ? new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}-03:00`) : null;
   return at && !Number.isNaN(at.getTime()) && at <= now ? at.toISOString() : null;
+}
+// Nome sem data: vale a hora informada na tela (a do arquivo no computador, que a pessoa pode corrigir).
+function positionOf(fileName, informed, required) {
+  const named = exportedAt(fileName);
+  if (!named && required && !informed) throw new CatalogError(`${fileName}: o nome não traz a data da exportação. Informe quando a planilha foi exportada.`, 'TINY_EXPORT_TIME', 422);
+  if (named || !informed) return named;
+  const at = new Date(typeof informed === 'string' ? informed : NaN), time = at.getTime();
+  // Folga de 5 minutos para o relógio do computador adiantado.
+  if (Number.isNaN(time) || time > Date.now() + 300000 || time < Date.parse('2020-01-01')) throw new CatalogError('Informe a data e a hora em que a planilha foi exportada, sem passar de agora.', 'TINY_EXPORT_TIME');
+  return at.toISOString();
+}
+// Planilha mais antiga que a posição já gravada: volta o saldo no tempo e apaga inventário feito depois (auditoria de 27/12/2026, A5).
+function olderSheets({ position, salesPosition, changes, balances, lastSales }) {
+  const newer = position ? changes.filter(item => item.fields.includes('physical_quantity') && balances.get(item.productId)?.source_position_at > new Date(position)) : [];
+  const stock = newer.length ? { position, until: new Date(Math.max(...newer.map(item => balances.get(item.productId).source_position_at.getTime()))).toISOString(), count: newer.length, skus: newer.slice(0, 5).map(item => item.sku) } : null;
+  const previous = lastSales && (lastSales.position ?? exportedAt(lastSales.file, new Date(lastSales.at)));
+  const sales = salesPosition && previous && Date.parse(previous) > Date.parse(salesPosition) ? { position: salesPosition, until: previous } : null;
+  return stock || sales ? { stock, sales } : null;
 }
 
 // Suprimentos recebem sempre físico e vendido (decisão do responsável em 23/12/2026); a seleção por produto vale para hélices, brutos e buchas.
@@ -120,7 +141,7 @@ const same = (a, b) => a !== null && a !== undefined && b !== null && b !== unde
 const isRepeated = item => !HELICE_LINE_TYPES.includes(item.itemType) && same(item.previous, item.current) && same(item.previousMetrics.expected_outgoing_quantity, item.metrics.expected_outgoing_quantity);
 
 // Sem `sales`, o vendido anterior é preservado; a tela sempre envia as duas planilhas.
-export async function syncTinyStock(buffer, { actor, fileName, requestId, preview = false, expectedPlan, scope = 'all', sales = null, salesFileName = null, confirmSalesDrop = false }) {
+export async function syncTinyStock(buffer, { actor, fileName, requestId, preview = false, expectedPlan, scope = 'all', sales = null, salesFileName = null, confirmSalesDrop = false, confirmOlder = false, stockAt = null, salesAt = null, requireExportTime = false, posted = null }) {
   if (!TINY_SCOPES.includes(scope)) throw new CatalogError('Família de sincronização inválida.');
   if (!/^[0-9a-f]{32}$/i.test(String(requestId || ''))) throw new CatalogError('Identificador de sincronização inválido.');
   const stockItems = parseTinyStock(buffer), sold = sales ? parseSales(sales) : null;
@@ -130,19 +151,20 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
   const stockBySku = new Map(stockItems.map(item => [skuKey(item.sku), item]));
   const soldBySku = new Map((sold?.items ?? []).map(item => [skuKey(item.sku), item]));
   const stockName = String(fileName || 'estoque-tiny.xlsx').slice(0, 300), soldName = sales ? String(salesFileName || 'vendas.xls').slice(0, 300) : null;
+  const position = positionOf(stockName, stockAt, requireExportTime), salesPosition = soldName ? positionOf(soldName, salesAt, requireExportTime) : null;
   return transaction(async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('tiny-stock-sync'))");
     await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
     const previous = (await client.query('SELECT result,imported_by,imported_at,source_name,item_count FROM public.product_catalog_imports WHERE checksum=$1', [checksum])).rows[0];
     if (previous) return { ...previous.result, idempotent: true, lastUpdate: { username: previous.imported_by, updatedAt: previous.imported_at, fileName: previous.source_name, salesFileName: previous.result.salesFileName ?? null, count: previous.item_count } };
-    const result = { updated: 0, disabled: 0, inactive: 0, unknown: [], changes: [], disabledItems: [], inactiveItems: [], checksum, fileChecksum, requestId,
+    const result = { updated: 0, disabled: 0, inactive: 0, unknown: [], changes: [], disabledItems: [], inactiveItems: [], checksum, fileChecksum, requestId, ...(position ? { position } : {}), ...(salesPosition ? { salesPosition } : {}),
       ...(sales ? { fileName: stockName, salesFileName: soldName, salesChecksum, unknownSales: sold.withoutSku, ignoredSales: [], missingStock: [] } : {}), ...(scope === 'all' ? {} : { scope, outOfScope: 0 }) };
     // Com a planilha de vendidos, todo o cadastro é conferido: quem não vendeu volta a zero.
     const catalog = (await client.query(`SELECT id,primary_sku,primary_sku_normalized,description,version,tiny_import_enabled,source_metadata,status,item_type,family
       FROM public.master_items WHERE $2 OR primary_sku_normalized=ANY($1::text[]) ORDER BY id FOR UPDATE`, [[...stockBySku.keys()], Boolean(sales)])).rows;
     await attachTinyStockMetrics(client, catalog);
     const bySku = new Map(catalog.map(product => [product.primary_sku_normalized, product]));
-    const balances = new Map((await client.query('SELECT product_id,physical_quantity,version FROM public.product_stock_balances WHERE product_id=ANY($1::uuid[]) ORDER BY product_id FOR UPDATE', [catalog.map(product => product.id)])).rows.map(row => [row.product_id, row]));
+    const balances = new Map((await client.query('SELECT product_id,physical_quantity,version,source_position_at FROM public.product_stock_balances WHERE product_id=ANY($1::uuid[]) ORDER BY product_id FOR UPDATE', [catalog.map(product => product.id)])).rows.map(row => [row.product_id, row]));
     for (const key of new Set([...stockBySku.keys(), ...soldBySku.keys(), ...(sales ? bySku.keys() : [])])) {
       const stock = stockBySku.get(key), sale = soldBySku.get(key), product = bySku.get(key), listed = Boolean(stock || sale);
       if (!product) {
@@ -183,21 +205,36 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
         .map(product => [product.primary_sku, parsed.get(product.primary_sku_normalized)]));
       result.supplyAverages = averages ? Object.keys(averages).length : null;
     }
-    const drop = sales ? salesDrop(result.changes) : null;
+    const at = position ?? new Date().toISOString(), physical = result.changes.filter(item => item.fields.includes('physical_quantity'));
+    const lastSales = salesPosition ? (await client.query(`SELECT result->>'salesPosition' AS position,result->>'salesFileName' AS file,imported_at AS at FROM public.product_catalog_imports
+      WHERE source_schema='tiny_stock_v1' AND status='completed' AND item_count>0 AND result->>'salesFileName' IS NOT NULL ORDER BY imported_at DESC,id DESC LIMIT 1`)).rows[0] : null;
+    const older = olderSheets({ position, salesPosition, changes: result.changes, balances, lastSales });
+    if (older) result.older = older;
+    const posting = await readPosting(client, physical.map(item => ({ productId: item.productId, sku: bySku.get(skuKey(item.sku)).primary_sku, description: item.description, itemType: item.itemType, from: balances.get(item.productId)?.source_position_at ?? null, to: at })));
+    if (posting.rows.length) result.posting = posting.rows;
+    const entering = new Map();
+    for (const row of posting.rows) entering.set(row.product_id, (entering.get(row.product_id) ?? 0) + row.quantity);
+    const drop = sales ? salesDrop(result.changes, entering) : null;
     if (drop) result.salesDrop = drop;
     result.planChecksum = hash(JSON.stringify(result));
     if (preview) return { ...result, preview: true };
     if (expectedPlan && expectedPlan !== result.planChecksum) throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.', 'TINY_PREVIEW_STALE', 409);
+    if (older && confirmOlder !== true) throw new CatalogError('A planilha é mais antiga que o saldo já gravado. Confira e marque a confirmação antes de gravar.', 'OLDER_SHEET_CONFIRM', 422);
+    if (posting.rows.some(row => typeof posted?.[row.key] !== 'boolean')) throw new CatalogError('Informe se as peças prontas e os recebidos já foram lançados no Tiny.', 'TINY_POSTING_REQUIRED', 422);
     if (drop && confirmSalesDrop !== true) throw new CatalogError('A planilha de vendidos parece incompleta. Confira e marque a confirmação antes de gravar.', 'SALES_DROP_CONFIRM', 422);
     if (drop) result.salesDropConfirmed = true;
-    const physical = result.changes.filter(item => item.fields.includes('physical_quantity'));
+    if (older) result.olderConfirmed = true;
+    if (posting.rows.length) result.posting = posting.rows.map(row => ({ ...row, in_tiny: posted[row.key] }));
+    result.position = at;
     if (physical.length) {
-      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) SELECT id,quantity,'tiny_import',COALESCE($4::timestamptz,clock_timestamp()),$3 FROM unnest($1::uuid[],$2::numeric[]) AS line(id,quantity) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [physical.map(item => item.productId), physical.map(item => item.current), actor, exportedAt(stockName)]);
+      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) SELECT id,quantity,'tiny_import',$4::timestamptz,$3 FROM unnest($1::uuid[],$2::numeric[]) AS line(id,quantity) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [physical.map(item => item.productId), physical.map(item => item.current), actor, at]);
     }
+    const kept = posting.rows.filter(row => posted[row.key] === false).map(row => row.key);
+    if (kept.length) await keepOutsideTiny(client, posting, kept, at, actor);
     const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify({ ...result, changes: result.changes.filter(item => !isRepeated(item)) })]);
     if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);
     if (units && Object.keys(units).length) await saveSupplyUnits(client, units, actor);
-    if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated };
+    if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated, position: at };
     return result;
   });
 }
