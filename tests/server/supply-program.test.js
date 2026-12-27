@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSupplyOrder, incomingBySku, parseSupplySheet, splitSupplyLines, supplyMonths, supplyNeed, supplyOrigin } from '../../server/supply-program.js';
+import { buildSupplyOrder, incomingBySku, kitOrders, parseSupplySheet, splitSupplyLines, supplyMonths, supplyNeed, supplyOrigin } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
 
 const kits = [['KIT 1', 'CABEÇOTE - RV', 'P1', 1, 7], ['KIT 1', 'JOGO - RV', 'KIT 1.', 2, null], ['SO 1', 'REPARO - RV', 'SO 1.', 1, 3]];
@@ -42,6 +42,34 @@ test('kit em pedido conta só o que as peças completam', () => {
   const list = { K: [{ sku: 'A', per_kit: 1 }, { sku: 'B', per_kit: 2 }] };
   const incoming = incomingBySku([{ sku: 'A', kit: 'K', pending: 10, stock_used: 5 }, { sku: 'B', kit: 'K', pending: 21, stock_used: 0 }, { sku: 'A', kit: null, pending: 4 }], list);
   assert.deepEqual([...incoming], [['A', 4], ['K', 10]]);
+});
+test('kit recebido em parte: o pedido continua inteiro até o Tiny mostrar kits completos', () => {
+  const kits = { K: [{ sku: 'A', per_kit: 1 }, { sku: 'B', per_kit: 1 }] }, line = (sku, pending, extra) => ({ order: 'OCS-000001', sku, kit: 'K', ordered: 100, pending, stock_used: 0, ...extra });
+  const got = (sku, quantity, hour, extra) => ({ type: 'recebido', order: 'OCS-000001', sku, kit: 'K', ordered: 100, quantity, left: 0, at: '2026-12-27T' + hour + ':00:00Z', ...extra });
+  const read = (lines, history, position = '2026-12-28T00:00:00Z') => { const [order] = kitOrders({ lines, history, kits, positions: new Map([['K', Date.parse(position)]]) }); return [order.quantity, order.done, order.possible, order.incoming]; };
+  // Chegaram 90 de A: antes a conta caía para 10 e sugeria mais 90 kits.
+  assert.deepEqual(read([line('A', 10), line('B', 100)], [got('A', 90, 10, { left: 10 })]), [100, 0, 100, 100]);
+  assert.deepEqual(read([line('B', 100)], [got('A', 10, 11), got('A', 90, 10, { left: 10 })]), [100, 0, 100, 100]);
+  // Com 60 de B fecham 60 kits: saem do pedido só quando a posição do Tiny é posterior.
+  const partial = [got('B', 60, 12, { left: 40 }), got('A', 100, 10)];
+  assert.deepEqual([read([line('B', 40)], partial), read([line('B', 40)], partial, '2026-12-27T11:00:00Z')], [[100, 60, 100, 40], [100, 60, 100, 100]]);
+  // B cancelada: nenhum kit fecha, mesmo com A em aberto.
+  const cancelled = { type: 'cancelado', order: 'OCS-000001', sku: 'B', kit: 'K', ordered: 100, pending: 100, quantity: 0, left: 0, stock_used: 0, released: [], at: '2026-12-27T13:00:00Z' };
+  assert.deepEqual(read([line('A', 10)], [cancelled, got('A', 90, 10, { left: 10 })]), [100, 0, 0, 0]);
+  assert.deepEqual([...incomingBySku([line('A', 10)], kits, { history: [cancelled] })], [['K', 0]]);
+  // Planilha: recebido antes da carga já está no Tiny; peça sem linha veio do estoque secundário. Cada número é um pedido.
+  assert.deepEqual(read([line('A', 40), line('B', 40)], []), [100, 60, 100, 40]);
+  assert.deepEqual(read([line('A', 100)], []), [100, 0, 100, 100]);
+  assert.equal(incomingBySku([line('A', 10), line('B', 100), line('A', 30, { order: '009/26', ordered: 30 })], kits).get('K'), 130);
+  // As peças que já chegaram atendem antes: dos 10 que faltam de A, nada é urgente se 90 já estão aqui e a meta de 1 mês é 80.
+  const split = splitSupplyLines([line('A', 10), line('B', 100)], [{ sku: 'K', free: 0, monthly: 80, sold: 0 }], { target_months: 3, kits }, { history: [got('A', 90, 10, { left: 10 })], positions: new Map([['K', 0]]) });
+  assert.deepEqual([...split.values()], [{ urgent: 0, stock: 10, ready: 0, extra: 0 }, { urgent: 80, stock: 20, ready: 0, extra: 0 }]);
+});
+test('kit coberto pelo estoque secundário conta como pedido até o Tiny mostrar', () => {
+  const at = '2026-12-27T12:00:00Z', program = parseSupplySheet(buffer), order = buildSupplyOrder({ program, orders: { secondary: { P1: 12, 'KIT 1.': 30 } }, entries: [{ sku: 'KIT 1', quantity: 10 }], at });
+  assert.deepEqual([order.lines, order.ops, order.oc, order.secondary, order.whole.map(item => [item.sku, item.kit, item.quantity])], [[], [], null, { P1: 2, 'KIT 1.': 10 }, [['KIT 1', 'KIT 1', 10]]]);
+  const history = order.whole.map(item => ({ type: 'recebido', whole_kit: true, at, order: null, ...item })), read = position => incomingBySku([], program.kits, { history, positions: new Map([['KIT 1', Date.parse(position)]]) }).get('KIT 1');
+  assert.deepEqual([read('2026-12-27T10:00:00Z'), read('2026-12-28T10:00:00Z')], [10, 0]);
 });
 test('pedido: numeração por ano e kit aberto em peças, usando antes o estoque secundário', () => {
   const at = '2026-12-23T12:00:00Z', program = parseSupplySheet(buffer);

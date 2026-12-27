@@ -57,7 +57,7 @@ async function renderSupplyAnalysis() {
     + (program ? '<label class="sp-months">Meses no estoque<input id="sp-stock" type="number" min="0.5" max="12" step="0.5" value="' + program.stock + '"></label><label class="sp-months">Meses em produção<input id="sp-production" type="number" min="0" max="12" step="0.5" value="' + program.production + '"></label>' : '')
     + '<span class="ba-count" id="sp-count" role="status" aria-live="polite"></span>' + '</div></section>'
     + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Itens de suprimentos" tabindex="0"><table class="ba-table"><thead><tr><th title="Primeiro o que está em falta, pela maior quantidade; depois a menor cobertura; depois o menor estoque. Sem média de venda e zerado fica no fim. 1 é o mais urgente.">Prio</th><th>Item</th><th>Quem faz</th>' + head('Estoque') + head('Vendido') + head('Livre', 'Estoque físico menos o que já foi vendido. Conta o que já foi recebido e ainda não entrou no Tiny.')
-    + head('Previstas', 'O que falta chegar das OPs e OCs em aberto. Para kit de juntas, quantos kits as peças pedidas completam. Mandar: a parte que já deve ir para o estoque, para completar os meses de estoque.') + head('Média mês', averages ? 'Média mensal do Tiny, do último Atualizar PCP que trouxe a coluna preenchida.' : 'Média mensal da planilha de suprimentos. Passa a vir do Atualizar PCP quando a planilha do Tiny trouxer a coluna Média mensal preenchida.')
+    + head('Previstas', 'O que falta chegar das OPs e OCs em aberto. Para kit de juntas, quantos kits os pedidos ainda completam: peça que já chegou espera as outras. Mandar: a parte que já deve ir para o estoque, para completar os meses de estoque.') + head('Média mês', averages ? 'Média mensal do Tiny, do último Atualizar PCP que trouxe a coluna preenchida.' : 'Média mensal da planilha de suprimentos. Passa a vir do Atualizar PCP quando a planilha do Tiny trouxer a coluna Média mensal preenchida.')
     + head('Cobertura', 'Livre ÷ média mensal, em meses. Depois da seta, contando o que já está em pedido.')
     + head('Sugestão', '(Meses no estoque + em produção) × média − livre − em pedido, arredondado para cima.') + '<th>Gerar</th></tr></thead><tbody id="sp-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="sp-more" hidden>Mostrar mais</button>';
   $('sp-sheet').onclick = () => renderSupplyImport();
@@ -159,6 +159,13 @@ function supplyGroups(lines) {
   return [...groups.values()];
 }
 
+// Andamento do kit nos pedidos da linha: quantos já têm todas as peças e, se uma peça foi cancelada, até quantos ainda fecham.
+function supplyKitText(item) {
+  const kits = (item.lines ?? [item]).map(line => line.kit_order).filter(Boolean), sum = key => kits.reduce((total, kit) => total + kit[key], 0);
+  if (!item.kit) return '';
+  return ' · kit ' + escapeHtml(item.kit) + (kits.length ? ' (' + supplyNumber(sum('done')) + ' de ' + supplyNumber(sum('quantity')) + ' completos' + (sum('possible') < sum('quantity') ? '<span class="sp-bad">, ' + (sum('possible') ? 'só fecha ' + supplyNumber(sum('possible')) : 'não fecha nenhum') + '</span>' : '') + ')' : '');
+}
+
 async function renderSupplyOrders() {
   const { lines, secondary, program } = await request(SUPPLY_API + '/orders');
   if (document.querySelector('nav button.active')?.dataset.page !== 'orders-suprimentos') return;
@@ -187,7 +194,7 @@ async function renderSupplyOrders() {
     + '<td class="row-actions"><button class="secondary" data-receive="' + line.id + '">Dar entrada</button><button class="lg-link" data-cancel="' + line.id + '" aria-label="Cancelar ' + escapeHtml(line.description) + '">Cancelar</button></td>';
   const groupMarkup = group => {
     const single = group.lines.length === 1, shown = open.has(group.key), due = group.lines.map(line => line.due).filter(Boolean).sort()[0];
-    const head = '<tr><td>' + (group.priority ?? '—') + '</td><td class="sp-item"><strong>' + escapeHtml(group.description) + '</strong><small>' + escapeHtml(group.sku) + (group.kit ? ' · kit ' + escapeHtml(group.kit) : '') + '</small></td><td class="sp-who">' + escapeHtml(supplyWho(group.responsible)) + '<small>' + supplyTag(group.origin) + '</small></td>';
+    const head = '<tr><td>' + (group.priority ?? '—') + '</td><td class="sp-item"><strong>' + escapeHtml(group.description) + '</strong><small>' + escapeHtml(group.sku) + supplyKitText(group) + '</small></td><td class="sp-who">' + escapeHtml(supplyWho(group.responsible)) + '<small>' + supplyTag(group.origin) + '</small></td>';
     if (single) return head + lineCells(group.lines[0]) + '</tr>';
     return head + '<td class="sp-ops">' + group.lines.map(line => '<span>' + escapeHtml(line.order ?? 'Sem número') + ' <b>' + supplyNumber(line.pending) + '</b></span>').join('') + '</td><td>' + (due ? '<span class="' + (due < supplyToday() ? 'sp-bad' : '') + '">' + supplyDay(due) + '</span>' : '—') + '</td>' + amounts(group)
       + '<td class="row-actions"><button class="secondary" data-group="' + escapeHtml(group.key) + '">Dar entrada</button><button class="lg-link" data-open="' + escapeHtml(group.key) + '" aria-expanded="' + shown + '">' + (shown ? 'Fechar' : 'Ver OPs') + '</button></td></tr>'
@@ -212,7 +219,7 @@ async function renderSupplyOrders() {
     const line = lines.find(item => item.id === (receive ?? cancel)), item = line ? { ...line, lines: [line] } : groups.find(group => group.key === key);
     if (!item) return;
     const requestId = buRequestId(), about = '<p><strong>' + escapeHtml(item.description) + '</strong><br>' + escapeHtml(item.lines.length > 1 ? item.lines.length + ' pedidos em aberto · ' : item.lines[0].order ? supplyOrderText(item.lines[0].order) + ' · ' : '') + 'faltam ' + supplyNumber(item.pending) + '</p>';
-    if (cancel) return supplyModal('Cancelar o que falta deste item?', about + '<p>O item sai dos pedidos em aberto e volta a contar na sugestão.</p>', async () => { await request(SUPPLY_API + '/orders/' + line.id + '/cancel', { method: 'POST', body: JSON.stringify({ requestId, pending: line.pending }) }); return 'Item cancelado.'; });
+    if (cancel) return supplyModal('Cancelar o que falta deste item?', about + '<p>' + (line.kit ? 'Sem esta peça, o pedido fecha menos kits: o que faltar volta para a sugestão do kit, e as peças já recebidas que sobrarem voltam para o estoque de juntas. Se o kit não vem mais, cancele também as outras peças.' : 'O item sai dos pedidos em aberto e volta a contar na sugestão.') + '</p>', async () => { const { released = [] } = await request(SUPPLY_API + '/orders/' + line.id + '/cancel', { method: 'POST', body: JSON.stringify({ requestId, pending: line.pending }) }); return 'Item cancelado.' + (released.length ? ' Voltou ao estoque de juntas: ' + released.map(part => supplyNumber(part.quantity) + ' × ' + part.sku).join(', ') : ''); });
     supplyModal('Dar entrada', about + '<label>Quantidade recebida<input id="sp-got" type="number" min="0.001" step="' + (supplyIsPiece(item.unit) ? 1 : 0.001) + '" inputmode="decimal" value="' + item.pending + '" required></label><p class="order-suggestion" id="sp-left" role="status"></p><label class="check"><input id="sp-in-tiny" type="checkbox"> <span>O estoque desta tela já inclui estas peças (lançadas no Tiny antes do último Atualizar PCP)</span></label>', async () => {
       const quantity = $('sp-got').valueAsNumber;
       if (!(quantity > 0) || supplyIsPiece(item.unit) && !Number.isSafeInteger(quantity)) throw new Error('Informe uma quantidade ' + (supplyIsPiece(item.unit) ? 'inteira.' : 'maior que zero.'));

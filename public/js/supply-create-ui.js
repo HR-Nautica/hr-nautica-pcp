@@ -2,9 +2,11 @@
 // Suprimentos → Gerar OP / Gerar OC, como nos brutos: lista sugerida, quantidade de cada item e um clique para Entradas Previstas.
 // Produzido: uma OP por item. Revenda: todos os itens na mesma OC. O número sai do servidor (server/supply-program.js).
 const supplyOrderText = value => !value ? 'Pedido sem número' : /^O[PC]S-/.test(value) ? value : 'Pedido ' + value;
-function supplyOrderMessage({ ops = [], oc, lines }) {
+function supplyOrderMessage({ ops = [], oc, lines, whole = [] }) {
+  const spare = whole.length ? whole.map(item => supplyNumber(item.quantity) + ' de ' + item.sku).join(', ') + ': kit inteiro separado do estoque de juntas, sem pedido.' : '';
   const parts = [ops.length > 1 ? ops.length + ' OPs geradas (' + ops[0] + ' a ' + ops.at(-1) + ')' : ops.length ? ops[0] + ' gerada' : '', oc ? oc + ' gerada' : ''].filter(Boolean);
-  return parts.length ? parts.join(' e ') + ': ' + lines + (lines === 1 ? ' item em Entradas Previstas.' : ' itens em Entradas Previstas.') : 'O estoque de juntas cobre tudo. Nada a pedir.';
+  if (!parts.length && spare) return spare;
+  return parts.length ? parts.join(' e ') + ': ' + lines + (lines === 1 ? ' item em Entradas Previstas.' : ' itens em Entradas Previstas.') + (spare ? ' ' + spare : '') : 'O estoque de juntas cobre tudo. Nada a pedir.';
 }
 
 async function renderSupplyCreate(origin, startId = null) {

@@ -176,31 +176,72 @@ export async function importSupplySheet(buffer, { actor, fileName, preview = tru
 }
 
 // ---------- Contas da planilha ----------
-// Kit pedido em peças: entram os kits que as peças pendentes completam (coluna "Kits possíveis").
-export function incomingBySku(lines, kits = {}) {
-  const loose = new Map(), parts = new Map();
-  for (const line of lines) {
-    const key = supplySku(line.sku);
-    if (!line.kit) loose.set(key, round((loose.get(key) ?? 0) + line.pending));
-    else { const id = line.kit + '|' + key, part = parts.get(id) ?? { pending: 0, used: 0 }; part.pending += line.pending; part.used += line.stock_used ?? 0; parts.set(id, part); }
-  }
-  for (const [kit, components] of Object.entries(kits)) {
-    const possible = components.map(part => ({ part, sum: parts.get(kit + '|' + supplySku(part.sku)) })).filter(item => item.sum).map(({ part, sum }) => Math.floor((sum.pending + sum.used) / part.per_kit));
-    if (possible.length) loose.set(kit, round((loose.get(kit) ?? 0) + Math.min(...possible)));
-  }
-  return loose;
+// Pedido de kit (auditoria de 27/12/2026, item 7): o controle é por kit, com o que chegou e o que falta de cada peça.
+// Pedido = mesmo kit no mesmo número (sem número, na mesma data). Sai das linhas em aberto e das Entradas OK; nada a mais é guardado.
+//   possible: kits que o pedido ainda completa (chegou + falta, pela peça mais curta; peça cancelada reduz).
+//   done: kits com todas as peças aqui. incoming = possible − os prontos que o Tiny já mostra.
+// Peça sem linha e sem registro no pedido foi atendida pelo estoque secundário.
+const kitOrderKey = item => item.kit + '|' + (item.order ?? item.date ?? '');
+const wholeKits = value => Math.floor(round(value));
+export function kitOrders({ lines = [], history = [], kits = {}, positions = new Map() }) {
+  const groups = new Map(), log = history.filter(entry => entry.kit && kits[entry.kit]).reverse();
+  const open = item => { const key = kitOrderKey(item); if (!groups.has(key)) groups.set(key, { key, kit: item.kit, lines: [], log: [] }); return groups.get(key); };
+  for (const line of lines) if (line.kit && kits[line.kit]) open(line).lines.push(line);
+  for (const entry of log) if (entry.at && !entry.whole_kit) open(entry);
+  for (const entry of log) if (!entry.whole_kit) groups.get(kitOrderKey(entry))?.log.push(entry);
+  const inTiny = (kit, step) => !step.at || step.in_tiny || !(positions.get(kit) < Date.parse(step.at));
+  const finish = (order, steps) => { const delivered = steps.filter(step => inTiny(order.kit, step)).reduce((sum, step) => sum + step.kits, 0); return { ...order, delivered, incoming: Math.max(0, order.possible - delivered) }; };
+  const orders = [...groups.values()].map(group => {
+    const parts = kits[group.kit].map(({ sku: name, per_kit: per }) => {
+      const sku = supplySku(name), same = item => supplySku(item.sku) === sku, own = group.lines.filter(same), entries = group.log.filter(same), sum = (list, value) => list.reduce((total, item) => total + (value(item) ?? 0), 0);
+      const asked = item => (item.ordered ?? item.pending ?? 0) + (item.stock_used ?? 0), pending = sum(own, line => line.pending);
+      return { sku, per, pending, own, entries, sum, need: own.length ? sum(own, asked) : Math.max(0, ...entries.map(asked)) };
+    });
+    const quantity = Math.max(...parts.map(part => part.need / part.per)), steps = [];
+    let before = 0, early = false;
+    // O que já estava aqui antes do primeiro recebimento registrado no sistema: estoque secundário usado e recebidos da planilha.
+    for (const part of parts) {
+      const receipts = part.entries.filter(entry => entry.type === 'recebido'), dated = part.sum(receipts.filter(entry => entry.at), entry => entry.quantity), sheet = part.sum(receipts.filter(entry => !entry.at), entry => entry.quantity);
+      const cancelled = part.entries.find(entry => entry.type === 'cancelado'), used = receipts.findLast(entry => entry.stock_used)?.stock_used ?? (cancelled?.released ? cancelled.stock_used : 0) ?? 0;
+      if (part.own.length) { const got = Math.max(0, round(part.sum(part.own, line => (line.ordered ?? line.pending) - line.pending) - dated)); early ||= got > 0; part.arrived = round(got + part.sum(part.own, line => line.stock_used)); }
+      else if (!part.entries.length) part.arrived = round(quantity * part.per);
+      else { early ||= sheet > 0; part.arrived = !cancelled && receipts.some(entry => entry.left === 0) ? Math.max(round(sheet + used), round(quantity * part.per - dated)) : round(sheet + used); }
+    }
+    const done = () => Math.min(...parts.map(part => wholeKits(part.arrived / part.per)));
+    if (early && done() > 0) steps.push({ kits: before = done(), at: null });
+    for (const entry of group.log) {
+      if (!entry.at) continue;
+      const part = parts.find(item => item.sku === supplySku(entry.sku));
+      if (part && entry.type === 'recebido') part.arrived = round(part.arrived + entry.quantity);
+      if (done() > before) { steps.push({ kits: done() - before, at: entry.at, in_tiny: entry.in_tiny }); before = done(); }
+      for (const back of entry.released ?? []) { const from = parts.find(item => item.sku === supplySku(back.sku)); if (from) from.arrived = round(from.arrived - back.quantity); }
+    }
+    const possible = Math.max(before, Math.min(...parts.map(part => wholeKits((part.arrived + part.pending) / part.per))));
+    return finish({ key: group.key, kit: group.kit, quantity: wholeKits(quantity), possible, done: before, parts: parts.map(({ sku, per, pending, arrived }) => ({ sku, per, pending, arrived })) }, steps);
+  });
+  // Kit atendido inteiro pelo estoque secundário: não gera pedido, mas conta até o Tiny mostrar o kit.
+  for (const entry of log) if (entry.whole_kit) orders.push(finish({ key: null, kit: entry.kit, quantity: entry.quantity, possible: entry.quantity, done: entry.quantity,
+    parts: kits[entry.kit].map(part => ({ sku: supplySku(part.sku), per: part.per_kit, pending: 0, arrived: round(entry.quantity * part.per_kit) })) }, [{ kits: entry.quantity, at: entry.at }]));
+  return orders;
+}
+export const kitOrderOf = (orders, line) => line.kit ? orders.find(order => order.key === kitOrderKey(line)) ?? null : null;
+export function incomingBySku(lines, kits = {}, receipts = {}) {
+  const incoming = new Map(), add = (key, quantity) => incoming.set(key, round((incoming.get(key) ?? 0) + quantity));
+  for (const line of lines) if (!line.kit) add(supplySku(line.sku), line.pending);
+  for (const order of kitOrders({ lines, kits, ...receipts })) add(order.kit, order.incoming);
+  return incoming;
 }
 // Recebido depois da última posição do Tiny: já chegou, mas o físico importado ainda não o contém. Conta como estoque livre até a próxima posição.
-// Peça de kit não vira kit pronto sozinha: volta como linha do kit e entra na conta de kits possíveis.
-export function awaitingTiny(history, items) {
-  const positions = new Map(items.filter(item => item.source_position_at).map(item => [supplySku(item.primary_sku), new Date(item.source_position_at).getTime()])), loose = new Map(), parts = [];
+// Peça de kit não vira kit pronto sozinha: fica no pedido do kit (kitOrders).
+export const tinyPositions = items => new Map(items.filter(item => item.source_position_at).map(item => [supplySku(item.primary_sku), new Date(item.source_position_at).getTime()]));
+export function awaitingTiny(history, positions) {
+  const loose = new Map();
   for (const entry of history ?? []) {
-    const key = supplySku(entry.kit || entry.sku);
-    if (entry.type !== 'recebido' || entry.in_tiny || !entry.at || !positions.has(key) || !(Date.parse(entry.at) > positions.get(key))) continue;
-    if (entry.kit) parts.push({ sku: entry.sku, kit: entry.kit, pending: entry.quantity, stock_used: entry.left ? 0 : entry.stock_used ?? 0 });
-    else loose.set(key, round((loose.get(key) ?? 0) + entry.quantity));
+    const key = supplySku(entry.sku);
+    if (entry.type !== 'recebido' || entry.kit || entry.in_tiny || !entry.at || !(Date.parse(entry.at) > positions.get(key))) continue;
+    loose.set(key, round((loose.get(key) ?? 0) + entry.quantity));
   }
-  return { loose, parts };
+  return loose;
 }
 // Comprar = meses × média − (físico − vendido + pedidos), arredondado para cima.
 export function supplyNeed({ physical, sold, incoming, monthly, months }) {
@@ -218,13 +259,15 @@ export function supplyMonths(program) {
   return { total, stock, production: round(total - stock), urgent: Math.min(SUPPLY_FLOW.urgent, stock) };
 }
 // O pedido mais antigo do item atende primeiro. Sem saldo, ou sem média e sem falta, não há regra; material segue as OPs, não a venda.
-export function splitSupplyLines(lines, rows, program) {
+// Peça de kit que já chegou, e o Tiny ainda não mostra no kit, atende antes do que falta chegar.
+export function splitSupplyLines(lines, rows, program, receipts = {}) {
   const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), taken = new Map(), split = new Map(), months = supplyMonths(program), kits = program?.kits ?? {};
+  for (const order of kitOrders({ lines, kits, ...receipts })) for (const part of order.parts) { const key = order.kit + '|' + part.sku; taken.set(key, round((taken.get(key) ?? 0) + Math.max(0, part.arrived - order.delivered * part.per))); }
   for (const line of lines.toSorted((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))) {
     const sku = supplySku(line.sku), row = line.kit ? bySku.get(line.kit) : bySku.get(sku) ?? bySku.get(sku.replace(/\.$/, ''));
     if (!row || row.free === null || !(row.monthly > 0) && !(row.sold > 0 && row.free < 0) || lineOrigin(line) === 'material') continue;
     const per = line.kit ? kits[line.kit]?.find(part => supplySku(part.sku) === sku)?.per_kit ?? 1 : 1, up = value => line.kit || isPieceUnit(line.unit) ? Math.ceil(value) : value;
-    const key = (line.kit ?? '') + '|' + sku, before = (taken.get(key) ?? 0) + (line.stock_used ?? 0);
+    const key = (line.kit ?? '') + '|' + sku, before = taken.get(key) ?? 0;
     const reach = target => Math.min(line.pending, Math.max(0, round(up(round(target * row.monthly - row.free)) * per - before)));
     const urgent = reach(months.urgent), stock = reach(months.stock), total = reach(months.total);
     split.set(line, { urgent, stock: round(stock - urgent), ready: round(total - stock), extra: round(line.pending - total) });
@@ -244,7 +287,7 @@ export function buildSupplyOrder({ program, orders, entries, materials = [], cat
   const items = new Map(program.items.map(item => [supplySku(item.sku), item])), numbers = { op: orders.numbers?.op ?? 0, oc: orders.numbers?.oc ?? 0 }, ops = [];
   let oc = null;
   const numberFor = origin => { if (origin !== 'produzido') return oc ??= orderNumber('OCS', ++numbers.oc); ops.push(orderNumber('OPS', ++numbers.op)); return ops.at(-1); };
-  const secondary = { ...orders.secondary }, lines = [], used = [];
+  const secondary = { ...orders.secondary }, lines = [], used = [], whole = [];
   for (const { sku, quantity } of entries) {
     const key = supplySku(sku), item = items.get(key), kit = program.kits[key];
     if (!item) throw new CatalogError(`${sku}: item fora da programação de suprimentos.`);
@@ -252,11 +295,14 @@ export function buildSupplyOrder({ program, orders, entries, materials = [], cat
     if (!kit) { lines.push({ id: randomUUID(), order: numberFor(origin), ...base, sku: item.sku, description: item.description, unit: item.unit, responsible: item.responsible, kit: null, stock_used: 0, ordered: quantity, pending: quantity }); continue; }
     // Kit: usa primeiro o estoque secundário de cada peça e pede só o que falta, tudo no número do kit.
     let number = null;
+    const before = lines.length;
     for (const part of kit) {
       const partKey = supplySku(part.sku), need = quantity * part.per_kit, take = Math.min(secondary[partKey] ?? 0, need), owner = items.get(partKey) ?? items.get(partKey.replace(/\.$/, '')) ?? item;
       if (take > 0) { secondary[partKey] = round(secondary[partKey] - take); used.push({ sku: part.sku, quantity: take }); }
       if (need - take > 0) lines.push({ id: randomUUID(), order: number ??= numberFor(origin), ...base, sku: part.sku, description: part.description, unit: owner.unit, responsible: owner.responsible, origin, kit: key, stock_used: take, ordered: round(need - take), pending: round(need - take) });
     }
+    // Nada a pedir: o kit inteiro saiu do estoque secundário. Fica nas Entradas OK e conta como kit a caminho até o Tiny mostrar.
+    if (lines.length === before) whole.push({ sku: item.sku, description: item.description, unit: item.unit, responsible: item.responsible, origin, kit: key, quantity });
   }
   for (const { sku, quantity } of materials) {
     const found = catalog.get(supplySku(sku)), item = items.get(supplySku(sku));
@@ -266,7 +312,7 @@ export function buildSupplyOrder({ program, orders, entries, materials = [], cat
     lines.push({ id: randomUUID(), order: numberFor(origin), date: today(at), due: null, sku: found.sku, description: found.description, unit: found.unit, responsible: item?.responsible ?? null, origin,
       kit: null, stock_used: 0, ordered: quantity, pending: quantity });
   }
-  return { ops, oc, numbers, secondary, lines, used };
+  return { ops, oc, numbers, secondary, lines, used, whole };
 }
 async function readMaterialCatalog(client, materials) {
   const { units } = await readSupplyState(client), wanted = new Set(materials.map(entry => supplySku(entry.sku)));
@@ -283,10 +329,11 @@ export async function sendSupplyOrder(input, actor) {
   const catalog = materials.length ? await withConnection(client => readMaterialCatalog(client, materials)) : new Map();
   return change({ requestId: input.requestId, lines: entries, ...(materials.length ? { materials } : {}) }, actor, 'SUP_ENVIAR', ({ program, orders, at }) => {
     const wanted = new Set([...entries, ...materials].map(entry => supplySku(entry.sku)));
-    refuseIfOpenedAfter(input.seenAt, orders.lines.filter(line => wanted.has(supplySku(line.kit || line.sku))).map(line => ({ number: line.order, sku: line.sku, quantity: line.ordered, by: line.by, at: line.at })));
+    refuseIfOpenedAfter(input.seenAt, [...orders.lines, ...orders.history.filter(entry => entry.whole_kit)].filter(line => wanted.has(supplySku(line.kit || line.sku))).map(line => ({ number: line.order, sku: line.sku, quantity: line.ordered, by: line.by, at: line.at })));
     const order = buildSupplyOrder({ program, orders, entries, materials, catalog, at });
     Object.assign(orders, { numbers: order.numbers, secondary: order.secondary, lines: [...orders.lines, ...order.lines.map(line => ({ ...line, by: actor, at }))] });
-    return { ops: order.ops, oc: order.oc, lines: order.lines.length, used: order.used };
+    orders.history = [...order.whole.map(item => ({ type: 'recebido', whole_kit: true, day: today(at), due: null, date: null, at, by: actor, order: null, ...item, ordered: item.quantity, pending: item.quantity, left: 0 })), ...orders.history];
+    return { ops: order.ops, oc: order.oc, lines: order.lines.length, used: order.used, whole: order.whole.map(({ sku, quantity }) => ({ sku, quantity })) };
   });
 }
 
@@ -296,10 +343,19 @@ const findLine = (orders, id, pending) => {
   if (line.pending !== pending) throw new CatalogError('A quantidade pendente mudou. Recarregue a tela.', 'SUPPLY_LINE_STALE', 409);
   return line;
 };
-function settleLine(orders, line, quantity, at, actor, inTiny) {
+// Peça que chegou e não completa mais nenhum kit do pedido (outra peça cancelada, ou veio a mais) volta para o estoque secundário.
+function releaseSurplus(orders, program, line) {
+  const kits = program?.kits ?? {}, order = kitOrderOf(kitOrders({ lines: orders.lines, history: orders.history, kits }), line);
+  const released = (order?.parts ?? []).map(part => ({ sku: part.sku, quantity: round(part.arrived - order.possible * part.per) })).filter(part => part.quantity > 0);
+  for (const part of released) orders.secondary[part.sku] = round((orders.secondary[part.sku] ?? 0) + part.quantity);
+  if (released.length) orders.history[0].released = released;
+  return released;
+}
+function settleLine(orders, program, line, quantity, at, actor, inTiny) {
   const left = Math.max(0, round(line.pending - quantity));
   orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left, ...(line.stock_used ? { stock_used: line.stock_used } : {}), ...(inTiny ? { in_tiny: true } : {}) }, ...orders.history];
   if (left) line.pending = left; else orders.lines = orders.lines.filter(item => item !== line);
+  releaseSurplus(orders, program, line);
   return left;
 }
 // Recebimento não mexe no físico, que vem do Tiny no Atualizar PCP; até lá conta no estoque livre (awaitingTiny), salvo se já lançado no Tiny. Menos que o pendente mantém o restante em aberto; mais encerra.
@@ -308,7 +364,7 @@ export async function receiveSupplyItem(input, actor) {
   const quantity = validAmount(input?.quantity, 'Recebido'), wanted = Array.isArray(input?.lines) ? input.lines.map(line => ({ id: String(line?.id ?? ''), pending: line?.pending })) : [];
   if (!wanted.length || wanted.length > 200 || new Set(wanted.map(line => line.id)).size !== wanted.length) throw new CatalogError('Escolha o que está recebendo.');
   const inTiny = input?.inTiny === true;
-  return change({ requestId: input.requestId, lines: wanted, quantity, ...(inTiny ? { inTiny } : {}) }, actor, 'SUP_RECEBER', ({ orders, at }) => {
+  return change({ requestId: input.requestId, lines: wanted, quantity, ...(inTiny ? { inTiny } : {}) }, actor, 'SUP_RECEBER', ({ program, orders, at }) => {
     const lines = wanted.map(({ id, pending }) => findLine(orders, id, pending)).sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')));
     if (lines.some(line => supplySku(line.sku) !== supplySku(lines[0].sku) || line.kit !== lines[0].kit)) throw new CatalogError('A entrada junta só OPs do mesmo item.');
     if (lines.some(line => isPieceUnit(line.unit))) validQuantity(quantity, 'Recebido');
@@ -316,19 +372,17 @@ export async function receiveSupplyItem(input, actor) {
     lines.forEach((line, index) => {
       const take = index === lines.length - 1 ? rest : Math.min(line.pending, rest);
       rest = round(rest - take);
-      left = round(left + (take > 0 ? settleLine(orders, line, take, at, actor, inTiny) : line.pending));
+      left = round(left + (take > 0 ? settleLine(orders, program, line, take, at, actor, inTiny) : line.pending));
     });
     return { sku: lines[0].sku, quantity, left };
   });
 }
 export async function cancelSupplyLine(id, input, actor) {
-  return change({ requestId: input?.requestId, id, pending: input?.pending }, actor, 'SUP_CANCELAR', ({ orders, at }) => {
-    const line = findLine(orders, id, input.pending), key = supplySku(line.sku);
-    // Sem nenhum recebimento, as peças separadas do estoque secundário voltam para ele.
-    if (line.stock_used && line.pending === line.ordered) orders.secondary[key] = round((orders.secondary[key] ?? 0) + line.stock_used);
-    orders.history = [{ type: 'cancelado', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity: 0, left: 0 }, ...orders.history];
+  return change({ requestId: input?.requestId, id, pending: input?.pending }, actor, 'SUP_CANCELAR', ({ program, orders, at }) => {
+    const line = findLine(orders, id, input.pending);
+    orders.history = [{ type: 'cancelado', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity: 0, left: 0, ...(line.kit ? { stock_used: line.stock_used ?? 0, released: [] } : {}) }, ...orders.history];
     orders.lines = orders.lines.filter(item => item !== line);
-    return { sku: line.sku, cancelled: line.pending };
+    return { sku: line.sku, cancelled: line.pending, released: releaseSurplus(orders, program, line) };
   });
 }
 // Previsão de entrega: base do "no prazo" das Entradas OK. Vazia = sem previsão.

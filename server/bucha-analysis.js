@@ -376,6 +376,19 @@ export async function importBuchaStart(buffer, { actor, fileName, preview = true
 }
 
 // ---------- Análise ----------
+// Barras a comprar para cortar todas as peças inteiras (auditoria de 27/12/2026, item 14). A sobra no fim da barra só serve para peça que caiba nela.
+// Corta primeiro o latão que já existe (barras inteiras e a ponta) e depois barras novas; em cada uma, as peças mais compridas antes.
+export function barsToBuy(cuts, meters, barMeters) {
+  const bar = barMeters * 1000, slack = 1e-6, have = Math.max(0, meters) * 1000, whole = Math.floor(have / bar + slack);
+  const left = cuts.filter(cut => cut.pieces > 0 && cut.mm <= bar).map(cut => ({ ...cut })).sort((a, b) => b.mm - a.mm);
+  const cutFrom = length => { for (const cut of left) { const take = Math.min(cut.pieces, Math.floor(length / cut.mm + slack)); cut.pieces -= take; length -= take * cut.mm; } };
+  const missing = () => left.some(cut => cut.pieces > 0);
+  cutFrom(have - whole * bar);
+  for (let used = 0; used < whole && missing(); used++) cutFrom(bar);
+  let bars = 0;
+  while (missing()) { cutFrom(bar); bars++; }
+  return bars;
+}
 export function buildBuchaRows({ buchas, products, orders, items, links, pieces, latao, settings, lataoStock = null, onOrder = {}, lataoDescriptions = {} }) {
   const months = settings.targetMonths, allowance = settings.allowanceMm, bar = settings.barMeters;
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
@@ -429,7 +442,7 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
     const entry = lataoRows.get(piece.diameter) ?? blank(piece.diameter, null, null);
     const perPiece = piece.length_mm + allowance, quantity = pending.get(piece.bucha_code) ?? 0, meters = quantity * perPiece / 1000;
     entry.need_m += meters;
-    entry.buchas.push({ code: piece.bucha_code, description: row.description, pieces: quantity, per_piece_mm: perPiece, meters: roundMeters(meters) });
+    entry.buchas.push({ code: piece.bucha_code, description: row.description, pieces: quantity, per_piece_mm: perPiece, pieces_per_bar: Math.floor(bar * 1000 / perPiece), meters: roundMeters(meters) });
     lataoRows.set(piece.diameter, entry);
     (row.latao ??= []).push({ diameter: piece.diameter, length_mm: piece.length_mm, per_piece_mm: perPiece, pieces_per_bar: Math.floor(bar * 1000 / perPiece) });
   }
@@ -437,8 +450,10 @@ export function buildBuchaRows({ buchas, products, orders, items, links, pieces,
     const need = roundMeters(entry.need_m), stock = entry.stock_m;
     // Sem estoque informado não há saldo nem sugestão de compra.
     const balance = stock === null ? null : roundMeters(stock + entry.on_order_m - need);
-    const status = stock !== null && stock < 0 ? 'NEGATIVO' : need === 0 ? 'Sem OP' : stock === null ? 'INFORMAR' : balance < 0 ? 'COMPRAR' : 'OK';
-    return { ...entry, need_m: need, balance_m: balance, bars: status === 'COMPRAR' ? Math.ceil(roundMeters(-balance / bar)) : 0, status };
+    // Os metros podem bastar e as peças não caberem: as barras é que mandam. Peça maior que a barra não tem corte; fica a conta em metros.
+    const known = stock !== null && stock >= 0 && need > 0, bars = known ? Math.max(barsToBuy(entry.buchas.map(item => ({ mm: item.per_piece_mm, pieces: item.pieces })), stock + entry.on_order_m, bar), Math.ceil(roundMeters(-balance / bar)), 0) : 0;
+    const status = stock !== null && stock < 0 ? 'NEGATIVO' : need === 0 ? 'Sem OP' : stock === null ? 'INFORMAR' : bars > 0 ? 'COMPRAR' : 'OK';
+    return { ...entry, need_m: need, balance_m: balance, bars, status };
   });
   return { rows: ranked, latao: latao_summary };
 }

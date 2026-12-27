@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { buildBuchaRows, parseBuchaSheet, validateBuchaSettings } from '../../server/bucha-analysis.js';
+import { barsToBuy, buildBuchaRows, parseBuchaSheet, validateBuchaSettings } from '../../server/bucha-analysis.js';
 import { buchaRouting, buchaStageOf, currentBuchaOrder, withRework } from '../../server/production-stages.js';
 
 export function buchaWorkbook() {
@@ -58,7 +58,7 @@ test('análise de bucha reproduz a planilha: sugestão em dezenas, necessidade c
   assert.deepEqual([b1.finalizada, b1.open_orders, b1.vulcanizacao, b1.in_production, b1.need, b1.coverage, b1.virtual_coverage, b1.critical, b1.urgent], [117, 681, 1034, 1715, 0, 0.1, 2.2, 756.2, false]);
   assert.deepEqual([b8.need, b8.critical, b8.urgent, b8.priority], [0, 291.3, true, 1]);
   const l34 = latao.find(row => row.diameter === '3/4"'), l78 = latao.find(row => row.diameter === '7/8"');
-  assert.deepEqual([l34.stock_m, l34.need_m, l34.balance_m, l34.bars, l34.status], [20, 55.842, -35.842, 12, 'COMPRAR']);
+  assert.deepEqual([l34.stock_m, l34.need_m, l34.balance_m, l34.bars, l34.status], [20, 55.842, -35.842, 13, 'COMPRAR']); // 681 pç, 36 por barra: 20 m dão 240 e faltam 441
   assert.deepEqual([l78.need_m, l78.balance_m, l78.bars], [59.472, -49.472, 17]);
   assert.equal(rows.find(row => row.code === 'HR BH 001').latao[0].pieces_per_bar, 36);
 });
@@ -78,6 +78,22 @@ test('bucha sem hélice vinculada: consumo 0 e sugestão 0, como a planilha', ()
   const { rows } = buildBuchaRows({ buchas: [{ code: 'HR BH 015', description: 'B15' }], products: [], orders: [], items: [], links: [], pieces: [], latao: [],
     settings: { targetMonths: 2, barMeters: 3, allowanceMm: 4, latao: {} } });
   assert.deepEqual([rows[0].consumption, rows[0].need, rows[0].coverage], [0, 0, null]);
+});
+
+test('latão: barras por peças inteiras, sem contar a sobra do corte', () => {
+  const cut = (mm, pieces) => ({ mm, pieces });
+  // 118 pç de 254 mm = 29,97 m, mas cabem 11 por barra: 10 barras dariam 110.
+  assert.deepEqual([barsToBuy([cut(254, 118)], 0, 3), barsToBuy([cut(254, 118)], 30, 3), barsToBuy([cut(254, 118)], 33, 3), barsToBuy([cut(254, 121)], 0, 3), barsToBuy([cut(100, 30)], 0, 3)], [11, 1, 0, 11, 1]);
+  // Ponta no estoque só serve se a peça couber; a sobra da barra atende a bucha menor.
+  assert.deepEqual([barsToBuy([cut(254, 1)], 0.25, 3), barsToBuy([cut(254, 1)], 0.254, 3), barsToBuy([cut(1600, 2), cut(1400, 2)], 0, 3), barsToBuy([cut(1600, 2)], 0, 3), barsToBuy([], 0, 3)], [1, 0, 2, 2, 0]);
+  const run = (stock, length = 250) => buildBuchaRows({ buchas: [{ code: 'B1', description: 'Bucha 1' }], items: [], links: [], pieces: [{ bucha_code: 'B1', diameter: '1"', length_mm: length }], latao: [{ diameter: '1"', sku: 'L', stock_m: stock }],
+    products: [{ id: 'P', primary_sku: 'B1', primary_sku_normalized: 'B1', status: 'active', physical_quantity: '0' }], settings: { targetMonths: 2, barMeters: 3, allowanceMm: 4, latao: {} },
+    orders: [{ id: 'a', kind: 'bucha', product_id: 'P', status: 'open', routing: buchaRouting(), completed_stage_count: 1, quantity: 118, remaining_quantity: 118, events: [] }] }).latao[0];
+  // Os metros bastam (30 > 29,972) e mesmo assim falta uma barra.
+  assert.deepEqual([run(30), run(33)].map(row => [row.balance_m, row.bars, row.status]), [[0.028, 1, 'COMPRAR'], [3.028, 0, 'OK']]);
+  assert.equal(run(30).buchas[0].pieces_per_bar, 11);
+  // Peça maior que a barra continua com a conta em metros.
+  assert.deepEqual([run(0, 3496).bars, run(0, 3496).status], [138, 'COMPRAR']);
 });
 
 test('latão: em branco não sugere compra; desconta o pedido; só peças ainda não usinadas entram na necessidade', () => {
