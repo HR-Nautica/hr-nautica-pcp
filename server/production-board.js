@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import XLSX from 'xlsx';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
-import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
+import { HELICE_ORDER_PREFIX, openedOrders, readHeliceOrders } from './helice-order-store.js';
+import { refuseIfOpenedAfter } from './open-guard.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
 import { FLOW_GATES, FLOW_RULE, flowPlan } from './stage-flow.js';
@@ -488,6 +489,7 @@ export async function openBrutoOrder(productId, input, actor) {
       return { order, idempotent: true };
     }
     await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    refuseIfOpenedAfter(input.seenAt, await openedOrders(client, 'bruto', id));
     const [product] = await readBrutoProducts(client, [id]);
     const issue = brutoStockIssue(product);
     if (issue) throw new CatalogError(issue, 'BRUTO_NOT_PRODUCIBLE', 409);

@@ -229,7 +229,9 @@ const boardRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16
 
 // Nova OP de bruto (coquilha): começa em Produzindo fundido; ao concluir o polimento, as aprovadas entram no estoque do bruto.
 async function openBrutoOrderModal(preset = {}) {
-  const { items } = await request('/api/catalog/board/brutos/products');
+  const { items, seenAt: loadedAt } = await request('/api/catalog/board/brutos/products');
+  // Aberta por uma sugestão: vale o momento em que a sugestão foi calculada.
+  const seenAt = preset.seenAt ?? loadedAt;
   const requestId = boardRequestId();
   const ready = items.filter(item => !item.issue);
   if (preset.productId && !ready.some(item => item.id === preset.productId)) {
@@ -248,7 +250,7 @@ async function openBrutoOrderModal(preset = {}) {
     const quantity = Number(form.get('quantity'));
     if (!form.get('productId')) throw new Error('Selecione um bruto disponível.');
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
-    await request('/api/catalog/board/brutos/orders', { method: 'POST', body: JSON.stringify({ productId: form.get('productId'), quantity, requestId }) });
+    await request('/api/catalog/board/brutos/orders', { method: 'POST', body: JSON.stringify({ productId: form.get('productId'), quantity, requestId, seenAt }) });
   });
   const select = document.querySelector('#modal-body select[name="productId"]');
   const presetReady = ready.some(item => item.id === preset.productId);

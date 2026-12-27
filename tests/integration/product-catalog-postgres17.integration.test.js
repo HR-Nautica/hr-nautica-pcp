@@ -74,7 +74,8 @@ test('apontamento divide o lote, controla previsão e mantém estoque físico', 
   assert.equal(child.parent_id, order.id);
   assert.equal(child.status, 'waiting');
   assert.equal(applied.order.current_stage.name, 'Inspeção');
-  assert.equal(await incoming(), 2);
+  // As 2 em espera continuam contando como produção.
+  assert.equal(await incoming(), 4);
   await assert.rejects(executeHeliceOrder(order.id, { ...split, requestId: '4'.repeat(32) }, 'teste'), { code: 'ORDER_STALE' });
   const { order: released } = await executeHeliceOrder(child.id, { action: 'release', requestId: '5'.repeat(32), version: 1 }, 'teste');
   assert.equal(released.current_stage.name, 'Usinagem');
@@ -612,7 +613,7 @@ test('cancelar OPs do sistema mantém as da planilha, cancela lotes filhos e zer
   await assert.rejects(executeHeliceOrder(manualBruto.id,{action:'report',requestId:'e5'.repeat(16),version:orders.get(manualBruto.number).version,approved:4,scrap:0,waiting:0,location:''},'tela'));
   const board=await getProductionBoard();
   assert.ok(!board.stages.flatMap(stage=>stage.cards).some(card=>[manualHelice.id,manualBruto.id].includes(card.id)));
-  assert.equal((await getHeliceAnalysis()).items[0].incoming_quantity,19);
+  assert.equal((await getHeliceAnalysis()).items[0].incoming_quantity,20);
   const again=await resetManualProduction({},'admin');assert.deepEqual([again.orders.length,again.zero.length],[0,0]);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='CANCEL_OP'")).rows[0].total,3);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='ZERO_BRUTO_STOCK'")).rows[0].total,1);
@@ -1364,4 +1365,49 @@ test('Atualizar PCP: estoque, vendido e média dos suprimentos vêm da mesma pla
   // Suprimento igual ao último envio não repete no histórico, e a posição continua a mesma.
   assert.deepEqual((await admin.query("SELECT line->>'sku' AS sku FROM (SELECT result FROM product_catalog_imports ORDER BY imported_at DESC LIMIT 1) AS last,jsonb_array_elements(last.result->'changes') AS line ORDER BY 1")).rows.map(row=>row.sku),['SPT 1','SPT H']);
   assert.deepEqual(await vela(),[-3,0,-3]);
+});
+
+import { captureSeenAt } from '../../server/open-guard.js';
+import { readSupplyState } from '../../server/supply-program.js';
+test('mesma sugestão em duas telas: só a primeira gera OP ou OC; depois de recarregar, passa',async()=>{
+  const {raw,bushing}=await orderFixture('COQUILHA 02');
+  let next=0;const id=()=>(++next).toString(16).padStart(32,'0'),refused={code:'ALREADY_OPENED'};
+  const nr=await createProduct({sku:'NR 10',description:'NR 10',itemType:'Hélice bruta',family:'brutos',unit:'UN'},'t');
+  const program={target_months:3,items:[{sku:'MANG',description:'Mangueira',unit:'UN',responsible:'SHEILA'}],averages:{MANG:57},kits:{}};
+  await admin.query("INSERT INTO public.app_state(key,value,version,updated_at) VALUES('hrn_suprimentos_programa_v1',$1,1,clock_timestamp())",[JSON.stringify(program)]);
+  const cases=[(user,seenAt,requestId=id())=>openBrutoOrder(raw.id,{quantity:500,requestId,seenAt},user),(user,seenAt,requestId=id())=>openBuchaOrder(bushing.id,{quantity:380,requestId,seenAt},user),
+    (user,seenAt,requestId=id())=>createPurchaseOrder({requestId,seenAt,lines:[{productId:nr.id,quantity:130}]},user),(user,seenAt,requestId=id())=>sendSupplyOrder({requestId,seenAt,lines:[{sku:'MANG',quantity:262}]},user)];
+  for(const open of cases){
+    const seen=await captureSeenAt(),request=id();
+    await open('ana',seen,request);
+    assert.equal((await open('ana',seen,request)).idempotent,true);
+    await assert.rejects(open('bia',seen),refused);
+    await open('bia',await captureSeenAt());
+    // Ao mesmo tempo, com a mesma leitura: exatamente uma entra.
+    const same=await captureSeenAt(),both=await Promise.allSettled([open('ana',same),open('bia',same)]);
+    assert.deepEqual(both.map(result=>result.status).sort(),['fulfilled','rejected']);
+    assert.equal(both.find(result=>result.status==='rejected').reason.code,'ALREADY_OPENED');
+  }
+  assert.equal((await readSupplyState(admin)).orders.lines.length,3);
+});
+test('hélice finalizada não volta para a sugestão até o próximo Atualizar PCP',async()=>{
+  const {product,raw}=await orderFixture();
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=1000 WHERE product_id=$1',[raw.id]);
+  const view=async()=>{const item=(await getHeliceAnalysis()).items.find(row=>row.id===product.id);return [Number(item.physical_quantity),item.stock_one_quantity,item.incoming_quantity,item.suggested_op];};
+  const run=async(requestSeed,extra={})=>{
+    let next=requestSeed;const id=()=>(++next).toString(16).padStart(32,'0'),plan=await previewHeliceOrder(product.id,40);
+    let {order}=await openHeliceOrder(product.id,{quantity:40,requestId:id(),expectedPlan:plan.planToken},'u');
+    while(order.status==='open')({order}=await executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved:40,scrap:0,waiting:0,location:'',...(order.current_stage.name==='Estoque usinado'?{limitReason:'teste'}:{}),...(order.routing[order.completed_stage_count+1]?{}:extra)},'u'));
+    return order;
+  };
+  assert.deepEqual(await view(),[6,-10,null,40]);
+  await run(4096);
+  assert.deepEqual(await view(),[6,30,null,0]);
+  // Arquivo exportado antes de a OP terminar: o físico ainda não tem as peças, mesmo enviado depois.
+  await syncTinyStock(stockWorkbook([['HE',6]]),{actor:'t',fileName:'necessidade-compra_01-01-2026-08-00-00.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'a'.repeat(32)});
+  assert.deepEqual(await view(),[6,30,null,0]);
+  await syncTinyStock(stockWorkbook([['HE',46]]),{actor:'t',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'b'.repeat(32)});
+  assert.deepEqual(await view(),[46,30,null,0]);
+  assert.equal((await run(8192,{inTiny:true})).in_tiny,true);
+  assert.deepEqual(await view(),[46,30,null,0]);
 });

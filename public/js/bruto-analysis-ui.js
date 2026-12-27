@@ -169,10 +169,10 @@ async function renderBrutoAnalysis() {
         + '<td class="row-actions">' + action + '</td></tr>';
     }).join('') || '<tr><td colspan="9"><div class="compact-empty"><strong>Nenhum bruto para os filtros escolhidos.</strong></div></td></tr>';
     host.querySelectorAll('[data-bruto-po]').forEach(button => {
-      button.onclick = () => openPurchaseOrderModal(data.rows.find(row => row.key === button.dataset.brutoPo), months);
+      button.onclick = () => openPurchaseOrderModal(data.rows.find(row => row.key === button.dataset.brutoPo), months, data.seenAt);
     });
     host.querySelectorAll('[data-bruto-op]').forEach(button => {
-      button.onclick = () => openBrutoOrderModal({ productId: button.dataset.brutoOp, quantity: Number(button.dataset.quantity) }).catch(error => notify(error.message, true));
+      button.onclick = () => openBrutoOrderModal({ productId: button.dataset.brutoOp, quantity: Number(button.dataset.quantity), seenAt: data.seenAt }).catch(error => notify(error.message, true));
     });
   };
   $('ba-search').oninput = event => { term = event.target.value; paint(); };

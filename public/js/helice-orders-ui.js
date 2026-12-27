@@ -317,6 +317,8 @@ const canRework = order => order.kind === 'bucha' && order.status === 'open' && 
 const isReceipt = order => order.kind === 'bucha' && order.status === 'open' && order.routing[order.completed_stage_count]?.code === 'BUC-04';
 // A contagem real pode passar da OP em bruto e bucha; na hélice, cada peça a mais usaria um bruto não baixado.
 const canExceed = order => ['bruto', 'bucha'].includes(order.kind) && order.status === 'open';
+// Última etapa da hélice: as aprovadas contam no estoque livre até o próximo Atualizar PCP, salvo se já lançadas no Tiny.
+const lastHeliceStage = order => !order.kind && order.status === 'open' && !order.routing[order.completed_stage_count + 1];
 function heliceExecutionForm(order, stage) {
   const waiting = order.status === 'waiting';
   const rework = canRework(order), gate = flowGate(order), receipt = isReceipt(order);
@@ -345,6 +347,7 @@ function heliceExecutionForm(order, stage) {
     ${gate ? '<label id="op-flow-reason" hidden>Motivo para enviar diferente do recomendado<input name="limitReason" maxlength="300"></label>' : ''}
     <label id="op-location" hidden>Local do estoque temporário<input name="location" maxlength="100"></label>
     <p class="analysis-hint" id="op-allocation" role="status"></p>`}
+    ${lastHeliceStage(order) ? '<label class="check"><input type="checkbox" name="inTiny"> <span>O estoque do sistema já inclui estas peças (lançadas no Tiny antes do último Atualizar PCP)</span></label>' : ''}
     <label>Observação (opcional)<input name="notes" maxlength="500"></label>
     <p id="op-execution-status" role="status"></p>
     <div class="op-execution-actions">
@@ -416,7 +419,7 @@ function bindHeliceExecution(order) {
       draft = { action: waiting ? 'release' : 'report', requestId, version: order.version, notes: values.get('notes') };
       if (!waiting) {
         const [approved, scrap, pending, rework, held] = counts(), extra = form.elements.namedItem('extra')?.valueAsNumber ?? 0;
-        Object.assign(draft, { approved, scrap, waiting: pending, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), ...(held ? { held } : {}), ...(form.elements.namedItem('limitReason')?.required ? { limitReason: values.get('limitReason').trim() } : {}), location: values.get('location') });
+        Object.assign(draft, { approved, scrap, waiting: pending, ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), ...(held ? { held } : {}), ...(form.elements.namedItem('inTiny')?.checked ? { inTiny: true } : {}), ...(form.elements.namedItem('limitReason')?.required ? { limitReason: values.get('limitReason').trim() } : {}), location: values.get('location') });
       }
     }
     busy = button.disabled = true;

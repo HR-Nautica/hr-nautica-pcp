@@ -113,7 +113,7 @@ async function renderBuchaAnalysis() {
         + '<td class="row-actions">' + action + '</td></tr>';
     }).join('') || '<tr><td colspan="12"><div class="compact-empty"><strong>Nenhuma bucha para os filtros escolhidos.</strong></div></td></tr>';
     host.querySelectorAll('[data-bu-op]').forEach(button => {
-      button.onclick = () => openBuchaOrderModal(data.rows.find(row => row.code === button.dataset.code), months);
+      button.onclick = () => openBuchaOrderModal(data.rows.find(row => row.code === button.dataset.code), months, data.seenAt);
     });
   };
   const save = async parameters => {
@@ -153,7 +153,7 @@ async function renderBuchaAnalysis() {
     } catch (error) { $('bu-latao-status').textContent = error.message; }
   };
   host.querySelectorAll('[data-latao-buy]').forEach(button => {
-    button.onclick = () => openLataoPurchaseModal(data.latao.find(row => row.diameter === button.dataset.lataoBuy), settings.barMeters).catch(error => notify(error.message, true));
+    button.onclick = () => openLataoPurchaseModal(data.latao.find(row => row.diameter === button.dataset.lataoBuy), settings.barMeters, data.seenAt).catch(error => notify(error.message, true));
   });
   paint();
 }
@@ -273,14 +273,14 @@ async function renderLataoOrderCreate() {
     if (list.some(({ input }) => input.validity.badInput || Number(input.value) < 0)) throw new Error('Informe os metros com números, zero ou mais.');
     const filled = list.filter(({ input }) => Number(input.value) > 0), missing = filled.find(({ row, buchas }) => row.buchas.length && !buchas.length);
     if (missing) throw new Error('Marque para quais buchas é o latão ' + name(missing.row) + '.');
-    return { requestId, lines: filled.map(({ row, input, buchas }) => ({ diameter: row.diameter, meters: Number(input.value), buchas })), supplierId: $('po-supplier').value || null, notes: $('po-notes').value };
+    return { requestId, seenAt: data.seenAt, lines: filled.map(({ row, input, buchas }) => ({ diameter: row.diameter, meters: Number(input.value), buchas })), supplierId: $('po-supplier').value || null, notes: $('po-notes').value };
   } });
   update();
   entries()[0]?.input.focus({ preventScroll: true });
 }
 
 // Compra de um latão: metros (fechados em barras inteiras), observação das barras e buchas atendidas.
-async function openLataoPurchaseModal(row, barMeters) {
+async function openLataoPurchaseModal(row, barMeters, seenAt) {
   const requestId = buRequestId();
   const suppliers = (await request('/api/catalog/suppliers')).items.filter(item => item.status === 'active');
   const withOrder = row.buchas.some(item => item.pieces > 0);
@@ -294,7 +294,7 @@ async function openLataoPurchaseModal(row, barMeters) {
     if (!Number.isFinite(meters) || meters <= 0) throw new Error('Informe quantos metros comprar.');
     const buchas = form.getAll('bucha');
     if (row.buchas.length && !buchas.length) throw new Error('Marque para quais buchas o latão está sendo comprado.');
-    const result = await request('/api/catalog/purchase-orders/latao', { method: 'POST', body: JSON.stringify({ requestId, diameter: row.diameter, meters, buchas, supplierId: form.get('supplierId') || null, notes: form.get('notes') }) });
+    const result = await request('/api/catalog/purchase-orders/latao', { method: 'POST', body: JSON.stringify({ requestId, seenAt, diameter: row.diameter, meters, buchas, supplierId: form.get('supplierId') || null, notes: form.get('notes') }) });
     await downloadPurchaseOrder(result.order).catch(error => notify(error.message, true));
   });
   $('modal-save').textContent = 'Gerar OC';
@@ -312,7 +312,7 @@ async function openLataoPurchaseModal(row, barMeters) {
   update();
 }
 
-function openBuchaOrderModal(row, months) {
+function openBuchaOrderModal(row, months, seenAt) {
   const requestId = buRequestId();
   openModal('Abrir OP de bucha · ' + row.code, 'BUCHAS', '<p><strong>' + escapeHtml(row.code) + '</strong><br><small>' + escapeHtml(row.description ?? '') + '</small></p>'
     + '<p class="order-suggestion">Finalizada ' + buPieces(row.finalizada) + ' · OP em aberto ' + buPieces(row.open_orders) + ' · vulcanização ' + buPieces(row.vulcanizacao) + (row.recebimento ? ' · a receber ' + buPieces(row.recebimento) : '') + ' · retrabalho ' + buPieces(row.retrabalho) + ' · consumo ' + buPieces(row.consumption) + ' pç/mês · sugestão para ' + buMonths(months) + ' meses: <strong>' + (row.need > 0 ? buPieces(row.need) + ' pç' : 'sem sugestão') + '</strong></p>'
@@ -320,7 +320,7 @@ function openBuchaOrderModal(row, months) {
     + '<p class="analysis-hint">A OP começa em Aguardando matéria-prima e segue para Usinagem e Vulcanização. Ao registrar a Usinagem, o latão usado sai do estoque de latão. Ao registrar a Vulcanização, as aprovadas entram no estoque (Finalizada).</p>', async form => {
     const quantity = Number(form.get('quantity'));
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
-    await request('/api/catalog/analysis/buchas/orders', { method: 'POST', body: JSON.stringify({ productId: row.product_id, quantity, requestId }) });
+    await request('/api/catalog/analysis/buchas/orders', { method: 'POST', body: JSON.stringify({ productId: row.product_id, quantity, requestId, seenAt }) });
   });
   $('modal-save').textContent = 'Abrir OP';
   $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });

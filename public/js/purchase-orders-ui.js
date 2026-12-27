@@ -105,7 +105,7 @@ async function renderPurchaseOrderCreate() {
   wirePurchaseConfirm({ path: '/api/catalog/purchase-orders', status, panel, read: () => {
     const lines = inputs().map(input => ({ productId: input.dataset.product, quantity: input.validity.badInput ? NaN : Number(input.value) }));
     if (lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0)) throw new Error('Informe quantidades inteiras.');
-    return { requestId, lines: lines.filter(line => line.quantity > 0), notes: $('po-notes').value };
+    return { requestId, seenAt: data.seenAt, lines: lines.filter(line => line.quantity > 0), notes: $('po-notes').value };
   } });
   update();
   inputs()[0]?.focus({ preventScroll: true });
@@ -299,7 +299,7 @@ function openPurchaseReceive(order) {
 
 // OC de um bruto NR a partir da linha da Análise de Brutos (como Abrir OP): quantidade editável e,
 // ao lado, os meses de venda que a compra cobre e a cobertura do bruto depois dela.
-function openPurchaseOrderModal(row, targetMonths) {
+function openPurchaseOrderModal(row, targetMonths, seenAt) {
   const requestId = poRequestId();
   const monthly = row.monthly, base = (row.physical ?? 0) + (row.on_order ?? 0);
   openModal(`Gerar ordem de compra · ${row.sku}`, 'COMPRAS · BRANDEX', `<p><strong>${escapeHtml(row.sku)}</strong><br><small>${row.used_by.length ? 'Hélices: ' + escapeHtml(row.used_by.join(', ')) : ''}</small></p>
@@ -310,7 +310,7 @@ function openPurchaseOrderModal(row, targetMonths) {
     <p class="analysis-hint">Ao gerar, a OC fica registrada em Estoque e Compras → Ordens de Compra e o Excel é baixado para enviar à Brandex.</p>`, async form => {
     const quantity = Number(form.get('quantity'));
     if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade inteira maior que zero.');
-    const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify({ requestId, lines: [{ productId: row.product_id, quantity }], notes: form.get('notes') }) });
+    const result = await request('/api/catalog/purchase-orders', { method: 'POST', body: JSON.stringify({ requestId, seenAt, lines: [{ productId: row.product_id, quantity }], notes: form.get('notes') }) });
     await downloadPurchaseOrder(result.order).catch(error => notify(error.message, true));
   });
   $('modal-save').textContent = 'Gerar OC';

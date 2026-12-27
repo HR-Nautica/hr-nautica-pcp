@@ -105,12 +105,12 @@ async function renderHeliceAnalysis() {
   const labels = [
     ['Prio.', 'general_priority', 'Prioridade geral: menor Prio2 primeiro; empate pelo SKU.'],
     ['Produto', 'description'], ['SKU', 'primary_sku'], ['Bruto', 'raw_code', 'Código do bruto usado pela hélice (BOM).'],
-    ['Em produção', 'incoming_quantity', 'Entradas previstas: saldo das OPs de hélice em aberto.'],
+    ['Em produção', 'incoming_quantity', 'Entradas previstas: saldo das OPs de hélice em aberto, com os lotes em espera.'],
     ['Localização', 'location', 'Etapa mais adiantada em que há peças desta hélice nas OPs em aberto.'],
     ['Entrada prevista', 'entry_forecast', forecastTip],
     ['Vendido', 'expected_outgoing_quantity', 'Saídas previstas: peças vendidas da planilha de vendas.'],
     ['Estoque físico', 'physical_quantity', 'Saldo físico da planilha do Tiny.'],
-    ['Estoque 1', 'stock_one_quantity', 'Estoque físico − vendido.'],
+    ['Estoque 1', 'stock_one_quantity', 'Estoque físico − vendido + hélices finalizadas que ainda não entraram no Tiny.'],
     ['Estoque virtual', 'virtual_quantity', 'Estoque 1 + em produção.'],
     ['Máx. histórico', 'period_outgoing_quantity', 'Saídas do período (máximo histórico). Último valor importado do Tiny; não é mais atualizado.'],
     ['Média mensal', 'monthly_average', 'Média de venda × fator da média (' + coverageNumber(data.parameters.averageFactor) + ').'],
@@ -132,7 +132,7 @@ async function renderHeliceAnalysis() {
   if (!labels.some(([, key]) => key === sort)) sort = 'general_priority';
   const quantity = value => value === null || value === undefined ? 'Não informado' : Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   for (const item of data.items) item.raw_code = [...new Set(item.raw_products.map(raw => raw.sku))].join(' / ');
-  const productionTip = 'Peças nas OPs de hélice em aberto: a mesma soma da coluna Em produção.' + (totals.waiting ? ' Não inclui ' + brutoPieces(totals.waiting) + ' pç em espera.' : '');
+  const productionTip = 'Peças nas OPs de hélice em aberto: a mesma soma da coluna Em produção.' + (totals.waiting ? ' Inclui ' + brutoPieces(totals.waiting) + ' pç em espera.' : '');
   const soldTip = 'Soma das peças vendidas da planilha de vendas.' + (totals.withoutSold ? ' ' + totals.withoutSold + ' hélice(s) sem essa informação ficam fora da soma.' : '');
   const entryTip = 'Soma da coluna Entrar estoque: em cada hélice, média × ' + goal + ' − Estoque 1 (físico − vendido), nunca menor que zero. Não desconta o que já está em produção.' + (totals.withoutEntry ? ' ' + totals.withoutEntry + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
   const suggestedTip = 'Soma da coluna Colocar OP em ' + totals.toOpen + ' hélice(s): média × ' + horizon + ' − estoque virtual, em dezenas. Já desconta o que está em produção.' + (totals.withoutSuggested ? ' ' + totals.withoutSuggested + ' hélice(s) sem média ou saldo ficam fora da soma.' : '');
@@ -184,7 +184,7 @@ async function renderHeliceAnalysis() {
       if (key === 'entry_forecast') return `<td data-column-key="entry_forecast"${entry.detail?` title="${escapeHtml(entry.detail)}"`:''}>${entry.date?forecastDay(entry.date):'—'}</td>`;
       if (key === 'primary_sku' || key === 'raw_code') return `<td>${escapeHtml(item[key] || 'Não vinculado')}</td>`;
       if (key === 'incoming_quantity' && item[key] == null) return '<td class="stock-number"></td>';
-      return `<td data-column-key="${key}" class="stock-number ${['physical_quantity','stock_one_quantity','virtual_quantity'].includes(key)&&item[key]!=null&&Number(item[key])<0?'analysis-negative':''} ${item[key] == null ? 'is-unknown' : ''}">${key === 'general_priority' ? (item[key] ?? '—') : quantity(item[key])}</td>`;
+      return `<td data-column-key="${key}" class="stock-number ${['physical_quantity','stock_one_quantity','virtual_quantity'].includes(key)&&item[key]!=null&&Number(item[key])<0?'analysis-negative':''} ${item[key] == null ? 'is-unknown' : ''}">${key === 'general_priority' ? (item[key] ?? '—') : quantity(item[key])}${key === 'stock_one_quantity' && item.awaiting_tiny_quantity > 0 ? `<small class="analysis-awaiting">com ${brutoPieces(item.awaiting_tiny_quantity)} finalizadas</small>` : ''}</td>`;
     }).join('')}</tr>${expanded.has(item.id)?`<tr class="analysis-expansion-row"><td colspan="${columns.length}"><div id="structure-${item.id}" data-structure-host="${item.id}" aria-live="polite">${structures.get(item.id)?.error?`<div class="analysis-structure-error" role="alert">${escapeHtml(structures.get(item.id).error)} <button class="secondary" data-retry-structure="${item.id}">Tentar novamente</button></div>`:structures.get(item.id)?.data?analysisStructureMarkup(structures.get(item.id).data,quantity):'<p role="status">Consultando BOM e estoque dos itens…</p>'}</div></td></tr>`:''}`).join('') || `<tr><td colspan="${columns.length}" class="empty">Nenhuma hélice corresponde à busca e à situação selecionadas.</td></tr>`;
     table.querySelectorAll('[data-analysis-sort]').forEach(button => button.onclick = () => {
       const key = button.dataset.analysisSort; descending = sort === key ? !descending : false; sort = key;

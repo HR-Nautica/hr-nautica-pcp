@@ -3,7 +3,8 @@ import XLSX from 'xlsx';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
-import { HELICE_ORDER_PREFIX, readHeliceOrders } from './helice-order-store.js';
+import { HELICE_ORDER_PREFIX, openedOrders, readHeliceOrders } from './helice-order-store.js';
+import { refuseIfOpenedAfter } from './open-guard.js';
 import { BUCHA_STAGES, buchaRouting, buchaStageOf, withRework } from './production-stages.js';
 import { mergePlanilhaAverages, readPlanilha } from './bruto-analysis.js';
 import { normalizeIdentifier } from './production-board.js';
@@ -246,6 +247,7 @@ export async function openBuchaOrder(productId, input, actor) {
       return { order, idempotent: true };
     }
     await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
+    refuseIfOpenedAfter(input.seenAt, await openedOrders(client, 'bucha', id));
     const product = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.unit,i.status,i.item_type,i.source_metadata,i.tiny_import_enabled,s.stock_authority
       FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id WHERE i.id=$1`, [id])).rows[0];
     const issue = buchaStockIssue(product);
