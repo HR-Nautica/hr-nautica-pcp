@@ -8,6 +8,7 @@ import { getHeliceAnalysis } from './helice-analysis.js';
 import { prio2FromStock } from './helice-coverage.js';
 import { FLOW_GATES, FLOW_RULE, flowPlan } from './stage-flow.js';
 import { CAPACITY_DEFAULTS, forecastLots, readCapacity } from './production-forecast.js';
+import { NEW_ORDER_STAGES, buildStageLoad } from './stage-load.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { readBrutoDemand } from './bruto-analysis.js';
 import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
@@ -415,9 +416,10 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
     ...active.filter(({ stage }) => stage < FINISHED_STAGE).map(({ order }) => [order.id, order.routing.slice(order.completed_stage_count).map(stageOfStep)]),
     ...brutoLots.map(lot => [lot.id, Array.from({ length: Math.max(0, BRUTO_LAST_STAGE - lot.stage + 1) }, (_, index) => lot.stage + index)])
   ]);
-  const forecasts = forecastLots({ cards: stages.slice(0, FINISHED_STAGE - 1).flatMap(({ cards }) => cards), paths, stages: capacity, stop, productionMonths, now });
+  const working = stages.slice(0, FINISHED_STAGE - 1).flatMap(({ cards }) => cards);
+  const forecasts = forecastLots({ cards: working, paths, stages: capacity, stop, productionMonths, now });
   for (const { cards } of stages) for (const card of cards) card.forecast = forecasts.get(card.id) ?? null;
-  return { stages, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
+  return { stages, load: { ...buildStageLoad({ cards: working, paths, stages: capacity, items }), names: PRODUCTION_STAGES, new_order: NEW_ORDER_STAGES, routes: {} }, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
 }
 
 const tinyControlsPhysical = item => {
@@ -567,6 +569,13 @@ export async function getProductionBoard() {
     // Médias, Colocar OP e vínculos hélice → bruto da mesma fonte da Análise e das OPs de bruto.
     const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
     const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths, capacity: capacity.stages, stop: capacity.stop });
+    // Hélice com roteiro próprio no cadastro abre a OP na primeira etapa dele (server/helice-analysis.js).
+    for (const { product_id: id, code, name } of (await client.query(`SELECT r.product_id,p.code,p.name FROM public.product_routing_steps r JOIN public.production_steps p ON p.id=r.production_step_id
+      JOIN public.master_items i ON i.id=r.product_id WHERE i.item_type='Hélice usinada' ORDER BY r.product_id,r.sequence`)).rows) {
+      const stage = stageOfStep({ code, name });
+      board.load.routes[id] ??= [];
+      if (stage) board.load.routes[id].push(stage);
+    }
     return {
       ...board, generatedAt: new Date().toISOString(), bruteTargetMonths: parameters.targetMonths, heliceTargetMonths: analysis.parameters.targetMonths, completedVisibleDays: COMPLETED_VISIBLE_DAYS, flowRule: FLOW_RULE, productionMonths: analysis.parameters.productionMonths,
       capacity, pendingBrutoLots: brutoLots.length,
@@ -577,7 +586,7 @@ export async function getProductionBoard() {
 
 // Previsão por OP, para a Análise e as listas: mesmo cálculo do quadro.
 export async function getProductionForecast() {
-  const { stages, generatedAt } = await getProductionBoard();
-  return { generatedAt, orders: Object.fromEntries(stages.flatMap(({ cards }) => cards).filter(card => card.forecast).map(card => [card.id, card.forecast])) };
+  const { stages, load, generatedAt } = await getProductionBoard();
+  return { generatedAt, load, orders: Object.fromEntries(stages.flatMap(({ cards }) => cards).filter(card => card.forecast).map(card => [card.id, card.forecast])) };
 }
 
