@@ -100,4 +100,4 @@ Autorizado pelo responsável a partir da auditoria do PCP (itens 2, 3 e 5).
 - **Já lançado no Tiny**: caixa na última etapa da hélice e no Dar entrada, para quando o estoque da tela já inclui as peças. Evita contar duas vezes.
 - **Mesma sugestão em duas telas** (`server/open-guard.js`): as telas recebem `seenAt` e devolvem ao gerar OP de bruto, OP de bucha, OC de NR, OC de latão e pedido de suprimentos. Se outra OP ou OC do mesmo item entrou depois, a abertura é recusada (`ALREADY_OPENED`, 409) com quem gerou e quando. Recarregar libera. Hélice usinada segue protegida pelo `planToken`.
 
-Limite conhecido: se as peças forem lançadas no Tiny só depois do Atualizar PCP seguinte, a necessidade reaparece até o próximo envio.
+Peças lançadas no Tiny só depois do Atualizar PCP seguinte: a conferência pergunta e mantém a conta (`docs/atualizar-pcp.md`, 27/12/2026). O inventário do Estoque Geral não pergunta: a contagem vale como o físico completo.

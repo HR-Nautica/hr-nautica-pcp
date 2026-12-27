@@ -4,11 +4,16 @@
 
 const pcpNumber = value => value === null || value === undefined ? '—' : Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 const pcpDateTime = value => new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value)).replace(',', '');
-// O Tiny põe a data da exportação no nome: necessidade-compra_22-12-2026-17-14-04.xlsx
+// O Tiny põe a data da exportação no nome: necessidade-compra_22-12-2026-17-14-04.xlsx. Mesma leitura do servidor (exportedAt).
 function pcpExportedAt(name) {
-  const match = /(\d{2})-(\d{2})-(\d{4})-(\d{2})-(\d{2})-\d{2}/.exec(String(name ?? ''));
-  return match ? { day: `${match[1]}/${match[2]}/${match[3]}`, time: `${match[4]}:${match[5]}` } : null;
+  const match = /(?:^|\D)(\d{2})-(\d{2})-(\d{4})-(\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(String(name ?? ''));
+  const at = match && new Date(`${match[3]}-${match[2]}-${match[1]}T${match[4]}:${match[5]}:${match[6]}-03:00`);
+  return at && !Number.isNaN(at.getTime()) && at <= new Date() ? at.toISOString() : null;
 }
+const pcpDay = value => pcpDateTime(value).slice(0, 10);
+const pcpLocalInput = value => new Date(value).toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 16).replace(' ', 'T');
+// De quando é o saldo; o envio pode ter sido depois.
+const pcpPosition = entry => entry.position ? `posição de ${pcpDateTime(entry.position)}, enviada em ${pcpDateTime(entry.updatedAt)}` : `enviada em ${pcpDateTime(entry.updatedAt)}`;
 const pcpBalance = item => item.current === null || item.metrics?.expected_outgoing_quantity == null ? null : Number(item.current) - Number(item.metrics.expected_outgoing_quantity);
 const pcpHash = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -47,13 +52,42 @@ function pcpChangesTable(rows) {
 }
 const pcpListTable = rows => `<table class="pcp-table"><thead><tr><th>Produto</th><th class="stock-number">Vendido</th><th>Motivo</th></tr></thead><tbody>${rows.map(item => `<tr><td><strong>${escapeHtml(item.sku || 'Sem SKU')}</strong><small>${escapeHtml(item.description ?? '')}</small></td><td class="stock-number">${pcpNumber(item.quantity)}</td><td>${escapeHtml(item.reason ?? '')}</td></tr>`).join('')}</tbody></table>`;
 
+// Conferência única: só aparece o que precisa de resposta. O servidor recusa a gravação sem elas.
+const pcpCheck = (id, label) => `<label class="check"><input type="checkbox" data-pcp-check id="${id}"> ${label}</label>`;
+// Nome sem data: a hora sugerida é a do arquivo no computador.
+function pcpTimeMarkup(file, kind) {
+  return `<div class="pcp-check"><strong>O nome da planilha de ${kind === 'stock' ? 'estoque' : 'vendidos'} não traz a data da exportação.</strong>
+    <p>Peças prontas depois dessa hora continuam contando. Sugerida: a data do arquivo no computador.</p>
+    <div class="pcp-time"><label>Exportada em<input type="datetime-local" data-pcp-time="${kind}" value="${pcpLocalInput(file.exportedAt)}"></label>${pcpCheck('pcp-time-' + kind, 'Está certo')}</div></div>`;
+}
+function pcpOlderMarkup({ stock, sales }) {
+  const list = stock ? stock.skus.map(escapeHtml).join(', ') + (stock.count > stock.skus.length ? ' e mais ' + (stock.count - stock.skus.length) : '') : '';
+  return `<div class="pcp-check"><strong>Planilha mais antiga que a já gravada.</strong>
+    ${stock ? `<p>O estoque é de ${pcpDateTime(stock.position)}, mas o sistema já tem saldo de ${pcpDateTime(stock.until)} em ${pcpNumber(stock.count)} ${stock.count === 1 ? 'item' : 'itens'} (${list}). Gravar volta esses saldos no tempo e desfaz inventário feito depois.</p>` : ''}
+    ${sales ? `<p>Os vendidos são de ${pcpDateTime(sales.position)}, e a última planilha gravada é de ${pcpDateTime(sales.until)}.</p>` : ''}
+    ${pcpCheck('pcp-older-ok', 'Quero gravar a planilha mais antiga')}</div>`;
+}
+function pcpPostingMarkup(rows) {
+  const option = (row, value, label) => `<label><input type="radio" name="posted:${escapeHtml(row.key)}" value="${value}"> ${label}</label>`;
+  return `<div class="pcp-check"><strong>${rows.length === 1 ? 'Esta peça já foi lançada' : 'Estas peças já foram lançadas'} no Tiny?</strong>
+    <p>Ficaram prontas ou chegaram antes da exportação. O que ainda não foi lançado continua contando no estoque livre até a próxima planilha.</p>
+    ${rows.length > 1 ? '<div class="pcp-all"><button type="button" class="secondary" data-pcp-posted="yes">Todas lançadas</button><button type="button" class="secondary" data-pcp-posted="no">Nenhuma lançada</button></div>' : ''}
+    <div class="table-wrap"><table class="pcp-table"><thead><tr><th>Produto</th><th>Origem</th><th class="stock-number">Quantidade</th><th>Já está no Tiny?</th></tr></thead><tbody>${rows.map(row => `<tr><td><strong>${escapeHtml(row.sku)}</strong><small>${escapeHtml(row.description ?? '')}</small></td>
+      <td>${escapeHtml(row.source)}<small>${pcpDateTime(row.at)}</small></td><td class="stock-number">${pcpNumber(row.quantity)}</td>
+      <td><span class="pcp-posted" role="radiogroup" aria-label="${escapeHtml(row.sku)} já está no Tiny?">${option(row, 'yes', 'Sim')}${option(row, 'no', 'Não')}</span></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+function pcpChecksMarkup(result, files) {
+  const checks = [...['stock', 'sales'].filter(kind => files[kind].exportedAt).map(kind => pcpTimeMarkup(files[kind], kind)),
+    result.older ? pcpOlderMarkup(result.older) : '', result.posting?.length ? pcpPostingMarkup(result.posting) : '', result.salesDrop ? pcpDropMarkup(result.salesDrop) : ''].filter(Boolean);
+  return checks.length ? `<section class="card pb-warning pcp-checks" role="alert"><h4>${checks.length === 1 ? 'Falta 1 conferência' : `Faltam ${checks.length} conferências`} antes de gravar</h4>${checks.join('')}</section>` : '';
+}
 // Vendido que some sem o estoque baixar (server/sales-drop.js): pede uma confirmação a mais.
 function pcpDropMarkup(drop) {
   const hidden = drop.items.filter(item => item.hides_shortage).length, count = (value, one, many) => pcpNumber(value) + ' ' + (value === 1 ? one : many);
-  return `<section class="card pb-warning pcp-drop" role="alert"><strong>A planilha de vendidos parece incompleta.</strong>
+  return `<div class="pcp-check pcp-drop"><strong>${drop.incomplete === false ? 'Falta que some sem o estoque subir.' : 'A planilha de vendidos parece incompleta.'}</strong>
     <p>Na última atualização havia ${count(drop.previous_pieces, 'peça vendida', 'peças vendidas')} em ${count(drop.previous_items, 'item', 'itens')}. Agora ${count(drop.lost_pieces, 'peça some', 'peças somem')} sem o estoque baixar${drop.zeroed ? `, e ${count(drop.zeroed, 'item volta', 'itens voltam')} a zero` : ''}.${hidden ? ` ${count(hidden, 'item deixa', 'itens deixam')} de aparecer em falta.` : ''}</p>
     <details${drop.items.length <= 8 ? ' open' : ''}><summary>Ver itens (${drop.items.length})</summary><div class="table-wrap"><table class="pcp-table"><thead><tr><th>Produto</th><th class="stock-number">Vendido antes</th><th class="stock-number">Vendido agora</th></tr></thead><tbody>${drop.items.map(item => `<tr><td><strong>${escapeHtml(item.sku)}</strong>${item.hides_shortage ? ' <span class="pcp-short">estava em falta</span>' : ''}<small>${escapeHtml(item.description ?? '')}</small></td><td class="stock-number">${pcpNumber(item.sold)}</td><td class="stock-number">${pcpNumber(item.now)}</td></tr>`).join('')}</tbody></table></div></details>
-    <label class="check"><input type="checkbox" id="pcp-drop-ok"> Conferi: a planilha de vendidos está completa</label></section>`;
+    ${pcpCheck('pcp-drop-ok', 'Conferi: a planilha de vendidos está completa')}</div>`;
 }
 
 function pcpReviewMarkup(result, done) {
@@ -89,11 +123,12 @@ async function renderStockSync() {
     <p id="tiny-status" role="status" aria-live="polite"></p><div id="tiny-preview"></div></section>`;
   const shell = host.querySelector('.sync-shell'), status = $('tiny-status'), panel = $('tiny-preview'), audit = $('tiny-last-update');
   const files = { stock: null, sales: null };
+  const informed = new Map();
   let busy = false, payload = null;
 
   const showLastUpdate = entry => {
     if (!host.contains(audit)) return;
-    audit.innerHTML = entry ? `<span>Última atualização por <strong>${escapeHtml(entry.username)}</strong> · ${escapeHtml([entry.fileName, entry.salesFileName].filter(Boolean).join(' + '))}</span><time datetime="${escapeHtml(entry.updatedAt)}">${escapeHtml(pcpDateTime(entry.updatedAt))}</time>` : 'Nenhuma atualização registrada.';
+    audit.innerHTML = entry ? `<span>Última atualização por <strong>${escapeHtml(entry.username)}</strong> · ${escapeHtml([entry.fileName, entry.salesFileName].filter(Boolean).join(' + '))}</span><time datetime="${escapeHtml(entry.position ?? entry.updatedAt)}">${escapeHtml(pcpPosition(entry))}</time>` : 'Nenhuma atualização registrada.';
   };
   request('/api/catalog/stock/last-update').then(data => { if (!payload) showLastUpdate(data.lastUpdate); }).catch(() => { if (host.contains(audit)) audit.textContent = 'Não foi possível consultar a última atualização.'; });
 
@@ -101,7 +136,7 @@ async function renderStockSync() {
     for (const slot of slots) {
       const label = host.querySelector(`[data-pcp-slot="${slot.key}"]`), file = files[slot.key], exported = pcpExportedAt(file?.name);
       label.classList.toggle('is-filled', Boolean(file));
-      label.querySelector('[data-pcp-name]').textContent = file ? file.name + (exported ? ` · exportada em ${exported.day} às ${exported.time}` : '') : slot.hint;
+      label.querySelector('[data-pcp-name]').textContent = file ? file.name + (exported ? ` · exportada em ${pcpDateTime(exported)}` : '') : slot.hint;
       label.querySelector('.sync-choose').textContent = file ? 'Trocar' : 'Selecionar';
       label.querySelector('input').disabled = busy;
     }
@@ -120,11 +155,12 @@ async function renderStockSync() {
     try {
       const chosen = [files.stock, files.sales];
       for (const file of chosen) if (file.size > 8000000) throw new Error(`${file.name} passa de 8 MB.`);
-      const draft = { requestId: pcpHash(), files: await Promise.all(chosen.map(async file => ({ fileName: file.name, fileBase64: await readFile(file) }))) };
+      const draft = { requestId: pcpHash(), files: await Promise.all(chosen.map(async file => ({ fileName: file.name, fileBase64: await readFile(file),
+        ...(pcpExportedAt(file.name) ? {} : { exportedAt: informed.get(file) ?? new Date(Math.min(file.lastModified || Date.now(), Date.now())).toISOString() }) }))) };
       const result = await request('/api/catalog/stock/preview', { method: 'POST', body: JSON.stringify(draft) });
       if (!host.contains(panel)) return;
       // Arquivos nos campos trocados: o servidor reconhece pelas colunas e a tela acompanha.
-      if (result.fileName !== files.stock.name) [files.stock, files.sales] = [files.sales, files.stock];
+      if (result.fileName !== files.stock.name) { [files.stock, files.sales] = [files.sales, files.stock]; draft.files.reverse(); }
       payload = draft; review(result); status.textContent = '';
     } catch (error) { status.textContent = error.message; } finally { setBusy(false); }
   };
@@ -147,23 +183,30 @@ async function renderStockSync() {
 
   const review = result => {
     shell.classList.add('has-preview');
-    const days = [result.fileName, result.salesFileName].map(pcpExportedAt), different = days[0] && days[1] && days[0].day !== days[1].day;
+    const sent = { stock: payload.files[0], sales: payload.files[1] }, days = [sent.stock, sent.sales].map(file => pcpDay(file.exportedAt ?? pcpExportedAt(file.fileName))), different = days[0] !== days[1];
     const empty = !(result.changes ?? []).some(item => Number(item.metrics?.expected_outgoing_quantity ?? 0) > 0);
     panel.innerHTML = pcpReviewMarkup(result, false)
-      + (different ? `<p class="card pb-warning">As planilhas são de dias diferentes: estoque de ${days[0].day} e vendidos de ${days[1].day}. O saldo livre pode sair errado.</p>` : '')
-      + (result.salesDrop ? pcpDropMarkup(result.salesDrop) : '')
+      + (different ? `<p class="card pb-warning">As planilhas são de dias diferentes: estoque de ${days[0]} e vendidos de ${days[1]}. O saldo livre pode sair errado.</p>` : '')
+      + pcpChecksMarkup(result, sent)
       + (empty && !result.salesDrop ? '<p class="card pb-warning">Nenhum item cadastrado ficou com peças vendidas. Confira se a planilha de vendidos está completa.</p>' : '')
-      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" ${result.updated && !result.salesDrop ? '' : 'disabled'}>Confirmar atualização</button></div></div>`;
-    const checked = $('pcp-drop-ok');
-    if (checked) checked.onchange = () => { $('tiny-confirm').disabled = busy || !checked.checked || !result.updated; };
+      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" disabled>Confirmar atualização</button></div></div>`;
+    const checks = [...panel.querySelectorAll('[data-pcp-check]')], answer = row => panel.querySelector(`input[name="posted:${CSS.escape(row.key)}"]:checked`)?.value;
+    const ready = () => Boolean(result.updated) && checks.every(input => input.checked) && (result.posting ?? []).every(answer);
+    const paintConfirm = () => { $('tiny-confirm').disabled = !ready(); };
+    panel.querySelectorAll('.pcp-checks input:not([data-pcp-time])').forEach(input => { input.onchange = paintConfirm; });
+    panel.querySelectorAll('[data-pcp-posted]').forEach(button => { button.onclick = () => { panel.querySelectorAll(`.pcp-posted input[value="${button.dataset.pcpPosted}"]`).forEach(input => { input.checked = true; }); paintConfirm(); }; });
+    // Outra hora muda o que ficou de fora da planilha: confere de novo.
+    panel.querySelectorAll('[data-pcp-time]').forEach(input => { input.onchange = () => { if (busy || !input.value) return; informed.set(files[input.dataset.pcpTime], new Date(input.value + ':00-03:00').toISOString()); analyze(); }; });
+    paintConfirm();
     $('tiny-cancel').onclick = () => { if (busy) return; clearReview(); files.stock = files.sales = null; paintSlots(); status.textContent = 'Atualização cancelada. Nada foi gravado.'; };
     $('tiny-confirm').onclick = async () => {
       if (busy || !payload) return;
       const confirm = $('tiny-confirm'), cancel = $('tiny-cancel');
-      const confirmSalesDrop = Boolean(checked?.checked);
-      setBusy(true); confirm.disabled = cancel.disabled = true; if (checked) checked.disabled = true; status.textContent = 'Gravando estoque e vendidos…';
+      const answers = { confirmSalesDrop: Boolean($('pcp-drop-ok')?.checked), confirmOlder: Boolean($('pcp-older-ok')?.checked), posted: Object.fromEntries((result.posting ?? []).map(row => [row.key, answer(row) === 'yes'])) };
+      const lock = value => { confirm.disabled = cancel.disabled = value; panel.querySelectorAll('.pcp-checks input,.pcp-checks button').forEach(input => { input.disabled = value; }); };
+      setBusy(true); lock(true); status.textContent = 'Gravando estoque e vendidos…';
       try {
-        const saved = await request('/api/catalog/stock/sync', { method: 'POST', body: JSON.stringify({ ...payload, expectedPlan: result.planChecksum, confirmSalesDrop }) });
+        const saved = await request('/api/catalog/stock/sync', { method: 'POST', body: JSON.stringify({ ...payload, expectedPlan: result.planChecksum, ...answers }) });
         if (!host.contains(panel)) return;
         if (saved.lastUpdate) showLastUpdate(saved.lastUpdate);
         panel.innerHTML = pcpReviewMarkup(saved, true) + '<div class="sync-footer"><p>Atualização registrada. ' + pcpAverages(saved) + '</p><div class="sync-buttons"><button id="tiny-reset" class="secondary">Enviar outras</button><button id="pcp-supplies" class="secondary">Ver Suprimentos</button><button id="pcp-analysis">Ver Hélices</button></div></div>';
@@ -174,7 +217,7 @@ async function renderStockSync() {
       } catch (error) {
         if (!host.contains(panel)) return;
         status.textContent = error.message;
-        if (error.status === 409) clearReview(); else { confirm.disabled = cancel.disabled = false; if (checked) checked.disabled = false; }
+        if (error.status === 409) clearReview(); else lock(false);
       } finally { setBusy(false); }
     };
   };

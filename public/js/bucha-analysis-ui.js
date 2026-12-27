@@ -17,7 +17,7 @@ async function renderBuchaAnalysis() {
   $('page-actions').innerHTML = (data.latao.length ? '<button id="bu-new-po">Gerar OC de latão' + (lataoToBuy ? ' (' + lataoToBuy + ')' : '') + '</button>' : '')
     + (data.missingModels ? '<button class="secondary" id="bu-register">Cadastrar buchas faltantes (' + data.missingModels + ')</button>' : '')
     + (!data.initialImport && data.planilha ? '<button class="secondary" id="bu-import">Carga inicial das buchas</button>' : '')
-    + (data.planilha && data.initialImport && !data.buchaDebit ? '<button class="secondary" id="bu-inventory">Fazer inventário e ligar baixa</button>' : '')
+    + (data.planilha && !data.buchaDebit ? '<button class="secondary" id="bu-inventory">Fazer inventário e ligar baixa</button>' : '')
     + '<details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
     + (data.buchaDebit ? '<button type="button" role="menuitem" id="bu-inventory">Inventário de buchas</button>' : '')
     + '<button type="button" role="menuitem" id="bu-planilha">' + (data.planilha ? 'Atualizar dados da planilha' : 'Carregar dados da planilha') + '</button>'
@@ -49,7 +49,8 @@ async function renderBuchaAnalysis() {
     data.initialImport ? '' : 'Carga inicial das buchas não feita: estoque e OPs da planilha ainda não estão no sistema.'].filter(Boolean);
   const sources = 'Dados das buchas: ' + data.planilha.fileName + ' (' + data.planilha.buchas + ' buchas, ' + data.planilha.helices + ' hélices), atualizado por ' + data.planilha.importedBy + ' em ' + new Date(data.planilha.importedAt).toLocaleDateString('pt-BR') + '.';
   const saved = data.updatedAt ? 'Salvo por ' + (data.updatedBy ?? '') + ' em ' + new Date(data.updatedAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + '.' : 'Valor padrão, ainda não salvo.';
-  host.innerHTML = '<section class="pb-summary ba-summary" aria-label="Resumo das buchas">'
+  host.innerHTML = (data.buchaDebit ? '' : '<p class="card pb-warning bu-debit-off"><strong>Baixa desligada:</strong> o Embuchamento ainda não tira buchas do estoque. ' + (data.initialImport ? '' : 'Faça a carga inicial e depois o inventário. ') + 'O primeiro inventário liga a baixa.</p>')
+    + '<section class="pb-summary ba-summary" aria-label="Resumo das buchas">'
     + '<div class="stock-stat"><small>Estoque (finalizada) ' + infoIcon(tips.finalizada, 'Estoque') + '</small><strong>' + buPieces(total('finalizada')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>OP em aberto ' + infoIcon('OPs aguardando matéria-prima e em Usinagem (na planilha: OP em aberto, ENTREGUE vazio).', 'OP em aberto') + '</small><strong>' + buPieces(total('open_orders')) + ' pç</strong></div>'
     + '<div class="stock-stat"><small>Vulcanização · retrabalho ' + infoIcon('Peças em Vulcanização (Para vulcanizar) e Em retrabalho. Aguardando recebimento: ' + buPieces(total('recebimento')) + ' pç. Em produção total: ' + buPieces(total('in_production')) + ' pç.', 'Vulcanização e retrabalho') + '</small><strong>' + buPieces(total('vulcanizacao')) + ' · ' + buPieces(total('retrabalho')) + ' pç</strong></div>'
@@ -191,7 +192,7 @@ function lataoSectionMarkup(data) {
 function openBuchaInventory(data) {
   const first = !data.buchaDebit, rows = data.rows.filter(row => row.registered && !row.issue).sort((a, b) => a.code.localeCompare(b.code, 'pt-BR', { numeric: true }));
   openModal('Inventário de buchas', 'BUCHAS', '<p>Conte as buchas prontas que ainda não foram montadas, incluindo as que já estão no Embuchamento. ' + (first
-      ? 'Ao salvar, a contagem vira o estoque e cada Embuchamento registrado passa a dar baixa.' : 'Preencha só as que contou.') + '</p>'
+      ? 'Ao salvar, a contagem vira o estoque e cada Embuchamento registrado passa a dar baixa.' + (data.initialImport ? '' : ' <strong>A carga inicial das buchas ainda não foi feita</strong> e fica bloqueada para as buchas com saldo: se for usar, faça antes.') : 'Preencha só as que contou.') + '</p>'
     + '<table class="ba-table"><thead><tr><th>Bucha</th><th class="stock-number">No sistema</th><th class="stock-number">Contagem</th></tr></thead><tbody>'
     + rows.map(row => '<tr><td><strong>' + escapeHtml(row.code) + '</strong><small>' + escapeHtml(row.description ?? '') + '</small></td><td class="stock-number">' + buPieces(row.finalizada) + '</td><td class="stock-number"><input class="po-qty" type="number" name="' + escapeHtml(row.code) + '" min="0" step="1" inputmode="numeric"' + (first ? ' required' : '') + ' aria-label="Contagem de ' + escapeHtml(row.code) + '"></td></tr>').join('') + '</tbody></table>', async form => {
     if (!$('modal-form').reportValidity()) throw new Error(first ? 'Informe a contagem de todas as buchas. Use 0 para as que não tem.' : 'Confira as contagens.');

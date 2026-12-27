@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { calculateStockPlanning } from './stock-planning.js';
 import { currentBuchaOrder } from './production-stages.js';
+import { outsideTiny } from './tiny-position.js';
 
 // Registros versionados no PostgreSQL existente. Esta chave não admite escrita pela API genérica.
 export const HELICE_ORDER_PREFIX = 'hrn_helice_order_v1:';
@@ -12,7 +13,8 @@ export async function readHeliceOrders(client, productIds = null) {
 }
 // Hélice finalizada depois da última posição do Tiny: já está pronta, mas o físico importado ainda não a contém.
 // Sai da conta quando o Atualizar PCP (ou o inventário) trouxer uma posição mais nova. `in_tiny`: já lançada no Tiny ao finalizar.
-const awaitingTiny = (orders, position) => !position ? 0 : orders.filter(order => !order.kind && order.status === 'completed' && !order.in_tiny && Date.parse(order.finished_at) > new Date(position).getTime())
+// `not_in_tiny_at`: confirmada fora do Tiny no Atualizar PCP (tiny-posting.js); continua contando.
+const awaitingTiny = (orders, position) => orders.filter(order => !order.kind && order.status === 'completed' && outsideTiny({ at: order.finished_at, in_tiny: order.in_tiny, not_in_tiny_at: order.not_in_tiny_at }, position))
   .reduce((sum, order) => sum + (order.finished_quantity ?? 0), 0);
 
 export async function attachHeliceOrders(client, items) {

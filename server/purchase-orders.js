@@ -151,14 +151,14 @@ export async function receivePurchaseOrder(orderId, input, actor) {
       const target = byProduct.get(line.product_id);
       if (!target) throw new CatalogError('Item não pertence a esta ordem de compra.');
       const remaining = target.quantity - target.received_quantity;
-      if (line.quantity > remaining) throw new CatalogError(`${target.sku}: recebimento maior que o pendente (${remaining}).`);
+      if (line.quantity > remaining && input.confirmExcess !== true) throw new CatalogError(`${target.sku}: recebimento maior que o pendente (${remaining}). Confirme o excedente para dar entrada em tudo.`, 'PO_EXCESS', 422);
       const credited = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=COALESCE(physical_quantity,0)+$2::numeric,
         version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
         WHERE product_id=$1 AND stock_authority='erp' RETURNING physical_quantity,version`, [line.product_id, line.quantity, actor]);
       if (!credited.rowCount) throw new CatalogError(`${target.sku}: estoque não controlado pelo ERP. Configure o controle interno antes de receber.`, 'PO_STOCK_UNAVAILABLE', 409);
       target.received_quantity += line.quantity;
       const current = Number(credited.rows[0].physical_quantity);
-      credits.push({ product_id: line.product_id, sku: target.sku, quantity: line.quantity, previous: current - line.quantity, current });
+      credits.push({ product_id: line.product_id, sku: target.sku, quantity: line.quantity, ...(line.quantity > remaining ? { excess: line.quantity - Math.max(0, remaining) } : {}), previous: current - line.quantity, current });
     }
     order.status = order.lines.every(line => line.received_quantity >= line.quantity) ? 'received' : 'partial';
     order.version++;
@@ -190,7 +190,35 @@ export async function cancelPurchaseOrder(orderId, input, actor) {
   });
 }
 
-const STATUS = { open: 'Aberta', partial: 'Recebida em parte', received: 'Recebida', cancelled: 'Cancelada' };
+// O que falta não vem mais (auditoria de 27/12/2026, A4): encerra a OC recebida em parte. O pendente deixa de contar como "em pedido";
+// o estoque não muda. Sem nenhum recebimento, o caminho é cancelar.
+export async function closePurchaseOrder(orderId, input, actor) {
+  validActor(actor);
+  const version = input?.version, reason = String(input?.reason ?? '').trim().slice(0, 300);
+  if (!Number.isSafeInteger(version) || version < 1) throw new CatalogError('Versão da ordem inválida.');
+  if (!reason) throw new CatalogError('Informe o motivo para encerrar o saldo.');
+  return transaction(async client => {
+    await client.query(LOCK);
+    const { key, order } = await lockOrder(client, orderId);
+    if (order.status === 'closed') return { order, idempotent: true };
+    if (order.version !== version) throw new CatalogError('A ordem de compra mudou. Reabra antes de encerrar.', 'PO_STALE', 409);
+    if (order.status !== 'partial') throw new CatalogError('Só a ordem recebida em parte tem saldo a encerrar.');
+    const at = new Date().toISOString(), lines = [];
+    for (const line of order.lines) {
+      const pending = roundMeters(line.quantity - line.received_quantity);
+      if (!(pending > 0)) continue;
+      line.closed_quantity = pending;
+      lines.push({ sku: line.sku, quantity: pending });
+    }
+    Object.assign(order, { status: 'closed', closed_at: at, closed_by: actor, close_reason: reason, version: order.version + 1 });
+    order.events.push({ action: 'close', actor, at, notes: reason, lines });
+    await saveOrder(client, key, order);
+    await audit(client, key, 'CLOSE_PO', order.version, { number: order.number, reason, lines }, actor);
+    return { order, idempotent: false };
+  });
+}
+
+const STATUS = { open: 'Aberta', partial: 'Recebida em parte', received: 'Recebida', closed: 'Encerrada com saldo', cancelled: 'Cancelada' };
 export async function exportPurchaseOrder(orderId) {
   const order = (await listPurchaseOrders()).find(item => item.id === String(orderId).toLowerCase());
   if (!order) throw new CatalogError('Ordem de compra não encontrada.', 'PO_NOT_FOUND', 404);
@@ -329,7 +357,10 @@ export async function receiveLataoOrder(orderId, input, actor) {
       const line = order.lines.find(item => item.diameter === entry.diameter);
       if (!line) throw new CatalogError('Latão não pertence a esta ordem de compra.');
       const remaining = roundMeters(line.quantity - line.received_quantity);
-      if (entry.meters > remaining) throw new CatalogError(`${line.sku}: recebimento maior que o pendente (${remaining.toLocaleString('pt-BR')} m).`);
+      if (entry.meters > remaining) {
+        if (input.confirmExcess !== true) throw new CatalogError(`${line.sku}: recebimento maior que o pendente (${remaining.toLocaleString('pt-BR')} m). Confirme o excedente para dar entrada em tudo.`, 'PO_EXCESS', 422);
+        entry.excess = roundMeters(entry.meters - Math.max(0, remaining));
+      }
       line.received_quantity = roundMeters(line.received_quantity + entry.meters);
       entry.sku = line.sku;
     }

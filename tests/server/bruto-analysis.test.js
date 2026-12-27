@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { linkBrutos } from '../../server/sku-links.js';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import { buildBrutoPriorities, buildBrutoRows, mergePlanilhaAverages, parseBrutoSheet, parseCoverageSheet } from '../../server/bruto-analysis.js';
@@ -70,7 +71,7 @@ test('aba Cobertura: hélice, código bruto e média; sistema sem média usa a d
   const planilha = parseCoverageSheet(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
   assert.deepEqual(planilha.codes, ['NR 10', 'INJETADA']);
   const system = [{ id: 'a', primary_sku: 'HR A', monthly_average: 25, raw_products: [] }, { id: 'b', primary_sku: 'HR B', monthly_average: null, raw_products: [] }];
-  const { items, links } = mergePlanilhaAverages(system, planilha);
+  const { items } = mergePlanilhaAverages(system, planilha), { links } = linkBrutos({ items, sheet: planilha.helices, activeBrutos: new Set() });
   assert.deepEqual(items.map(item => [item.primary_sku, item.monthly_average, item.average_source]), [['HR A', 25, 'tiny'], ['HR B', 829.2, 'planilha'], ['HR C', 2.8, 'planilha']]);
   const rows = buildBrutoRows({ items, bruteLinks: links, codes: planilha.codes, targetMonths: 2 });
   const injetada = rows.find(row => row.sku === 'INJETADA');

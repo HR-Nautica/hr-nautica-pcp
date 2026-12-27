@@ -127,6 +127,8 @@ async function renderBrutoAnalysis() {
     + '<div class="card table-wrap ba-table-wrap" role="region" aria-label="Brutos; role horizontalmente para ver todas as colunas" tabindex="0">'
     + '<table class="ba-table"><thead id="ba-head"></thead><tbody id="ba-rows"></tbody></table></div>';
 
+  if (data.linkConflicts?.length) host.insertAdjacentHTML('afterbegin', '<details class="card pb-warning ba-conflicts"><summary><strong>Cadastro e planilha indicam brutos diferentes para ' + data.linkConflicts.length + (data.linkConflicts.length === 1 ? ' hélice' : ' hélices') + '.</strong> Vale o cadastro.</summary><ul>'
+    + data.linkConflicts.map(item => '<li><strong>' + escapeHtml(item.sku) + '</strong>: cadastro ' + escapeHtml(item.catalog.join(', ')) + ' · planilha ' + escapeHtml(item.sheet) + '</li>').join('') + '</ul></details>');
   bindLigaPanel(data.liga);
   const ligaOf = new Map(data.liga.items.map(item => [item.sku, item]));
   const paint = () => {

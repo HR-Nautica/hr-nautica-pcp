@@ -1,4 +1,5 @@
 import { normalizeIdentifier } from './production-board.js';
+import { readSkuNames, renameHelices } from './sku-links.js';
 
 // Baixa das buchas (autorizada pelo responsável em 27/12/2026): ao registrar o Embuchamento saem do estoque as buchas das
 // hélices aprovadas e do refugo; as em espera saem quando forem registradas. Mesma transação, uma única vez por apontamento.
@@ -16,8 +17,10 @@ export async function readBuchaDebit(client) {
 export async function consumeBuchas(client, order, pieces, actor) {
   if (!pieces || !await readBuchaDebit(client)) return null;
   const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [PLANILHA_KEY])).rows[0];
-  const needs = new Map(), sku = normalizeIdentifier(order.sku);
-  for (const link of (row ? JSON.parse(row.value).helices : null) ?? []) {
+  const links = (row ? JSON.parse(row.value).helices : null) ?? [];
+  // SKU trocado depois da planilha ou da abertura da OP: os dois lados são levados ao nome de hoje.
+  const needs = new Map(), names = await readSkuNames(client, [order.sku, ...links.map(link => link.sku)]), sku = normalizeIdentifier(names.current(order.sku));
+  for (const link of renameHelices(names, links)) {
     if (normalizeIdentifier(link.sku) === sku && link.per_helice > 0) needs.set(link.bucha_code, (needs.get(link.bucha_code) ?? 0) + link.per_helice * pieces);
   }
   const moved = [];

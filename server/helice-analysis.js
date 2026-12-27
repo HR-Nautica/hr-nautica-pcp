@@ -5,6 +5,7 @@ import { HELICE_ORDER_PREFIX, readHeliceOrders, recordHeliceOrder } from './heli
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { COVERAGE_DEFAULTS, calculateHeliceCoverage, rankHeliceCoverage } from './helice-coverage.js';
 import { averageReview } from './average-review.js';
+import { followHelices, readSkuNames } from './sku-links.js';
 import { HELICE_FIRST_STAGE, standardRouting } from './production-stages.js';
 
 const SETTINGS_KEY = 'hrn_helice_coverage_v1';
@@ -62,7 +63,8 @@ async function applyAverageSource(client, items) {
   for (const item of items) item.average_source = 'tiny';
   if (setting.source !== 'planilha' || !setting.sheet) return setting;
   const normalize = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
-  const bySku = new Map((setting.sheet.helices ?? []).filter(entry => entry.monthly !== null && entry.monthly !== undefined).map(entry => [normalize(entry.sku), entry.monthly]));
+  const listed = setting.sheet.helices ?? [];
+  const bySku = new Map(followHelices(await readSkuNames(client, listed.map(entry => entry.sku)), listed).filter(entry => entry.monthly !== null && entry.monthly !== undefined).map(entry => [normalize(entry.sku), entry.monthly]));
   for (const item of items) {
     const monthly = bySku.get(normalize(item.primary_sku));
     if (monthly === undefined) continue;

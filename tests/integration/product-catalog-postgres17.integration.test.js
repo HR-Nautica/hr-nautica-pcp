@@ -115,7 +115,9 @@ test('inventário confirma ajustes em lote, preserva Tiny e rejeita saldo concor
   assert.equal((await stock(product.id)).stock_authority, 'tiny_import');
   const stale = count({ BR: 4, BU: 17 });
   const stalePreview = await importStockInventory(stale, { ...options, preview: true });
-  assert.equal(stalePreview.issues.length, 1);
+  // Bruto com saldo concorrente e bucha antes do primeiro inventário dela.
+  assert.deepEqual(stalePreview.issues.map(issue => issue.sku).sort(), ['BR', 'BU']);
+  assert.match(stalePreview.issues.find(issue => issue.sku === 'BU').reason, /Análise → Buchas/);
   await assert.rejects(importStockInventory(stale, { ...options, expectedPlan: stalePreview.planChecksum }), { status: 409 });
   assert.equal(Number((await stock(bushing.id)).physical_quantity), 25);
   assert.equal((await admin.query("SELECT count(*) FROM public.product_catalog_imports WHERE source_schema='stock_inventory_v1'")).rows[0].count, '1');
@@ -385,14 +387,16 @@ test('rota Atualizar PCP exige as duas planilhas, aceita qualquer ordem e grava 
  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
  try{
   await createProduct({sku:'ROTA',description:'Rota',family:'helices',itemType:'Hélice usinada',unit:'UN',tinyImportEnabled:true},'pcp');
-  const file=(fileName,buffer)=>({fileName,fileBase64:Buffer.from(buffer).toString('base64')}),stock=file('tiny.xlsx',tinyExport([['ROTA',9]])),sales=file('vendas.xls',salesWorkbook([['ROTA',11]]));
+  const exportedAt=new Date(Date.now()-60000).toISOString(),file=(fileName,buffer)=>({fileName,fileBase64:Buffer.from(buffer).toString('base64'),exportedAt}),stock=file('tiny.xlsx',tinyExport([['ROTA',9]])),sales=file('vendas.xls',salesWorkbook([['ROTA',11]]));
   const send=async(path,body)=>{const response=await fetch(`http://127.0.0.1:${server.address().port}/stock/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:'e'.repeat(32),...body})});return [response.status,await response.json()];};
   for(const files of [undefined,[stock],[stock,stock],[sales,sales]])assert.equal((await send('preview',{files}))[0],400);
   assert.equal((await send('sync',{files:[stock,sales]}))[0],400);
+  // Nome sem data e sem a hora informada: não assume a hora do envio.
+  const undated=await send('preview',{files:[{...stock,exportedAt:null},sales]});assert.deepEqual([undated[0],undated[1].code],[422,'TINY_EXPORT_TIME']);
   const [status,preview]=await send('preview',{files:[sales,stock]});
   assert.deepEqual([status,preview.fileName,preview.salesFileName,preview.updated],[200,'tiny.xlsx','vendas.xls',1]);
   const [,saved]=await send('sync',{files:[stock,sales],expectedPlan:preview.planChecksum});
-  assert.equal(saved.lastUpdate.username,'lucas');assert.deepEqual(await metric('ROTA'),[9,11,null,null]);
+  assert.deepEqual([saved.lastUpdate.username,saved.lastUpdate.position],['lucas',exportedAt]);assert.deepEqual(await metric('ROTA'),[9,11,null,null]);
   // Pela rota: sem a confirmação recusa, com ela grava.
   const fewer={requestId:'f'.repeat(32),files:[stock,file('vendas.xls',salesWorkbook([['OUTRO',1]]))]},[,drop]=await send('preview',fewer);
   assert.equal((await send('sync',{...fewer,expectedPlan:drop.planChecksum}))[1].code,'SALES_DROP_CONFIRM');
@@ -447,7 +451,9 @@ test('carga inicial da planilha cria OPs na etapa atual sem baixar bruto e é ú
   await assert.rejects(importProductionLots(other,{actor:'pcp',fileName:'Outra.xlsx',preview:false,expectedPlan:otherPreview.planToken}),{code:'PRODUCTION_IMPORT_DONE'});
   let board=await getProductionBoard();
   assert.equal(board.stages[3].cards[0].number,'OPH-000001');assert.equal(board.stages[1].cards[0].kind,'bruto_lot');
-  assert.equal(board.stages[1].cards[0].monthly_average,5);assert.equal(board.initialImport.unmatched[0].sku,'HR ZZ 999');
+
+  // A hélice usa outro bruto no cadastro: o vínculo da carga inicial não soma a média de novo.
+  assert.equal(board.stages[1].cards[0].monthly_average,null);assert.equal(board.initialImport.unmatched[0].sku,'HR ZZ 999');
   await executeHeliceOrder(order.id,{action:'report',requestId:'7'.repeat(32),version:1,approved:18,scrap:2,waiting:0,location:''},'operador');
   board=await getProductionBoard();
   assert.deepEqual([board.stages[3].cards.length,board.stages[4].cards[0].pieces],[0,18]);
@@ -646,7 +652,7 @@ test('cancelar OP da planilha não devolve bruto, porque ela não deu baixa no s
   assert.equal(Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[raw.id])).rows[0].physical_quantity),10);
 });
 
-import { cancelPurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../../server/purchase-orders.js';
+import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../../server/purchase-orders.js';
 test('ordem de compra dos brutos NR: sugestão por cobertura, OC para a Brandex, Excel e recebimento no estoque',async()=>{
   await orderFixture('COQUILHA 02');
   await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120,0.5],[2,'Hélice NR 2',2,'HR M','nr 32',5,0.2],[3,'Hélice NR 3',3,'HR K','nr 44',30,4.5]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
@@ -859,7 +865,7 @@ test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao
   assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).order.status,'partial');
   assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).idempotent,true);
   assert.deepEqual([(await latao()).stock_m,(await latao()).on_order_m],[8,6]);
-  await assert.rejects(receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:7,invoice:'1'},'estoque'),/maior que o pendente/);
+  await assert.rejects(receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:7,invoice:'1'},'estoque'),{code:'PO_EXCESS'});
   assert.equal((await receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:6,invoice:'12346'},'estoque')).order.status,'received');
   assert.equal((await latao()).stock_m,14);
   // OP nova de 100 pç: 10 refugadas na usinagem e 20 separadas em espera. Só o apontamento da usinagem baixa, uma única vez.
@@ -1346,7 +1352,7 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
 test('suprimentos: pedido de kit acompanha cada peça; sobra e cancelamento voltam ao estoque de juntas',async()=>{
   const id=()=>randomBytes(16).toString('hex'),who={actor:'lucas',fileName:'kits.xlsx'};
   await createProduct({sku:'SKK 1',family:'componentes',description:'KIT DE JUNTAS - RV',unit:'UN',itemType:'Componente',status:'active'},'lucas');
-  const wait=()=>new Promise(done=>setTimeout(done,5)),tiny=async quantity=>{await wait();await syncTinyStock(stockWorkbook([['SKK 1',quantity+1]]),{actor:'test',fileName:'tiny.xlsx',sales:salesWorkbook([['SKK 1',1]]),requestId:id()});await wait();};
+  const wait=()=>new Promise(done=>setTimeout(done,5)),tiny=async(quantity,launched=true)=>{await wait();const book=stockWorkbook([['SKK 1',quantity+1]]),options={actor:'test',fileName:'tiny.xlsx',sales:salesWorkbook([['SKK 1',1]]),requestId:id()},{posting=[]}=await syncTinyStock(book,{...options,preview:true});await syncTinyStock(book,{...options,posted:Object.fromEntries(posting.map(row=>[row.key,launched]))});await wait();return posting.map(row=>[row.sku,row.source,row.quantity]);};
   const file=supplySheet({items:[['SKK 1','KIT DE JUNTAS - RV','ALBERTO']],averages:[['SKK 1',50]],kits:[['SKK 1','CABEÇOTE - RV','SKA 1',1,null],['SKK 1','JOGO - RV','SKB 1',1,null]],open:[]}),plan=await importSupplySheet(file,who);
   await importSupplySheet(file,{...who,preview:false,expectedPlan:plan.planToken});
   const row=async()=>{const {on_order,suggested}=(await getSupplyAnalysis()).rows.find(item=>item.sku==='SKK 1');return[on_order,suggested];};
@@ -1362,7 +1368,9 @@ test('suprimentos: pedido de kit acompanha cada peça; sobra e cancelamento volt
   assert.deepEqual((await line('SKB 1')).kit_order,{quantity:100,done:0,possible:100});
   // 60 de B fecham 60 kits: continuam contando até o Tiny mostrar os 60.
   await receive('SKB 1',60);assert.deepEqual(await row(),[100,months-100]);
-  await tiny(60);assert.deepEqual(await row(),[40,months-100]);
+  // Atualizar PCP antes de lançar os kits no Tiny: a tela pergunta e, sem o lançamento, eles seguem contando. Pergunta de novo na próxima.
+  assert.deepEqual([await tiny(0,false),await row()],[[['SKK 1','Kit completo',60]],[100,months-100]]);
+  assert.deepEqual([await tiny(60),await row()],[[['SKK 1','Kit completo',60]],[40,months-100]]);
   // B cancelada: os 40 que faltam voltam para a sugestão e as 30 de A que sobraram, para o estoque de juntas.
   assert.deepEqual((await cancel('SKB 1')).released,[{sku:'SKA 1',quantity:30}]);
   assert.deepEqual([await row(),await spare()],[[0,months-60],{'SKA 1':30,'SKB 1':0}]);
@@ -1464,8 +1472,7 @@ test('mesma sugestão em duas telas: só a primeira gera OP ou OC; depois de rec
     await open('bia',await captureSeenAt());
     // Ao mesmo tempo, com a mesma leitura: exatamente uma entra.
     const same=await captureSeenAt(),both=await Promise.allSettled([open('ana',same),open('bia',same)]);
-    assert.deepEqual(both.map(result=>result.status).sort(),['fulfilled','rejected']);
-    assert.equal(both.find(result=>result.status==='rejected').reason.code,'ALREADY_OPENED');
+    assert.deepEqual(both.map(result=>result.reason?.code??'abriu').sort(),['ALREADY_OPENED','abriu']);
   }
   assert.equal((await readSupplyState(admin)).orders.lines.length,3);
 });
@@ -1483,12 +1490,70 @@ test('hélice finalizada não volta para a sugestão até o próximo Atualizar P
   await run(4096);
   assert.deepEqual(await view(),[6,30,null,0]);
   // Arquivo exportado antes de a OP terminar: o físico ainda não tem as peças, mesmo enviado depois.
-  await syncTinyStock(stockWorkbook([['HE',6]]),{actor:'t',fileName:'necessidade-compra_01-01-2026-08-00-00.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'a'.repeat(32)});
+  const old={actor:'t',fileName:'necessidade-compra_01-01-2026-08-00-00.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'a'.repeat(32)};
+  assert.deepEqual((await syncTinyStock(stockWorkbook([['HE',6]]),{...old,preview:true})).older.stock.skus,['HE']);
+  await assert.rejects(syncTinyStock(stockWorkbook([['HE',6]]),old),{code:'OLDER_SHEET_CONFIRM',status:422});
+  await syncTinyStock(stockWorkbook([['HE',6]]),{...old,confirmOlder:true});
   assert.deepEqual(await view(),[6,30,null,0]);
-  await syncTinyStock(stockWorkbook([['HE',46]]),{actor:'t',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'b'.repeat(32)});
+  assert.equal((await getLastTinyStockUpdate()).position,'2026-01-01T11:00:00.000Z');
+  // Planilha nova, OP ainda não lançada no Tiny: sem resposta não grava; com "não", as peças seguem no estoque livre.
+  const send=(quantity,seed,extra={})=>syncTinyStock(stockWorkbook([['HE',quantity]]),{actor:'t',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:seed.repeat(32),...extra});
+  const {posting}=await send(6,'b',{preview:true});
+  assert.deepEqual(posting.map(row=>[row.sku,row.quantity]),[['HE',40]]);
+  await assert.rejects(send(6,'b'),{code:'TINY_POSTING_REQUIRED',status:422});
+  await assert.rejects(send(6,'b',{requireExportTime:true}),{code:'TINY_EXPORT_TIME'});
+  await assert.rejects(send(6,'b',{stockAt:new Date(Date.now()+3600000).toISOString()}),{code:'TINY_EXPORT_TIME'});
+  await send(6,'b',{posted:{[posting[0].key]:false}});
+  assert.deepEqual(await view(),[6,30,null,0]);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='FORA_TINY'")).rows[0].total,1);
+  // Lançada: entra pelo físico e não conta duas vezes.
+  await send(46,'c',{posted:{[posting[0].key]:true}});
   assert.deepEqual(await view(),[46,30,null,0]);
   assert.equal((await run(8192,{inTiny:true})).in_tiny,true);
   assert.deepEqual(await view(),[46,30,null,0]);
+});
+
+test('hélice trocada de SKU leva média, bruto e bucha; inativa sai da conta; um bruto por hélice',async()=>{
+  const {product,raw}=await orderFixture('COQUILHA 02');
+  await registerBrutoModels({preview:false},'pcp');
+  const other=await createProduct({sku:'HP',description:'Hélice da planilha',itemType:'Hélice usinada',family:'helices',unit:'UN'},'pcp');
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice teste',1,'HE','COQUILHA 03',5],[2,'Hélice da planilha',2,'HP','COQUILHA 02',40],[3,'Sem cadastro',3,'HX','COQUILHA 02',7]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});
+  const view=async()=>{const {rows,linkConflicts}=await getBrutoAnalysis(),find=sku=>rows.find(row=>row.sku===sku);return [find('COQUILHA 02').monthly,find('COQUILHA 02').used_by,find('COQUILHA 03').used_by,linkConflicts];};
+  const buchas=async()=>(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001').consumption;
+  // O cadastro diz COQUILHA 02 e a planilha diz COQUILHA 03: vale o cadastro, com aviso.
+  assert.deepEqual(await view(),[52,['HE','HP','HX'],[],[{sku:'HE',catalog:['COQUILHA 02'],sheet:'COQUILHA 03'}]]);
+  const used=await buchas();assert.ok(used>0);
+  const save=async(id,changes)=>{const item=(await admin.query('SELECT * FROM public.master_items WHERE id=$1',[id])).rows[0];return updateProduct(id,{sku:item.primary_sku,description:item.description,itemType:item.item_type,family:item.family,unit:item.unit,status:item.status,version:item.version,...changes},'pcp');};
+  await save(other.id,{sku:'HP NOVA'});await save(product.id,{sku:'HE NOVA'});await save(raw.id,{sku:'COQUILHA 02B'});
+  const renamed=(await getBrutoAnalysis()).rows.find(row=>row.product_id===raw.id);
+  assert.deepEqual([renamed.monthly,renamed.used_by,await buchas()],[52,['HE NOVA','HP NOVA','HX'],used]);
+  await save(raw.id,{sku:'COQUILHA 02'});await save(other.id,{status:'inactive'});
+  assert.deepEqual((await view()).slice(0,2),[12,['HE NOVA','HX']]);
+  await save(product.id,{status:'inactive'});
+  assert.deepEqual([(await view()).slice(0,2),await buchas()],[[7,['HX']],0]);
+});
+
+test('OC: o que falta pode ser encerrado e o excedente entra com confirmação',async()=>{
+  await orderFixture('COQUILHA 02');
+  await loadBrutoPlanilha(coverageWorkbook([[1,'Hélice NR',1,'HR N','nr 10',120],[2,'Hélice NR 2',2,'HR M','nr 32',60]]),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBrutoModels({preview:false},'pcp');
+  const [a,b]=(await admin.query("SELECT id FROM public.master_items WHERE primary_sku IN ('NR 10','NR 32') ORDER BY primary_sku")).rows.map(row=>row.id);
+  const stock=async id=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[id])).rows[0].physical_quantity),onOrder=async id=>(await getBrutoAnalysis()).rows.find(row=>row.product_id===id).on_order;
+  let {order}=await createPurchaseOrder({requestId:'1a'.repeat(16),lines:[{productId:a,quantity:100},{productId:b,quantity:50}]},'compras');
+  await assert.rejects(closePurchaseOrder(order.id,{version:1,reason:'x'},'compras'),/recebida em parte/);
+  const more={requestId:'1b'.repeat(16),version:1,lines:[{productId:a,quantity:120}]};
+  await assert.rejects(receivePurchaseOrder(order.id,more,'estoque'),{code:'PO_EXCESS',status:422});
+  assert.equal(await stock(a),0);
+  ({order}=await receivePurchaseOrder(order.id,{...more,confirmExcess:true},'estoque'));
+  assert.deepEqual([order.status,order.events.at(-1).credits[0].excess,await stock(a),await onOrder(a),await onOrder(b)],['partial',20,120,0,50]);
+  await assert.rejects(closePurchaseOrder(order.id,{version:2,reason:' '},'compras'),/motivo/);
+  await assert.rejects(closePurchaseOrder(order.id,{version:1,reason:'x'},'compras'),{code:'PO_STALE'});
+  ({order}=await closePurchaseOrder(order.id,{version:2,reason:'Fornecedor não tem mais'},'compras'));
+  assert.deepEqual([order.status,order.close_reason,order.events.at(-1).lines.map(line=>line.quantity),await onOrder(b),await stock(b)],['closed','Fornecedor não tem mais',[50],0,0]);
+  assert.equal((await closePurchaseOrder(order.id,{version:2,reason:'x'},'compras')).idempotent,true);
+  await assert.rejects(receivePurchaseOrder(order.id,{requestId:'1c'.repeat(16),version:3,lines:[{productId:b,quantity:50}]},'estoque'),/abertas/);
+  assert.ok(XLSX.read((await exportPurchaseOrder(order.id)).buffer).SheetNames.length);
+  assert.equal((await admin.query("SELECT actor FROM public.audit_log WHERE action='CLOSE_PO'")).rows[0].actor,'compras');
 });
 
 import { saveBuchaInventory } from '../../server/bucha-analysis.js';
@@ -1517,6 +1582,9 @@ test('buchas: a baixa só começa depois do inventário completo e sai no Embuch
   assert.equal((await getBuchaAnalysis()).buchaDebit,null);
   assert.equal((await saveBuchaInventory({counts:[line(b1,1000),line(b2,0)]},'pcp')).enabled,true);
   assert.deepEqual([await stock(),(await getBuchaAnalysis()).buchaDebit.enabled_by],[1000,'pcp']);
+  // SKU trocado depois da planilha: a baixa continua achando a bucha.
+  const {version}=(await admin.query('SELECT version FROM public.master_items WHERE id=$1',[product.id])).rows[0];
+  await updateProduct(product.id,{sku:'HE 2',description:product.description,itemType:product.item_type,family:product.family,unit:product.unit,status:'active',version},'pcp');
   // 350 no Embuchamento: 300 aprovadas + 20 de refugo baixam agora; as 30 em espera, só quando forem registradas.
   const {order,child}=await mount(350,{approved:300,scrap:20,waiting:30});
   assert.deepEqual([await stock(),order.events.at(-1).buchas.map(item=>[item.sku,item.quantity,item.previous,item.current])],[680,[['HR BH 001',320,1000,680]]]);

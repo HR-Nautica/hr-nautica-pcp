@@ -3,6 +3,7 @@ import XLSX from 'xlsx';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { refuseIfOpenedAfter } from './open-guard.js';
+import { outsideTiny } from './tiny-position.js';
 
 // Programação de suprimentos (23/12/2026), com as regras da planilha "Necessidade PCP … Suprimentos":
 // itens programados, responsável, média mensal, kits de juntas e pedidos em aberto. O estoque físico continua vindo só do Atualizar PCP.
@@ -130,6 +131,28 @@ export async function saveSupplyUnits(client, units, actor) {
   const { units: previous } = await readSupplyState(client), changed = Object.entries(units).map(([sku, unit]) => [supplySku(sku), unit]).filter(([sku, unit]) => previous[sku] !== unit);
   if (changed.length) await save(client, SUPPLY_UNITS_KEY, { units: { ...previous, ...Object.fromEntries(changed) } }, 'SUP_UNIDADES', { items: changed.length }, actor);
 }
+// Atualizar PCP: recebidos e kits prontos que a nova posição do Tiny tira da conta, por item (tiny-posting.js).
+export async function readLeavingReceipts(client, moves) {
+  if (!moves.length) return { rows: [], entries: new Map() };
+  await client.query(LOCK);
+  const { program, orders } = await readSupplyState(client), bySku = new Map(moves.map(move => [supplySku(move.sku), move])), rows = new Map(), entries = new Map();
+  const leave = (sku, entry, step, quantity, source) => {
+    const move = bySku.get(sku);
+    if (!move || !(quantity > 0) || !outsideTiny(step, move.from) || outsideTiny(step, move.to)) return;
+    const key = 'sup:' + sku, row = rows.get(key) ?? { key, product_id: move.productId, sku: move.sku, description: move.description, source, quantity: 0, at: step.at };
+    row.quantity = round(row.quantity + quantity); if (Date.parse(step.at) > Date.parse(row.at)) row.at = step.at;
+    rows.set(key, row); entries.set(key, [...(entries.get(key) ?? []), entry]);
+  };
+  for (const entry of orders.history) if (entry.type === 'recebido' && !entry.kit && entry.at) leave(supplySku(entry.sku), entry, entry, entry.quantity, 'Recebido');
+  kitOrders({ lines: orders.lines, history: orders.history, kits: program?.kits ?? {}, onStep: (kit, step) => leave(supplySku(kit), step.entry, step, step.kits, 'Kit completo') });
+  return { rows: [...rows.values()], entries, orders };
+}
+export async function keepReceiptsOutsideTiny(client, { rows, entries, orders }, keys, position, actor) {
+  const kept = rows.filter(row => keys.has(row.key));
+  if (!kept.length) return;
+  for (const row of kept) for (const entry of entries.get(row.key)) entry.not_in_tiny_at = position;
+  await save(client, SUPPLY_ORDERS_KEY, orders, 'SUP_FORA_TINY', { position, items: kept.map(row => ({ sku: row.sku, quantity: row.quantity })) }, actor);
+}
 // Toda gravação de pedido: uma por vez, idempotente pelo requestId, com o histórico completo no audit_log.
 async function change(input, actor, action, apply) {
   validActor(actor);
@@ -183,14 +206,14 @@ export async function importSupplySheet(buffer, { actor, fileName, preview = tru
 // Peça sem linha e sem registro no pedido foi atendida pelo estoque secundário.
 const kitOrderKey = item => item.kit + '|' + (item.order ?? item.date ?? '');
 const wholeKits = value => Math.floor(round(value));
-export function kitOrders({ lines = [], history = [], kits = {}, positions = new Map() }) {
+export function kitOrders({ lines = [], history = [], kits = {}, positions = new Map(), onStep = null }) {
   const groups = new Map(), log = history.filter(entry => entry.kit && kits[entry.kit]).reverse();
   const open = item => { const key = kitOrderKey(item); if (!groups.has(key)) groups.set(key, { key, kit: item.kit, lines: [], log: [] }); return groups.get(key); };
   for (const line of lines) if (line.kit && kits[line.kit]) open(line).lines.push(line);
   for (const entry of log) if (entry.at && !entry.whole_kit) open(entry);
   for (const entry of log) if (!entry.whole_kit) groups.get(kitOrderKey(entry))?.log.push(entry);
-  const inTiny = (kit, step) => !step.at || step.in_tiny || !(positions.get(kit) < Date.parse(step.at));
-  const finish = (order, steps) => { const delivered = steps.filter(step => inTiny(order.kit, step)).reduce((sum, step) => sum + step.kits, 0); return { ...order, delivered, incoming: Math.max(0, order.possible - delivered) }; };
+  const inTiny = (kit, step) => !step.at || !outsideTiny(step, positions.get(kit));
+  const finish = (order, steps) => { for (const step of steps) if (step.entry) onStep?.(order.kit, step); const delivered = steps.filter(step => inTiny(order.kit, step)).reduce((sum, step) => sum + step.kits, 0); return { ...order, delivered, incoming: Math.max(0, order.possible - delivered) }; };
   const orders = [...groups.values()].map(group => {
     const parts = kits[group.kit].map(({ sku: name, per_kit: per }) => {
       const sku = supplySku(name), same = item => supplySku(item.sku) === sku, own = group.lines.filter(same), entries = group.log.filter(same), sum = (list, value) => list.reduce((total, item) => total + (value(item) ?? 0), 0);
@@ -213,7 +236,7 @@ export function kitOrders({ lines = [], history = [], kits = {}, positions = new
       if (!entry.at) continue;
       const part = parts.find(item => item.sku === supplySku(entry.sku));
       if (part && entry.type === 'recebido') part.arrived = round(part.arrived + entry.quantity);
-      if (done() > before) { steps.push({ kits: done() - before, at: entry.at, in_tiny: entry.in_tiny }); before = done(); }
+      if (done() > before) { steps.push({ kits: done() - before, at: entry.at, in_tiny: entry.in_tiny, not_in_tiny_at: entry.not_in_tiny_at, entry }); before = done(); }
       for (const back of entry.released ?? []) { const from = parts.find(item => item.sku === supplySku(back.sku)); if (from) from.arrived = round(from.arrived - back.quantity); }
     }
     const possible = Math.max(before, Math.min(...parts.map(part => wholeKits((part.arrived + part.pending) / part.per))));
@@ -221,7 +244,7 @@ export function kitOrders({ lines = [], history = [], kits = {}, positions = new
   });
   // Kit atendido inteiro pelo estoque secundário: não gera pedido, mas conta até o Tiny mostrar o kit.
   for (const entry of log) if (entry.whole_kit) orders.push(finish({ key: null, kit: entry.kit, quantity: entry.quantity, possible: entry.quantity, done: entry.quantity,
-    parts: kits[entry.kit].map(part => ({ sku: supplySku(part.sku), per: part.per_kit, pending: 0, arrived: round(entry.quantity * part.per_kit) })) }, [{ kits: entry.quantity, at: entry.at }]));
+    parts: kits[entry.kit].map(part => ({ sku: supplySku(part.sku), per: part.per_kit, pending: 0, arrived: round(entry.quantity * part.per_kit) })) }, [{ kits: entry.quantity, at: entry.at, not_in_tiny_at: entry.not_in_tiny_at, entry }]));
   return orders;
 }
 export const kitOrderOf = (orders, line) => line.kit ? orders.find(order => order.key === kitOrderKey(line)) ?? null : null;
@@ -238,7 +261,7 @@ export function awaitingTiny(history, positions) {
   const loose = new Map();
   for (const entry of history ?? []) {
     const key = supplySku(entry.sku);
-    if (entry.type !== 'recebido' || entry.kit || entry.in_tiny || !entry.at || !(Date.parse(entry.at) > positions.get(key))) continue;
+    if (entry.type !== 'recebido' || entry.kit || !entry.at || !outsideTiny(entry, positions.get(key))) continue;
     loose.set(key, round((loose.get(key) ?? 0) + entry.quantity));
   }
   return loose;

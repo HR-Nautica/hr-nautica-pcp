@@ -31,9 +31,22 @@ jobs:
       - name: Verify frontend release metadata
         run: test "$(node -p "require('./dist/release.json').release")" = "$GITHUB_SHA"
 
+  # Grava OP, OC, estoque e importação em um PostgreSQL 17 descartável. Sem ele nada é publicado.
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run product-catalog:test:integration
+
   deploy:
     if: github.event_name == 'push'
-    needs: test
+    needs: [test, database]
     runs-on: [self-hosted, linux, x64, hr-nautica-production]
     environment: production
     timeout-minutes: 20

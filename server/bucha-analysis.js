@@ -10,6 +10,7 @@ import { mergePlanilhaAverages, readPlanilha } from './bruto-analysis.js';
 import { normalizeIdentifier } from './production-board.js';
 import { readLataoStock, roundMeters } from './latao-stock.js';
 import { BUCHA_DEBIT_KEY, readBuchaDebit } from './bucha-stock.js';
+import { followHelices, readSkuNames } from './sku-links.js';
 
 // Gestão de buchas (decisões do responsável em 21/12/2026), espelhando a aba "Estoque Buchas" da planilha PCP:
 // - OP de bucha: Usinagem → Vulcanização → Em retrabalho → Finalizada (estoque físico = só Finalizada).
@@ -479,7 +480,9 @@ export async function readBuchaAnalysis() {
     const settings = await readSettings(client);
     const { planilha, buchas } = await modelList(client);
     const brutoPlanilha = await readPlanilha(client);
-    const { items } = mergePlanilhaAverages(analysis.items, brutoPlanilha);
+    // Hélice renomeada segue o cadastro atual; inativa não consome mais bucha.
+    const names = await readSkuNames(client, [...(brutoPlanilha?.helices ?? []), ...(planilha?.helices ?? [])].map(entry => entry.sku));
+    const { items } = mergePlanilhaAverages(analysis.items, brutoPlanilha && { ...brutoPlanilha, helices: followHelices(names, brutoPlanilha.helices) });
     const products = buchas.length ? await readBuchaProducts(client, buchas.map(item => item.code)) : [];
     const orders = (await readHeliceOrders(client)).filter(order => order.kind === 'bucha');
     const hiddenCodes = new Set((await client.query("SELECT primary_sku_normalized FROM public.master_items WHERE status='inactive' AND item_type='Bucha' AND source_metadata->>'hiddenWhenInactive'='true'")).rows.map(row => row.primary_sku_normalized));
@@ -490,7 +493,7 @@ export async function readBuchaAnalysis() {
       .flatMap(row => skus.filter(sku => normalizeIdentifier(sku) === row.code).map(sku => [sku, row.description])));
     const purchases = await readOpenLataoOrders(client);
     const result = buildBuchaRows({ buchas: visible, products: products.filter(product => product.status === 'active'), orders, items,
-      links: planilha?.helices ?? [], pieces: planilha?.pieces ?? [], latao: planilha?.latao ?? [], settings: settings.parameters,
+      links: followHelices(names, planilha?.helices ?? []), pieces: planilha?.pieces ?? [], latao: planilha?.latao ?? [], settings: settings.parameters,
       lataoStock: stock.balances, onOrder: lataoOnOrder(purchases), lataoDescriptions });
     const start = await readJson(client, BUCHA_IMPORT_KEY), debit = await readBuchaDebit(client);
     return { orders, purchases, analysis: { ...settings, ...result, buchaDebit: debit, lataoStockVersion: stock.version, lataoMovements: stock.movements.slice(0, 30), missingModels: result.rows.filter(row => !row.registered).length,

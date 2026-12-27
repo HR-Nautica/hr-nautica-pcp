@@ -64,3 +64,5 @@ Autorizado pelo responsável a partir da auditoria do PCP (item 1).
 - Contar as buchas prontas ainda não montadas, inclusive as que já estão no Embuchamento.
 - **Saldo negativo** é permitido e aparece: a peça já foi montada, então o registro não é barrado. A sugestão de OP repõe a diferença.
 - **A sugestão continua só pela média** (decisão do responsável em 27/12/2026): não soma as OPs de hélice em operação, para não aumentar compra de matéria-prima e custo de estoque. Para mais segurança, aumentar **Meses de cobertura** na Análise de Buchas.
+
+- **Contagem pelo Estoque Geral** (27/12/2026): recusada para buchas enquanto a baixa está desligada, porque não a liga e travava a carga inicial. **Fazer inventário e ligar baixa** aparece sempre que há planilha das buchas, e a tela avisa enquanto a baixa está desligada.

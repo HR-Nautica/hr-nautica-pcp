@@ -2,12 +2,13 @@ import XLSX from 'xlsx';
 import { createHash } from 'node:crypto';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
+import { readBuchaDebit } from './bucha-stock.js';
 
 const schema = 'stock_inventory_v1';
 const headers = ['SKU', 'Produto', 'Unidade', 'Status', 'Estoque físico atual', 'Contagem', 'Referência'];
 const reference = item => [item.id, item.version, item.stock_version ?? 0].join(':');
 const digest = value => createHash('sha256').update(value).digest('hex');
-const stockSelect = `SELECT i.id,i.primary_sku,i.primary_sku_normalized,i.description,i.unit,i.status,i.version,
+const stockSelect = `SELECT i.id,i.primary_sku,i.primary_sku_normalized,i.description,i.unit,i.status,i.item_type,i.version,
   s.physical_quantity,s.version AS stock_version FROM public.master_items i
   LEFT JOIN public.product_stock_balances s ON s.product_id=i.id`;
 
@@ -89,11 +90,17 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
     const bySku = new Map(items.map(item => [item.primary_sku_normalized, item]));
     const changes = [];
     const issues = [];
+    // Contar bucha por aqui não liga a baixa do Embuchamento e trava a carga inicial (auditoria de 27/12/2026, A13).
+    const buchasElsewhere = items.some(item => item.item_type === 'Bucha') && !await readBuchaDebit(client);
     for (const count of counts) {
       const item = bySku.get(count.sku);
       if (!item || item.status !== 'active' || reference(item) !== count.reference) {
         const reason = !item ? 'SKU não encontrado' : item.status !== 'active' ? 'Produto inativo' : 'Cadastro ou saldo mudou desde a exportação';
         issues.push({ sku: count.sku, reason });
+        continue;
+      }
+      if (buchasElsewhere && item.item_type === 'Bucha') {
+        issues.push({ sku: count.sku, reason: 'Conte as buchas em Análise → Buchas: o primeiro inventário delas liga a baixa no Embuchamento' });
         continue;
       }
       const previous = item.physical_quantity;
