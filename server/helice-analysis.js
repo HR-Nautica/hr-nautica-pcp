@@ -164,7 +164,7 @@ function orderPlan(product,quantity,raws,settings){
     if(raw.available==null)blocks.push(`${raw.primary_sku}: estoque físico não informado.`);
     else if(raw.required!=null&&!raw.sufficient)shortages.push(`${raw.primary_sku}: necessário ${raw.required} ${raw.unit}; saldo ${raw.available} ${raw.unit}; falta ${raw.shortfall} ${raw.unit}.`);
   }
-  const token=createHash('sha256').update(JSON.stringify({productVersion:product.version,settingsVersion:settings.version,quantity,physical:product.physical_quantity,sold:product.expected_outgoing_quantity,average:product.monthly_average,production:product.incoming_quantity,raws})).digest('hex');
+  const token=createHash('sha256').update(JSON.stringify({productVersion:product.version,settingsVersion:settings.version,quantity,physical:product.physical_quantity,sold:product.expected_outgoing_quantity,average:product.monthly_average,production:product.incoming_quantity,awaiting:product.awaiting_tiny_quantity,raws})).digest('hex');
   const issues=[...blocks,...shortages];
   return {product,quantity,raws,blocks,issues,canOpen:!issues.length,planToken:token,suggestedQuantity:analysis.suggested_op};
 }

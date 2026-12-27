@@ -1,9 +1,9 @@
 import { withConnection } from './database.js';
-import { HELICE_LINE_TYPES, incomingBySku, lineOrigin, readSupplyState, splitSupplyLines, supplyMonths, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
+import { HELICE_LINE_TYPES, awaitingTiny, incomingBySku, lineOrigin, readSupplyState, splitSupplyLines, supplyMonths, supplyNeed, supplyOrigin, supplySku } from './supply-program.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
 
 // Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
-// Livre = físico − vendido, como o Estoque 1 das hélices. Responsável e pedidos vêm da programação (supply-program.js).
+// Livre = físico − vendido + recebido que o Tiny ainda não mostra, como o Estoque 1 das hélices. Responsável e pedidos vêm da programação (supply-program.js).
 // Média: a última do Atualizar PCP; sem ela, a da planilha de suprimentos.
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
@@ -18,13 +18,14 @@ const compare = (a, b) => a.programmed !== b.programmed ? (a.programmed ? -1 : 1
   ? scarcity(a, b) || a.description.localeCompare(b.description, 'pt-BR')
   : loose(a) - loose(b) || (loose(a) < 2 ? a.free - b.free : 0) || (b.sold ?? 0) - (a.sold ?? 0) || a.description.localeCompare(b.description, 'pt-BR');
 
-export function buildSupplyRows(items, { program = null, lines = [], averages = null } = {}) {
-  const planned = new Map((program?.items ?? []).map(item => [supplySku(item.sku), item])), incoming = incomingBySku(lines, program?.kits), months = supplyMonths(program);
+export function buildSupplyRows(items, { program = null, lines = [], averages = null, history = [] } = {}) {
+  const waiting = awaitingTiny(history, items);
+  const planned = new Map((program?.items ?? []).map(item => [supplySku(item.sku), item])), incoming = incomingBySku([...lines, ...waiting.parts], program?.kits), months = supplyMonths(program);
   return items.filter(item => !HELICE_LINE_TYPES.includes(item.item_type)).map(item => {
     const key = supplySku(item.primary_sku), entry = planned.get(key), monthly = averages?.averages?.[key] ?? program?.averages?.[key] ?? 0;
-    const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0;
-    const need = supplyNeed({ physical, sold, incoming: on_order, monthly, months: months.total }), moves = need.free !== null && (monthly > 0 || sold > 0 && need.free < 0);
-    return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, on_order, monthly, ...need,
+    const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0, awaiting = waiting.loose.get(key) ?? 0;
+    const need = supplyNeed({ physical: physical === null ? null : physical + awaiting, sold, incoming: on_order, monthly, months: months.total }), moves = need.free !== null && (monthly > 0 || sold > 0 && need.free < 0);
+    return { id: item.id, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, awaiting, on_order, monthly, ...need,
       buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0,
       // Falta para 1 mês de estoque mesmo quando chegar tudo o que está em aberto: precisa de OP ou OC urgente.
       urgent: entry && need.virtual !== null && (monthly > 0 || sold > 0) ? Math.max(0, Math.ceil(Math.round((months.urgent * monthly - need.virtual) * 1000) / 1000)) : 0,
@@ -35,13 +36,13 @@ export function buildSupplyRows(items, { program = null, lines = [], averages = 
 }
 
 export async function readSupplies(client) {
-  const items = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,s.physical_quantity,s.stock_authority,
+  const items = (await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,s.physical_quantity,s.stock_authority,s.source_position_at,
     EXISTS(SELECT 1 FROM public.product_bom_lines b WHERE b.parent_product_id=i.id AND b.link_status<>'inactive') AS has_bom
     FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
     WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))`, [HELICE_LINE_TYPES])).rows;
   await attachTinyStockMetrics(client, items);
   const { program, orders, averages, units } = await readSupplyState(client);
-  return { program, orders, averages, units, rows: buildSupplyRows(items, { program, lines: orders.lines, averages }) };
+  return { program, orders, averages, units, rows: buildSupplyRows(items, { program, lines: orders.lines, averages, history: orders.history }) };
 }
 const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, ...(({ total, stock, production }) => ({ months: total, stock, production }))(supplyMonths(program)) } : null;
 

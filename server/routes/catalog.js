@@ -11,6 +11,7 @@ import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply
 import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
+import { captureSeenAt, requireSeenAt } from '../open-guard.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
@@ -40,16 +41,16 @@ router.get('/board/buchas', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getBuchaBoard() }); } catch (error) { reply(error, res, next); }
 });
 router.get('/purchase-orders/suggestion', async (_req, res, next) => {
-  try { res.json({ ok: true, ...await getPurchaseSuggestion() }); } catch (error) { reply(error, res, next); }
+  try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getPurchaseSuggestion() }); } catch (error) { reply(error, res, next); }
 });
 router.get('/purchase-orders', async (_req, res, next) => {
   try { res.json({ ok: true, items: await listPurchaseOrders() }); } catch (error) { reply(error, res, next); }
 });
 router.post('/purchase-orders', async (req, res, next) => {
-  try { res.status(201).json({ ok: true, ...await createPurchaseOrder(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+  try { res.status(201).json({ ok: true, ...await createPurchaseOrder(requireSeenAt(req.body), actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 router.post('/purchase-orders/latao', async (req, res, next) => {
-  try { res.status(201).json({ ok: true, ...await createLataoOrder(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+  try { res.status(201).json({ ok: true, ...await createLataoOrder(requireSeenAt(req.body), actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 router.post('/purchase-orders/:id/receive-latao', async (req, res, next) => {
   try { res.json({ ok: true, ...await receiveLataoOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
@@ -82,13 +83,13 @@ const fileBody = req => {
   return { buffer: Buffer.from(fileBase64, 'base64'), fileName, expectedPlan };
 };
 router.get('/analysis/buchas', async (_req, res, next) => {
-  try { res.json({ ok: true, ...await getBuchaAnalysis() }); } catch (error) { reply(error, res, next); }
+  try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getBuchaAnalysis() }); } catch (error) { reply(error, res, next); }
 });
 router.put('/analysis/buchas/parameters', async (req, res, next) => {
   try { res.json({ ok: true, ...await saveBuchaSettings(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 router.post('/analysis/buchas/orders', async (req, res, next) => {
-  try { res.status(201).json({ ok: true, ...await openBuchaOrder(req.body?.productId, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+  try { res.status(201).json({ ok: true, ...await openBuchaOrder(req.body?.productId, requireSeenAt(req.body), actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 for (const preview of [true, false]) {
   router.post(preview ? '/analysis/buchas/planilha/preview' : '/analysis/buchas/planilha', async (req, res, next) => {
@@ -102,7 +103,7 @@ for (const preview of [true, false]) {
   });
 }
 router.get('/analysis/suprimentos', async (_req, res, next) => {
-  try { res.json({ ok: true, ...await getSupplyAnalysis() }); } catch (error) { reply(error, res, next); }
+  try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getSupplyAnalysis() }); } catch (error) { reply(error, res, next); }
 });
 router.get('/analysis/suprimentos/orders', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getSupplyOrders() }); } catch (error) { reply(error, res, next); }
@@ -116,9 +117,9 @@ router.get('/analysis/suprimentos/received', async (_req, res, next) => {
   try { res.json({ ok: true, ...await getSupplyReceipts() }); } catch (error) { reply(error, res, next); }
 });
 router.post('/analysis/suprimentos/materials', async (req, res, next) => {
-  try { res.json({ ok: true, ...await getSupplyMaterials(req.body) }); } catch (error) { reply(error, res, next); }
+  try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getSupplyMaterials(req.body) }); } catch (error) { reply(error, res, next); }
 });
-for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['post', 'orders', sendSupplyOrder], ['post', 'orders/receive', receiveSupplyItem], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
+for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['post', 'orders', (input, user) => sendSupplyOrder(requireSeenAt(input), user)], ['post', 'orders/receive', receiveSupplyItem], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
   router[method]('/analysis/suprimentos/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
@@ -129,7 +130,7 @@ for (const [path, action] of [['cancel', cancelSupplyLine], ['due', saveSupplyDu
   });
 }
 router.get('/analysis/brutos', async (_req, res, next) => {
-  try { res.json({ ok: true, ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
+  try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
 });
 for (const preview of [true, false]) {
   router.post(preview ? '/analysis/brutos/register/preview' : '/analysis/brutos/register', async (req, res, next) => {
@@ -172,10 +173,10 @@ for (const preview of [true, false]) {
   });
 }
 router.get('/board/brutos/products', async (_req, res, next) => {
-  try { res.json({ ok: true, items: await listBrutoProducts() }); } catch (error) { reply(error, res, next); }
+  try { res.json({ ok: true, seenAt: await captureSeenAt(), items: await listBrutoProducts() }); } catch (error) { reply(error, res, next); }
 });
 router.post('/board/brutos/orders', async (req, res, next) => {
-  try { res.status(201).json({ ok: true, ...await openBrutoOrder(req.body?.productId, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+  try { res.status(201).json({ ok: true, ...await openBrutoOrder(req.body?.productId, requireSeenAt(req.body), actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 for (const preview of [true, false]) {
   router.post(preview ? '/board/brutos/convert/preview' : '/board/brutos/convert', async (req, res, next) => {

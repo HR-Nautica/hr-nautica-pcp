@@ -103,6 +103,14 @@ export async function getLastTinyStockUpdate(scope = 'all') {
       AND ($1='all' OR COALESCE(result->>'scope','all') IN ('all',$1)) ORDER BY imported_at DESC,id DESC LIMIT 1`, [scope])).rows[0] || null);
 }
 
+// O Tiny põe a hora da exportação no nome do arquivo (necessidade-compra_22-12-2026-17-14-04.xlsx). O físico é daquele momento, não do envio:
+// o que ficou pronto entre os dois ainda não está nele. Nome sem data, ou com data futura, vale a hora do envio.
+export function exportedAt(fileName, now = new Date()) {
+  const [, day, month, year, hour, minute, second] = /_(\d{2})-(\d{2})-(\d{4})-(\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(String(fileName ?? '')) ?? [];
+  const at = year ? new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}-03:00`) : null;
+  return at && !Number.isNaN(at.getTime()) && at <= now ? at.toISOString() : null;
+}
+
 // Suprimentos recebem sempre físico e vendido (decisão do responsável em 23/12/2026); a seleção por produto vale para hélices, brutos e buchas.
 const isSupply = product => !HELICE_LINE_TYPES.includes(product.item_type);
 const pcpFields = product => isSupply(product) ? [...TINY_IMPORT_FIELDS] : tinyImportFields(product);
@@ -179,7 +187,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     if (expectedPlan && expectedPlan !== result.planChecksum) throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.', 'TINY_PREVIEW_STALE', 409);
     const physical = result.changes.filter(item => item.fields.includes('physical_quantity'));
     if (physical.length) {
-      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) SELECT id,quantity,'tiny_import',clock_timestamp(),$3 FROM unnest($1::uuid[],$2::numeric[]) AS line(id,quantity) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [physical.map(item => item.productId), physical.map(item => item.current), actor]);
+      await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) SELECT id,quantity,'tiny_import',COALESCE($4::timestamptz,clock_timestamp()),$3 FROM unnest($1::uuid[],$2::numeric[]) AS line(id,quantity) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [physical.map(item => item.productId), physical.map(item => item.current), actor, exportedAt(stockName)]);
     }
     const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify({ ...result, changes: result.changes.filter(item => !isRepeated(item)) })]);
     if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);

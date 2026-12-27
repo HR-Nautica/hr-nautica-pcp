@@ -54,7 +54,7 @@ function validateAction(input) {
   }
   const limitReason = String(input.limitReason ?? '').trim();
   if (limitReason.length > 300) throw new CatalogError('O motivo deve ter até 300 caracteres.');
-  return { ...command, approved, scrap, waiting, ...(held ? { held } : {}), ...(limitReason ? { limitReason } : {}), ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), location: waiting ? location : '' };
+  return { ...command, approved, scrap, waiting, ...(held ? { held } : {}), ...(limitReason ? { limitReason } : {}), ...(rework ? { rework } : {}), ...(extra ? { extra } : {}), ...(input.inTiny === true ? { inTiny: true } : {}), location: waiting ? location : '' };
 }
 
 // receipt: apontamento do fornecedor; a última etapa da bucha passa a aguardar o recebimento da HR em vez de creditar o estoque.
@@ -182,6 +182,8 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
         order.finished_quantity = approved;
         order.remaining_quantity = 0;
         order.current_stage = null;
+        // Sem esta marca, a hélice pronta conta no estoque livre até a próxima posição do Tiny (helice-order-store.js).
+        if (command.inTiny && routingDone && !order.kind) order.in_tiny = event.in_tiny = true;
       }
       // OP de bruto: concluir o polimento credita o estoque físico do bruto (invariante 6), uma única vez
       // por apontamento, dentro desta transação. Hélice usinada continua sem crédito (invariante 5).

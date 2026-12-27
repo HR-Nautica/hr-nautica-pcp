@@ -19,7 +19,7 @@ export function calculateHeliceCoverage(item, parameters = COVERAGE_DEFAULTS) {
   const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity);
   const average = numeric(item.monthly_average);
   const monthly = average === null ? null : average * parameters.averageFactor;
-  const stockOne = physical === null || sold === null ? null : physical - sold;
+  const stockOne = physical === null || sold === null ? null : physical - sold + (numeric(item.awaiting_tiny_quantity) ?? 0);
   const production = numeric(item.incoming_quantity) ?? 0;
   const virtual = stockOne === null ? null : stockOne + production;
   const prio2 = prio2FromStock(stockOne, monthly, item.description, virtual);

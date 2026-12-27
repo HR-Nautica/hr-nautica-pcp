@@ -20,3 +20,5 @@ Decisão do responsável: do Tiny só interessam **SKU e estoque físico**; as p
 - Registro em `product_catalog_imports` (`tiny_stock_v1`), com usuário, horário e os dois nomes de arquivo. Sem migration.
 
 Conferido com os arquivos de 22/12/2026: 2.231 linhas no Tiny e 13 itens (579 peças) em vendidos, iguais à coluna Saídas previstas do próprio Tiny naquela exportação.
+
+- **Posição do estoque (27/12/2026)**: o saldo gravado vale para a hora da exportação que o Tiny põe no nome do arquivo. Não renomear a planilha. Ver "Sem OP duplicada" em `production-analysis-orders-flow.md`.

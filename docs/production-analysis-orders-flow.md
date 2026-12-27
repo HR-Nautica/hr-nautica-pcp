@@ -85,3 +85,16 @@ Fluxo da planilha: **Necessidade PCP** (o que produzir/comprar, com prioridade) 
 - Unidade do estoque: coluna Un do Tiny, lida no Atualizar PCP (`hrn_suprimentos_unidades_v1`). Unidades que não se convertem (metro × kg) mostram "Conferir", sem inventar a falta.
 - Material pedido na mesma confirmação sai em uma OC (`OCS`), ou em OP própria (`OPS`) quando o componente tem BOM.
 - Limite atual: as OCs de latão da tela Ordens de Compra (em metros, para buchas) não entram no "Em pedido" dos materiais.
+
+## Sem OP duplicada — 27/12/2026
+
+Autorizado pelo responsável a partir da auditoria do PCP (itens 2, 3 e 5).
+
+- **Lote em espera** conta em "Em produção" e no estoque virtual da hélice, como já era em brutos e buchas.
+- **Hélice finalizada** conta no Estoque 1 até a próxima posição do Tiny: Estoque 1 = físico − vendido + finalizadas depois da posição (`awaiting_tiny_quantity`). O físico não muda; continua vindo só do Tiny ou do inventário.
+- **Suprimento recebido** (Dar entrada) conta no Livre da mesma forma (`awaiting`). Peça de kit continua na conta de kits possíveis até a próxima posição do kit.
+- **Posição do Tiny** (`source_position_at`) = hora da exportação no nome do arquivo (`necessidade-compra_22-12-2026-17-14-04.xlsx`); sem ela, a hora do envio. O que ficou pronto entre a exportação e o envio continua contando.
+- **Já lançado no Tiny**: caixa na última etapa da hélice e no Dar entrada, para quando o estoque da tela já inclui as peças. Evita contar duas vezes.
+- **Mesma sugestão em duas telas** (`server/open-guard.js`): as telas recebem `seenAt` e devolvem ao gerar OP de bruto, OP de bucha, OC de NR, OC de latão e pedido de suprimentos. Se outra OP ou OC do mesmo item entrou depois, a abertura é recusada (`ALREADY_OPENED`, 409) com quem gerou e quando. Recarregar libera. Hélice usinada segue protegida pelo `planToken`.
+
+Limite conhecido: se as peças forem lançadas no Tiny só depois do Atualizar PCP seguinte, a necessidade reaparece até o próximo envio.

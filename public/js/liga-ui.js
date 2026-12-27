@@ -58,7 +58,7 @@ function renderLigaWindow(data) {
     + (liga.movements.length ? '<section class="lg-moves"><h2>Últimas movimentações</h2><div class="card table-wrap"><table><thead><tr><th>Data</th><th>Tipo</th><th class="stock-number">Liga</th><th class="stock-number">Saldo</th><th>Referência</th><th>Usuário</th></tr></thead><tbody>'
       + liga.movements.map(item => '<tr><td>' + escapeHtml(new Date(item.at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' })) + '</td><td>' + types[item.type] + '</td>' + cell(item.kg === null ? '—' : (item.kg > 0 ? '+' : '') + ligaKg(item.kg)) + cell(ligaTons(item.current_kg))
         + '<td>' + escapeHtml([item.reference, item.invoice ? 'NF ' + item.invoice : '', item.notes].filter(Boolean).join(' · ')) + '</td><td>' + escapeHtml(item.actor) + '</td></tr>').join('') + '</tbody></table></div></section>' : '');
-  $('content').querySelectorAll('[data-lg-op]').forEach(button => { button.onclick = () => openBrutoOrderModal({ productId: button.dataset.lgOp, quantity: Number(button.dataset.quantity) }).catch(error => notify(error.message, true)); });
+  $('content').querySelectorAll('[data-lg-op]').forEach(button => { button.onclick = () => openBrutoOrderModal({ productId: button.dataset.lgOp, quantity: Number(button.dataset.quantity), seenAt: data.seenAt }).catch(error => notify(error.message, true)); });
 }
 
 function ligaTonsField(value, stock) {

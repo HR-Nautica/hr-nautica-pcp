@@ -44,7 +44,7 @@ function supplyMaterialList(box, { order = false } = {}) {
     try { await request(SUPPLY_API + '/materials/consumption', { method: 'PUT', body: JSON.stringify({ parentId: line.parentId, childId: line.childId, token: line.token, quantity, unit }) }); notify('Consumo salvo.'); await load(current); }
     catch (error) { button.disabled = false; notify(error.message, true); }
   };
-  return { load, materials: () => {
+  return { load, seenAt: () => data?.seenAt, materials: () => {
     const list = [...wanted].map(([sku, quantity]) => ({ sku, quantity }));
     if (list.some(line => !Number.isFinite(line.quantity) || line.quantity <= 0)) throw new Error('Confira as quantidades de material.');
     return list;
@@ -68,7 +68,7 @@ function openSupplyOpenMaterials() {
   supplyModal('Materiais das OPs em aberto', '<div id="sp-mat"></div>', async () => {
     const materials = list.materials();
     if (!materials.length) throw new Error('Preencha a coluna Pedir.');
-    return supplyOrderMessage(await request(SUPPLY_API + '/orders', { method: 'POST', body: JSON.stringify({ requestId, lines: [], materials }) }));
+    return supplyOrderMessage(await request(SUPPLY_API + '/orders', { method: 'POST', body: JSON.stringify({ requestId, seenAt: list.seenAt(), lines: [], materials }) }));
   }, { label: 'Gerar OC' });
   const list = supplyMaterialList($('sp-mat'), { order: true });
   list.load([]);

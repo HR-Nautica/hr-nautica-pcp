@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import XLSX from 'xlsx';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
+import { refuseIfOpenedAfter } from './open-guard.js';
 
 // Programação de suprimentos (23/12/2026), com as regras da planilha "Necessidade PCP … Suprimentos":
 // itens programados, responsável, média mensal, kits de juntas e pedidos em aberto. O estoque físico continua vindo só do Atualizar PCP.
@@ -189,6 +190,18 @@ export function incomingBySku(lines, kits = {}) {
   }
   return loose;
 }
+// Recebido depois da última posição do Tiny: já chegou, mas o físico importado ainda não o contém. Conta como estoque livre até a próxima posição.
+// Peça de kit não vira kit pronto sozinha: volta como linha do kit e entra na conta de kits possíveis.
+export function awaitingTiny(history, items) {
+  const positions = new Map(items.filter(item => item.source_position_at).map(item => [supplySku(item.primary_sku), new Date(item.source_position_at).getTime()])), loose = new Map(), parts = [];
+  for (const entry of history ?? []) {
+    const key = supplySku(entry.kit || entry.sku);
+    if (entry.type !== 'recebido' || entry.in_tiny || !entry.at || !positions.has(key) || !(Date.parse(entry.at) > positions.get(key))) continue;
+    if (entry.kit) parts.push({ sku: entry.sku, kit: entry.kit, pending: entry.quantity, stock_used: entry.left ? 0 : entry.stock_used ?? 0 });
+    else loose.set(key, round((loose.get(key) ?? 0) + entry.quantity));
+  }
+  return { loose, parts };
+}
 // Comprar = meses × média − (físico − vendido + pedidos), arredondado para cima.
 export function supplyNeed({ physical, sold, incoming, monthly, months }) {
   if (physical === null || sold === null) return { free: null, virtual: null, coverage: null, coverage_incoming: null, buy: null };
@@ -269,8 +282,10 @@ export async function sendSupplyOrder(input, actor) {
   if (new Set(entries.map(entry => supplySku(entry.sku))).size !== entries.length) throw new CatalogError('Item repetido no pedido.');
   const catalog = materials.length ? await withConnection(client => readMaterialCatalog(client, materials)) : new Map();
   return change({ requestId: input.requestId, lines: entries, ...(materials.length ? { materials } : {}) }, actor, 'SUP_ENVIAR', ({ program, orders, at }) => {
+    const wanted = new Set([...entries, ...materials].map(entry => supplySku(entry.sku)));
+    refuseIfOpenedAfter(input.seenAt, orders.lines.filter(line => wanted.has(supplySku(line.kit || line.sku))).map(line => ({ number: line.order, sku: line.sku, quantity: line.ordered, by: line.by, at: line.at })));
     const order = buildSupplyOrder({ program, orders, entries, materials, catalog, at });
-    Object.assign(orders, { numbers: order.numbers, secondary: order.secondary, lines: [...orders.lines, ...order.lines.map(line => ({ ...line, by: actor }))] });
+    Object.assign(orders, { numbers: order.numbers, secondary: order.secondary, lines: [...orders.lines, ...order.lines.map(line => ({ ...line, by: actor, at }))] });
     return { ops: order.ops, oc: order.oc, lines: order.lines.length, used: order.used };
   });
 }
@@ -281,18 +296,19 @@ const findLine = (orders, id, pending) => {
   if (line.pending !== pending) throw new CatalogError('A quantidade pendente mudou. Recarregue a tela.', 'SUPPLY_LINE_STALE', 409);
   return line;
 };
-function settleLine(orders, line, quantity, at, actor) {
+function settleLine(orders, line, quantity, at, actor, inTiny) {
   const left = Math.max(0, round(line.pending - quantity));
-  orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left }, ...orders.history];
+  orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left, ...(line.stock_used ? { stock_used: line.stock_used } : {}), ...(inTiny ? { in_tiny: true } : {}) }, ...orders.history];
   if (left) line.pending = left; else orders.lines = orders.lines.filter(item => item !== line);
   return left;
 }
-// Recebimento não mexe no estoque: o físico vem do Tiny no Atualizar PCP. Menos que o pendente mantém o restante em aberto; mais encerra.
+// Recebimento não mexe no físico, que vem do Tiny no Atualizar PCP; até lá conta no estoque livre (awaitingTiny), salvo se já lançado no Tiny. Menos que o pendente mantém o restante em aberto; mais encerra.
 // A entrada é do item: baixa as OPs em aberto dele, da mais antiga para a mais nova. O que passar do total fica na última.
 export async function receiveSupplyItem(input, actor) {
   const quantity = validAmount(input?.quantity, 'Recebido'), wanted = Array.isArray(input?.lines) ? input.lines.map(line => ({ id: String(line?.id ?? ''), pending: line?.pending })) : [];
   if (!wanted.length || wanted.length > 200 || new Set(wanted.map(line => line.id)).size !== wanted.length) throw new CatalogError('Escolha o que está recebendo.');
-  return change({ requestId: input.requestId, lines: wanted, quantity }, actor, 'SUP_RECEBER', ({ orders, at }) => {
+  const inTiny = input?.inTiny === true;
+  return change({ requestId: input.requestId, lines: wanted, quantity, ...(inTiny ? { inTiny } : {}) }, actor, 'SUP_RECEBER', ({ orders, at }) => {
     const lines = wanted.map(({ id, pending }) => findLine(orders, id, pending)).sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')));
     if (lines.some(line => supplySku(line.sku) !== supplySku(lines[0].sku) || line.kit !== lines[0].kit)) throw new CatalogError('A entrada junta só OPs do mesmo item.');
     if (lines.some(line => isPieceUnit(line.unit))) validQuantity(quantity, 'Recebido');
@@ -300,7 +316,7 @@ export async function receiveSupplyItem(input, actor) {
     lines.forEach((line, index) => {
       const take = index === lines.length - 1 ? rest : Math.min(line.pending, rest);
       rest = round(rest - take);
-      left = round(left + (take > 0 ? settleLine(orders, line, take, at, actor) : line.pending));
+      left = round(left + (take > 0 ? settleLine(orders, line, take, at, actor, inTiny) : line.pending));
     });
     return { sku: lines[0].sku, quantity, left };
   });

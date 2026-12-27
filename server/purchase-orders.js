@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import XLSX from 'xlsx';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
+import { refuseIfOpenedAfter } from './open-guard.js';
 import { PURCHASE_ORDER_PREFIX, getBrutoAnalysis } from './bruto-analysis.js';
 import { brutoStockIssue, readBrutoProducts } from './production-board.js';
 import { getBuchaAnalysis } from './bucha-analysis.js';
@@ -24,6 +25,11 @@ const audit = (client, key, action, version, payload, actor) => client.query(
   'INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
   [key, action, version, JSON.stringify(payload), actor]);
 
+// Itens das OCs não canceladas, para recusar a segunda OC da mesma sugestão.
+async function refuseRepeatedPurchase(client, seenAt, wants) {
+  const orders = (await client.query(`SELECT value FROM public.app_state WHERE key LIKE '${PURCHASE_ORDER_PREFIX}%'`)).rows.map(row => JSON.parse(row.value)).filter(order => order.status !== 'cancelled');
+  refuseIfOpenedAfter(seenAt, orders.flatMap(order => order.lines.filter(wants).map(line => ({ number: order.number, sku: line.sku, quantity: line.quantity, by: order.created_by, at: order.created_at }))));
+}
 async function findSupplier(client) {
   return (await client.query(`SELECT id,legal_name,trade_name FROM public.product_suppliers
     WHERE status='active' AND (lower(legal_name)=lower($1) OR lower(trade_name)=lower($1)) ORDER BY created_at LIMIT 1`, [DEFAULT_SUPPLIER])).rows[0] ?? null;
@@ -67,6 +73,8 @@ export async function createPurchaseOrder(input, actor) {
       if (!same) throw new CatalogError('Identificador da ordem já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
       return { order, idempotent: true };
     }
+    const wanted = new Set(lines.map(line => line.product_id));
+    await refuseRepeatedPurchase(client, input.seenAt, line => wanted.has(line.product_id));
     await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
     const products = new Map((await readBrutoProducts(client, lines.map(line => line.product_id))).map(product => [product.id, product]));
     for (const line of lines) {
@@ -273,6 +281,8 @@ export async function createLataoOrder(input, actor) {
       if (order.kind !== 'latao' || order.created_by !== actor || signature(order.lines) !== signature(lines)) throw new CatalogError('Identificador da ordem já usado com outros dados.', 'PO_REQUEST_CONFLICT', 409);
       return { order, idempotent: true };
     }
+    const wanted = new Set(lines.map(line => line.diameter));
+    await refuseRepeatedPurchase(client, input.seenAt, line => line.diameter !== undefined && wanted.has(line.diameter));
     const supplier = supplierId ? (await client.query("SELECT id,legal_name,trade_name FROM public.product_suppliers WHERE id=$1 AND status='active'", [supplierId])).rows[0] : null;
     if (supplierId && !supplier) throw new CatalogError('Fornecedor não encontrado ou inativo.', 'SUPPLIER_NOT_FOUND', 404);
     const counter = (await client.query('SELECT value FROM public.app_state WHERE key=$1 FOR UPDATE', [COUNTER_KEY])).rows[0];
