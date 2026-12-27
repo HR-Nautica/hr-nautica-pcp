@@ -1296,9 +1296,11 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   assert.equal((await receiveSupplyLine(hose.id,{requestId:id(),pending:12,quantity:5},'lucas')).left,7);
   await assert.rejects(receiveSupplyLine(hose.id,{requestId:id(),pending:12,quantity:5},'lucas'),error=>error.code==='SUPPLY_LINE_STALE');
   assert.equal((await receiveSupplyLine(hose.id,{requestId:id(),pending:7,quantity:8},'lucas')).left,0);
-  await cancelSupplyLine(part.id,{requestId:id(),pending:2},'lucas');
+  // Sem as 2 peças que faltavam, o pedido fecha só os 4 kits do estoque de juntas.
+  assert.deepEqual((await cancelSupplyLine(part.id,{requestId:id(),pending:2},'lucas')).released,[]);
+  assert.equal((await getSupplyAnalysis()).rows.find(row=>row.sku==='SPK 1').on_order,4);
   orders=await getSupplyOrders();
-  assert.deepEqual([orders.lines.length,orders.secondary.find(item=>item.sku==='SPP 1').quantity,(await getSupplyReceipts()).entries.map(item=>[item.type,item.by,item.quantity,item.left])],[2,4,[['cancelado','lucas',0,0],['recebido','lucas',8,0],['recebido','lucas',5,7]]]);
+  assert.deepEqual([orders.lines.length,orders.secondary.find(item=>item.sku==='SPP 1').quantity,(await getSupplyReceipts()).entries.map(item=>[item.type,item.by,item.quantity,item.left])],[2,0,[['cancelado','lucas',0,0],['recebido','lucas',8,0],['recebido','lucas',5,7]]]);
   await saveSupplySecondary({requestId:id(),stock:{'SPP 1':9}},'lucas');await saveSupplyMonths({stock:2.5,production:1.5},'lucas');
   await assert.rejects(saveSupplyMonths({stock:0,production:1},'lucas'),/estoque/);await assert.rejects(saveSupplyMonths({stock:2,production:13},'lucas'),/produção/);
   // Entrada do item inteiro: baixa a OP mais antiga primeiro e deixa o resto na seguinte.
@@ -1314,6 +1316,41 @@ test('suprimentos: planilha, pedido com kit, recebimento parcial, cancelamento e
   await importSupplySheet(again,{...who,preview:false,expectedPlan:second.planToken});
   analysis=await getSupplyAnalysis();
   assert.deepEqual([analysis.rows.find(row=>row.sku==='SPM 1').monthly,analysis.program.stock,analysis.program.production,analysis.program.months,(await getSupplyOrders()).lines.length,(await getSupplyOrders()).secondary.find(item=>item.sku==='SPP 1').quantity],[25,2.5,1.5,4,2,9]);
+});
+
+test('suprimentos: pedido de kit acompanha cada peça; sobra e cancelamento voltam ao estoque de juntas',async()=>{
+  const id=()=>randomBytes(16).toString('hex'),who={actor:'lucas',fileName:'kits.xlsx'};
+  await createProduct({sku:'SKK 1',family:'componentes',description:'KIT DE JUNTAS - RV',unit:'UN',itemType:'Componente',status:'active'},'lucas');
+  const wait=()=>new Promise(done=>setTimeout(done,5)),tiny=async quantity=>{await wait();await syncTinyStock(stockWorkbook([['SKK 1',quantity+1]]),{actor:'test',fileName:'tiny.xlsx',sales:salesWorkbook([['SKK 1',1]]),requestId:id()});await wait();};
+  const file=supplySheet({items:[['SKK 1','KIT DE JUNTAS - RV','ALBERTO']],averages:[['SKK 1',50]],kits:[['SKK 1','CABEÇOTE - RV','SKA 1',1,null],['SKK 1','JOGO - RV','SKB 1',1,null]],open:[]}),plan=await importSupplySheet(file,who);
+  await importSupplySheet(file,{...who,preview:false,expectedPlan:plan.planToken});
+  const row=async()=>{const {on_order,suggested}=(await getSupplyAnalysis()).rows.find(item=>item.sku==='SKK 1');return[on_order,suggested];};
+  const spare=async()=>Object.fromEntries((await getSupplyOrders()).secondary.map(item=>[item.sku,item.quantity])),line=async sku=>(await getSupplyOrders()).lines.find(item=>item.sku===sku);
+  const receive=async(sku,quantity)=>{const item=await line(sku);return receiveSupplyItem({requestId:id(),quantity,lines:[{id:item.id,pending:item.pending}]},'lucas');},cancel=async sku=>{const item=await line(sku);return cancelSupplyLine(item.id,{requestId:id(),pending:item.pending},'lucas');};
+  const send=quantity=>sendSupplyOrder({requestId:id(),lines:[{sku:'SKK 1',quantity}]},'lucas');
+  await tiny(0);
+  const months=(await row())[1];assert.ok(months>=100);
+  await send(100);assert.deepEqual(await row(),[100,months-100]);
+  // 90 de A: a sugestão não muda, nem depois da próxima posição do Tiny.
+  await receive('SKA 1',90);assert.deepEqual(await row(),[100,months-100]);
+  await tiny(0);assert.deepEqual(await row(),[100,months-100]);
+  assert.deepEqual((await line('SKB 1')).kit_order,{quantity:100,done:0,possible:100});
+  // 60 de B fecham 60 kits: continuam contando até o Tiny mostrar os 60.
+  await receive('SKB 1',60);assert.deepEqual(await row(),[100,months-100]);
+  await tiny(60);assert.deepEqual(await row(),[40,months-100]);
+  // B cancelada: os 40 que faltam voltam para a sugestão e as 30 de A que sobraram, para o estoque de juntas.
+  assert.deepEqual((await cancel('SKB 1')).released,[{sku:'SKA 1',quantity:30}]);
+  assert.deepEqual([await row(),await spare()],[[0,months-60],{'SKA 1':30,'SKB 1':0}]);
+  await receive('SKA 1',10);assert.deepEqual([(await spare())['SKA 1'],(await getSupplyOrders()).lines.length],[40,0]);
+  // Coberto inteiro pelo estoque de juntas: sem OP nem OC, sem repetir a sugestão, e quem estava com a tela aberta é avisado.
+  await saveSupplySecondary({requestId:id(),stock:{'SKB 1':40}},'lucas');
+  const seenAt=new Date(Date.now()-1).toISOString(),whole=await send(40);
+  assert.deepEqual([whole.ops,whole.oc,whole.lines,whole.whole,await row(),await spare()],[[],null,0,[{sku:'SKK 1',quantity:40}],[40,months-100],{'SKA 1':0,'SKB 1':0}]);
+  await assert.rejects(sendSupplyOrder({requestId:id(),seenAt,lines:[{sku:'SKK 1',quantity:40}]},'maria'),error=>error.code==='ALREADY_OPENED');
+  await tiny(100);assert.deepEqual(await row(),[0,months-100]);
+  assert.deepEqual((await getSupplyReceipts()).entries.filter(item=>item.whole_kit).map(item=>[item.sku,item.quantity,item.order]),[['SKK 1',40,null]]);
+  // Peça a mais também volta para o estoque de juntas.
+  await send(5);await receive('SKA 1',8);assert.deepEqual([await row(),(await spare())['SKA 1']],[[5,months-105],3]);
 });
 
 import { getSupplyMaterials, saveBomConsumption } from '../../server/supply-materials.js';

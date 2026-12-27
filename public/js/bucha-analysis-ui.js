@@ -166,12 +166,12 @@ function lataoSectionMarkup(data) {
   const status = { COMPRAR: ['Comprar', 'warn'], INFORMAR: ['Informar estoque', 'warn'], NEGATIVO: ['Conferir estoque', 'warn'], OK: ['OK', ''], 'Sem OP': ['Sem OP', ''] };
   const cell = value => '<td class="stock-number">' + value + '</td>';
   const type = { entrada: 'Entrada', baixa: 'Baixa', ajuste: 'Ajuste' };
-  return '<h3 class="bu-section">Latão ' + infoIcon('Necessidade = peças das OPs de bucha ainda não usinadas (aguardando matéria-prima e em Usinagem) × (comprimento + ' + settings.allowanceMm + ' mm de sobremetal). Saldo = estoque + em pedido − necessidade. O latão sai do estoque só ao registrar a Usinagem (aprovadas, refugo e retrabalho); nenhuma outra etapa consome. Barras de ' + settings.barMeters + ' m.', 'Latão') + '</h3>'
+  return '<h3 class="bu-section">Latão ' + infoIcon('Necessidade = peças das OPs de bucha ainda não usinadas (aguardando matéria-prima e em Usinagem) × (comprimento + ' + settings.allowanceMm + ' mm de sobremetal). Saldo = estoque + em pedido − necessidade. O latão sai do estoque só ao registrar a Usinagem (aprovadas, refugo e retrabalho); nenhuma outra etapa consome. Falta comprar = barras de ' + settings.barMeters + ' m para cortar todas as peças inteiras: a sobra da barra não conta, por isso pode faltar barra mesmo com saldo em metros.', 'Latão') + '</h3>'
     + '<form id="bu-latao" class="card table-wrap ba-table-wrap" novalidate><table class="ba-table"><thead><tr><th>Código</th><th>Descrição</th><th class="stock-number">Estoque (m)</th><th class="stock-number">Em pedido</th><th class="stock-number">Necessidade</th><th class="stock-number">Saldo</th><th class="stock-number">Falta comprar</th><th>Situação</th><th><span class="sr-only">Ações</span></th></tr></thead><tbody>'
     + data.latao.map(row => {
       const [label, tone] = status[row.status];
       const active = row.buchas.filter(item => item.pieces > 0);
-      const detail = active.length ? active.map(item => item.code + ': ' + buPieces(item.pieces) + ' pç × ' + item.per_piece_mm + ' mm = ' + buMeters(item.meters)).join(' · ') : '';
+      const detail = active.length ? active.map(item => item.code + ': ' + buPieces(item.pieces) + ' pç × ' + item.per_piece_mm + ' mm = ' + buMeters(item.meters) + ' (' + item.pieces_per_bar + ' pç/barra)').join(' · ') : '';
       return '<tr class="' + (['COMPRAR', 'NEGATIVO'].includes(row.status) ? 'pb-danger' : '') + '"><td class="ba-name"><strong>' + escapeHtml(row.sku ?? '—') + '</strong></td>'
         + '<td class="ba-name">' + escapeHtml(row.description) + infoIcon(row.buchas.length ? 'Buchas que usam: ' + row.buchas.map(item => item.code).join(', ') + '.' : 'Nenhuma bucha usa este latão.', 'Buchas') + '</td>'
         + cell('<input class="po-qty" type="number" step="any" data-latao="' + escapeHtml(row.diameter) + '" value="' + (row.stock_m ?? '') + '" placeholder="—" title="Em branco = estoque não informado" aria-label="Estoque de ' + escapeHtml(row.description) + ' em metros">')
@@ -234,7 +234,7 @@ async function renderLataoOrderCreate() {
     return `<details class="la-pick"><summary></summary>${row.buchas.map(item => `<label class="check"><input type="checkbox" value="${escapeHtml(item.code)}" ${!withOrder || item.pieces > 0 ? 'checked' : ''}> <span>${escapeHtml(item.code)}${item.pieces ? ' · OP de ' + buPieces(item.pieces) + ' pç' : ''}</span></label>`).join('')}</details>`;
   };
   const rowMarkup = row => {
-    const need = row.buchas.filter(item => item.pieces > 0).map(item => item.code + ': ' + buPieces(item.pieces) + ' pç × ' + item.per_piece_mm + ' mm = ' + buMeters(item.meters)).join(' · ');
+    const need = row.buchas.filter(item => item.pieces > 0).map(item => item.code + ': ' + buPieces(item.pieces) + ' pç × ' + item.per_piece_mm + ' mm = ' + buMeters(item.meters) + ' (' + item.pieces_per_bar + ' pç/barra)').join(' · ');
     return `<tr data-la-row="${escapeHtml(row.diameter)}"><td class="ba-name"><strong>${escapeHtml(name(row))}</strong><small>${escapeHtml(row.description)}</small></td>
       <td class="stock-number">${row.stock_m === null ? '—' + infoIcon('Estoque não informado.', 'Estoque', 'warn') : buMeters(row.stock_m)}</td><td class="stock-number">${row.on_order_m ? buMeters(row.on_order_m) : '—'}</td>
       <td class="stock-number">${row.need_m ? buMeters(row.need_m) : '—'}${infoIcon(need, 'Detalhe da necessidade')}</td>
@@ -246,7 +246,7 @@ async function renderLataoOrderCreate() {
       <p>Preencha os metros de cada latão. Todos os preenchidos vão na mesma OC, fechados em barras de ${barMeters.toLocaleString('pt-BR')} m; em branco fica de fora.</p></div>
       ${suggested.length ? '<button type="button" class="secondary" id="po-fill">Usar todas as sugestões</button>' : ''}</div>
     <div class="card table-wrap ba-table-wrap"><table class="ba-table"><thead><tr><th>Latão</th><th class="stock-number">Estoque</th><th class="stock-number">Em pedido</th><th class="stock-number">Necessidade</th>
-      <th class="stock-number"><span class="ba-th">Sugestão${infoIcon('Necessidade das OPs de bucha ainda não usinadas − estoque − em pedido, em barras inteiras.', 'Sugestão')}</span></th><th class="stock-number">Metros na OC</th><th>Barras</th><th>Para as buchas</th></tr></thead>
+      <th class="stock-number"><span class="ba-th">Sugestão${infoIcon('Barras para cortar todas as peças das OPs de bucha ainda não usinadas, depois de usar o estoque e o que está em pedido. A sobra de cada barra não conta.', 'Sugestão')}</span></th><th class="stock-number">Metros na OC</th><th>Barras</th><th>Para as buchas</th></tr></thead>
       <tbody id="po-create-rows">${suggested.map(rowMarkup).join('') || '<tr id="po-no-lines"><td colspan="8">Nenhum latão com sugestão de compra agora. Você pode incluir um abaixo.</td></tr>'}</tbody></table></div>
     ${unknown.length ? `<p class="analysis-hint">Sem sugestão porque o estoque não foi informado: ${escapeHtml(unknown.map(name).join(', '))}.</p>` : ''}
     <div class="po-add po-add--two">${others.length ? `<label>Incluir outro latão (sem sugestão)<select id="po-add"><option value="">Escolha um latão…</option>${others.map(row => `<option value="${escapeHtml(row.diameter)}">${escapeHtml(name(row) + ' · ' + row.description)}</option>`).join('')}</select></label>` : ''}

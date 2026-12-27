@@ -93,10 +93,10 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
 
 // Entradas Previstas de quem faz: um item por linha, com os pedidos em aberto. Só consulta; estoque, venda e média não saem do servidor.
 // Mesma divisão das Entradas Previstas: urgente para 1 mês de estoque, os meses de estoque, pré-pronto e o que não precisa agora. Urgentes primeiro; depois, a prioridade da Necessidade PCP.
-export function buildOperatorSupplies({ profile: key, lines, rows, program }) {
+export function buildOperatorSupplies({ profile: key, lines, rows, program, receipts }) {
   const works = OPERATOR_PROFILES[key].supplies;
   if (!works) return null;
-  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), items = new Map(), splits = splitSupplyLines(lines, rows, program), add = (a, b) => Math.round((a + b) * 1000) / 1000;
+  const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), items = new Map(), splits = splitSupplyLines(lines, rows, program, receipts), add = (a, b) => Math.round((a + b) * 1000) / 1000;
   for (const line of lines) {
     if (!works(line.responsible ?? '')) continue;
     const sku = supplySku(line.sku), row = bySku.get(sku), split = splits.get(line);
@@ -117,7 +117,7 @@ function profileOf(key) {
 
 export async function getOperatorBoard(key) {
   const profile = profileOf(key);
-  const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, program }); }) : null;
+  const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows, receipts } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, program, receipts }); }) : null;
   if (!profile.stages.length) return { ...buildOperatorBoard({ profile: key, stages: [], versions: new Map() }), supplies, generatedAt: new Date().toISOString() };
   // Versões lidas antes do quadro: se a OP mudar no meio, o registro é recusado e a tela recarrega.
   const orders = await withConnection(client => readHeliceOrders(client)), versions = new Map(orders.map(order => [order.id, order.version]));
