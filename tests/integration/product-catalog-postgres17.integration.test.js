@@ -1472,8 +1472,7 @@ test('mesma sugestão em duas telas: só a primeira gera OP ou OC; depois de rec
     await open('bia',await captureSeenAt());
     // Ao mesmo tempo, com a mesma leitura: exatamente uma entra.
     const same=await captureSeenAt(),both=await Promise.allSettled([open('ana',same),open('bia',same)]);
-    assert.deepEqual(both.map(result=>result.status).sort(),['fulfilled','rejected']);
-    assert.equal(both.find(result=>result.status==='rejected').reason.code,'ALREADY_OPENED');
+    assert.deepEqual(both.map(result=>result.reason?.code??'abriu').sort(),['ALREADY_OPENED','abriu']);
   }
   assert.equal((await readSupplyState(admin)).orders.lines.length,3);
 });

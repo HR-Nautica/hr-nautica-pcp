@@ -7,13 +7,16 @@ const LOCKS = ['helice-orders-v1', 'purchase-orders-v1', 'suprimentos-v1'];
 const validTime = value => typeof value === 'string' && value.length <= 40 && !Number.isNaN(Date.parse(value));
 
 // Momento em que a tela leu os dados. Quem abre OP ou OC grava a hora depois de obter o bloqueio exclusivo; esperar por ele
-// garante que toda abertura anterior a este momento já aparece na leitura seguinte.
+// garante que toda abertura anterior a este momento já aparece na leitura seguinte. A pausa separa os milésimos: sem ela, a abertura
+// que acabou de terminar podia ter a mesma hora desta leitura, e a próxima era recusada à toa.
 export async function captureSeenAt() {
   let seenAt = null;
   for (const lock of LOCKS) {
     await transaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock_shared(hashtext($1))', [lock]);
-      seenAt ??= new Date().toISOString();
+      if (seenAt) return;
+      await new Promise(done => setTimeout(done, 2));
+      seenAt = new Date().toISOString();
     });
   }
   return seenAt;
