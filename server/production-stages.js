@@ -9,6 +9,8 @@ export const FINISHED_STAGE = PRODUCTION_STAGES.length;
 export const BRUTO_LAST_STAGE = 2;
 // OP de hélice usinada: o bruto sai do estoque na abertura e o lote começa na usinagem (etapa 4).
 export const HELICE_FIRST_STAGE = 4;
+// Embuchamento: a etapa em que a hélice usa a bucha.
+export const BUSHING_STAGE = 7;
 
 const stageCode = number => `PCP-${String(number).padStart(2, '0')}`;
 const step = number => ({ id: null, sequence: number, code: stageCode(number), name: PRODUCTION_STAGES[number - 1], instructions: null });

@@ -185,7 +185,8 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
   const waiting = order.status === 'waiting';
   const host = $('content');
   host.innerHTML = `<article class="op-detail">
-    <div class="op-detail-bar"><button class="secondary" id="op-back">Voltar às ordens</button>${heliceOrderBadge(order)}</div>
+    <div class="op-detail-bar"><button class="secondary" id="op-back">Voltar às ordens</button>${heliceOrderBadge(order)}
+      ${opIsActive(order) ? `<button type="button" class="secondary danger-text" id="op-cancel-order">Cancelar ${related.length ? 'lote' : 'OP'}</button>` : ''}</div>
     <section class="card op-panel"><small class="bom-eyebrow">${escapeHtml(order.number)} · ${escapeHtml(order.sku)}</small>
       <h2>${escapeHtml(order.description)}</h2>
       <p class="analysis-hint">Abertura por ${escapeHtml(order.created_by)} · ${escapeHtml(heliceOrderDate(order.created_at))}</p>
@@ -243,7 +244,9 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
       <details><summary>Baixa de bruto na abertura</summary>${order.consumption.length ?
         `<ul>${order.consumption.map(line => `<li>${escapeHtml(line.sku)} · ${helicePieces(line.quantity)} ${escapeHtml(line.unit)}
           · saldo ${helicePieces(line.previous)} → ${helicePieces(line.current)}</li>`).join('')}</ul>` :
-        '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>`}
+        '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>${events.some(event => event.buchas) ? `<details open><summary>Baixa de buchas</summary><ul>${events.filter(event => event.buchas).flatMap(event => event.buchas.length
+          ? event.buchas.map(item => `<li>${escapeHtml(item.sku)} · −${helicePieces(item.quantity)} · ${item.current === null ? 'sem baixa: estoque não controlado pelo ERP' : `saldo ${helicePieces(item.previous)} → ${helicePieces(item.current)}`}</li>`)
+          : ['<li>Sem baixa: esta hélice não tem bucha na planilha.</li>']).join('')}</ul></details>` : ''}`}
       ${events.length ? `<ul class="op-history">${[...events].reverse().map(event => `<li>
         <strong>${event.action === 'release' ? 'Lote liberado' : event.action === 'start' ? 'Usinagem iniciada' : event.action === 'hold' ? 'Voltou para aguardando matéria-prima' : event.action === 'cancel' ? 'Lote cancelado' : escapeHtml(event.step.name)}</strong>
         <small>${escapeHtml(event.actor)} · ${escapeHtml(heliceOrderDate(event.at))}</small>
@@ -251,10 +254,12 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
         ${event.held ? `<p>${helicePieces(event.held)} peças ${event.step.code === 'BUC-04' ? 'ainda não chegaram' : event.held_number ? 'ficaram no ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
         ${(event.flow ?? event.paint)?.reason ? `<p>${event.flow?.min_lot ? `Dividido abaixo do lote mínimo da pintura (${event.flow.min_lot})` : `Enviado acima do recomendado (${helicePieces((event.flow ?? event.paint).limit)})`}: ${escapeHtml((event.flow ?? event.paint).reason)}</p>` : ''}
         ${event.rework ? `<p>${helicePieces(event.rework)} peças para retrabalho · ${escapeHtml(event.rework_number)}</p>` : ''}
+        ${(event.raw_return ?? []).map(raw => `<p>${escapeHtml(raw.sku)} · +${helicePieces(raw.quantity)} de volta ao estoque · saldo ${helicePieces(raw.previous)} → ${helicePieces(raw.current)}</p>`).join('')}
         ${event.notes ? `<p>${escapeHtml(event.notes)}</p>` : ''}</li>`).join('')}</ul>` : ''}
     </section>
   </article>`;
   $('op-back').onclick = showList;
+  if ($('op-cancel-order')) $('op-cancel-order').onclick = () => openOrderCancel(order, related).catch(error => notify(error.message, true));
   if ($('op-start')) $('op-start').onclick = () => openBuchaStart(order);
   if ($('op-hold')) $('op-hold').onclick = () => openBuchaHold(order);
   const routeLink = host.querySelector('.op-route-link');
@@ -271,6 +276,31 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
     if (materials.open) loadHeliceOrderMaterials(bom, order.product_id);
   };
   if (canReport || waiting) bindHeliceExecution(order);
+}
+
+// Cancela só este lote; os outros da mesma OP continuam. O servidor diz quantas peças ainda podem devolver bruto.
+async function openOrderCancel(order, related) {
+  const plan = await request(`/api/catalog/orders/helices/${order.id}/cancel`), others = related.filter(opIsActive);
+  const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const back = pieces => plan.raws.map(raw => `${helicePieces(raw.per_piece * pieces)} ${raw.unit} de ${raw.sku}`).join(' e ');
+  openModal(`Cancelar ${order.number}`, 'ORDEM DE PRODUÇÃO', `<p><strong>${escapeHtml(order.sku)} · ${helicePieces(plan.pieces)} peças</strong> saem da produção. A OP fica registrada como cancelada.</p>
+    ${others.length ? `<p class="analysis-hint">Continuam em aberto: ${others.map(item => escapeHtml(item.number)).join(', ')}.</p>` : ''}
+    ${plan.returnable ? `<label>Peças ainda não usinadas (o bruto volta ao estoque)<input name="returned" type="number" min="0" max="${plan.returnable}" step="1" value="${plan.returnable}" required></label><p class="order-suggestion" id="op-cancel-return" role="status"></p>`
+      : `<p class="analysis-hint">${order.kind ? 'Nenhum estoque é alterado. Matéria-prima já consumida não volta.' : plan.raws.length ? 'Estas peças já foram usinadas: o bruto não volta ao estoque.' : 'Esta OP não baixou bruto no sistema: não há o que devolver.'}</p>`}
+    <label>Motivo<input name="reason" minlength="3" maxlength="300" required autocomplete="off"></label>`, async form => {
+    if (!$('modal-form').reportValidity()) throw new Error('Informe o motivo e confira a quantidade.');
+    await request(`/api/catalog/orders/helices/${order.id}/cancel`, { method: 'POST', body: JSON.stringify({ requestId, version: plan.version, reason: form.get('reason').trim(), returned: Number(form.get('returned') ?? 0) }) });
+  });
+  // "Cancelar" ao lado de "Confirmar cancelamento" confunde: aqui o botão de sair é "Voltar".
+  const leave = [...document.querySelectorAll('#modal-form button')].find(button => button.textContent.trim() === 'Cancelar');
+  $('modal-save').textContent = 'Confirmar cancelamento';
+  if (leave) leave.textContent = 'Voltar';
+  $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; if (leave) leave.textContent = 'Cancelar'; }, { once: true });
+  const field = document.querySelector('#modal-body input[name=returned]');
+  if (!field) return;
+  const paint = () => { $('op-cancel-return').textContent = field.validity.valid ? field.valueAsNumber ? 'Voltam ' + back(field.valueAsNumber) + '.' : 'Nenhum bruto volta ao estoque.' : `Informe de 0 a ${helicePieces(plan.returnable)}.`; };
+  field.oninput = paint;
+  paint();
 }
 
 async function loadHeliceOrderMaterials(bom, productId) {

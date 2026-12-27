@@ -17,11 +17,14 @@ async function renderBuchaAnalysis() {
   $('page-actions').innerHTML = (data.latao.length ? '<button id="bu-new-po">Gerar OC de latão' + (lataoToBuy ? ' (' + lataoToBuy + ')' : '') + '</button>' : '')
     + (data.missingModels ? '<button class="secondary" id="bu-register">Cadastrar buchas faltantes (' + data.missingModels + ')</button>' : '')
     + (!data.initialImport && data.planilha ? '<button class="secondary" id="bu-import">Carga inicial das buchas</button>' : '')
+    + (data.planilha && data.initialImport && !data.buchaDebit ? '<button class="secondary" id="bu-inventory">Fazer inventário e ligar baixa</button>' : '')
     + '<details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
+    + (data.buchaDebit ? '<button type="button" role="menuitem" id="bu-inventory">Inventário de buchas</button>' : '')
     + '<button type="button" role="menuitem" id="bu-planilha">' + (data.planilha ? 'Atualizar dados da planilha' : 'Carregar dados da planilha') + '</button>'
     + '<button type="button" role="menuitem" id="bu-sync">Atualizar PCP</button></div></details>';
   const menu = $('page-actions').querySelector('.ba-menu');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
+  if ($('bu-inventory')) $('bu-inventory').onclick = () => openBuchaInventory(data);
   $('bu-planilha').onclick = () => renderBuchaUpload('planilha');
   if ($('bu-new-po')) $('bu-new-po').onclick = () => renderLataoOrderCreate();
   $('bu-sync').onclick = () => openPcpUpdate();
@@ -33,7 +36,7 @@ async function renderBuchaAnalysis() {
     return;
   }
   const tips = {
-    finalizada: 'Estoque físico: buchas finalizadas.',
+    finalizada: 'Estoque físico: buchas finalizadas. ' + (data.buchaDebit ? 'Saem do estoque ao registrar o Embuchamento da hélice (aprovadas e refugo). Negativo: conferir no inventário.' : 'A baixa no Embuchamento só começa depois do inventário.'),
     in_production: 'OPs de bucha aguardando matéria-prima, em Usinagem, Vulcanização, Aguardando recebimento e Em retrabalho.',
     consumption: 'Soma da média mensal das hélices que usam a bucha × buchas por hélice.',
     coverage: 'Finalizada ÷ consumo mensal.',
@@ -182,6 +185,20 @@ function lataoSectionMarkup(data) {
       + data.lataoMovements.map(item => '<tr><td>' + escapeHtml(new Date(item.at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' })) + '</td><td>' + type[item.type] + '</td><td>' + escapeHtml(item.sku ?? item.diameter) + '</td>'
         + cell(item.meters === null ? '—' : (item.meters > 0 ? '+' : '') + buMeters(item.meters)) + cell(item.current === null ? 'não informado' : buMeters(item.current))
         + '<td>' + escapeHtml([item.reference, item.invoice ? 'NF ' + item.invoice : '', item.notes].filter(Boolean).join(' · ')) + '</td><td>' + escapeHtml(item.actor) + '</td></tr>').join('') + '</tbody></table></div></details>' : '');
+}
+
+// A contagem substitui o saldo. Na primeira vez pede todas as buchas e liga a baixa no Embuchamento; depois, só as contadas.
+function openBuchaInventory(data) {
+  const first = !data.buchaDebit, rows = data.rows.filter(row => row.registered && !row.issue).sort((a, b) => a.code.localeCompare(b.code, 'pt-BR', { numeric: true }));
+  openModal('Inventário de buchas', 'BUCHAS', '<p>Conte as buchas prontas que ainda não foram montadas, incluindo as que já estão no Embuchamento. ' + (first
+      ? 'Ao salvar, a contagem vira o estoque e cada Embuchamento registrado passa a dar baixa.' : 'Preencha só as que contou.') + '</p>'
+    + '<table class="ba-table"><thead><tr><th>Bucha</th><th class="stock-number">No sistema</th><th class="stock-number">Contagem</th></tr></thead><tbody>'
+    + rows.map(row => '<tr><td><strong>' + escapeHtml(row.code) + '</strong><small>' + escapeHtml(row.description ?? '') + '</small></td><td class="stock-number">' + buPieces(row.finalizada) + '</td><td class="stock-number"><input class="po-qty" type="number" name="' + escapeHtml(row.code) + '" min="0" step="1" inputmode="numeric"' + (first ? ' required' : '') + ' aria-label="Contagem de ' + escapeHtml(row.code) + '"></td></tr>').join('') + '</tbody></table>', async form => {
+    if (!$('modal-form').reportValidity()) throw new Error(first ? 'Informe a contagem de todas as buchas. Use 0 para as que não tem.' : 'Confira as contagens.');
+    const counts = rows.filter(row => form.get(row.code) !== '').map(row => ({ productId: row.product_id, version: row.stock_version, quantity: Number(form.get(row.code)) }));
+    if (!counts.length) throw new Error('Informe ao menos uma contagem.');
+    await request('/api/catalog/analysis/buchas/inventory', { method: 'PUT', body: JSON.stringify({ counts }) });
+  });
 }
 
 // Metros fechados em barras inteiras, como o servidor grava na OC.
