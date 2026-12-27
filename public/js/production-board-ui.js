@@ -43,24 +43,23 @@ function forecastLabel(forecast, kind = 'helice') {
   if (forecast?.status === 'dated') return (kind === 'helice' ? 'Entra ' : 'Bruto pronto ') + forecastDay(forecast.date) + (forecast.hold ? ` (${boardPieces(forecast.pieces)} pç)` : '');
   return forecast?.status === 'hold' ? 'Vai esperar no ' + forecastHolds[forecast.stage] : '';
 }
+// Peças com data que hoje não têm bucha pronta (server/bucha-stock.js).
+const buchaShortage = missing => missing ? 'falta bucha: ' + boardPieces(missing) + ' pç' : '';
 // Previsão de uma hélice, somando as OPs dela: primeira entrada e o detalhe das demais.
 function forecastSummary(orders, forecasts) {
   const dated = orders.map(order => ({ ...forecasts?.[order.id], order })).filter(entry => entry.status === 'dated').sort((a, b) => a.date.localeCompare(b.date));
-  return { date: dated[0]?.date ?? null, last: dated.at(-1)?.date ?? null, detail: dated.map(({ date, pieces, order }) => `${forecastDay(date)}: ${boardPieces(pieces)} pç (${order.number})`).join(' · ') };
+  return { date: dated[0]?.date ?? null, last: dated.at(-1)?.date ?? null, missing: dated.reduce((sum, entry) => sum + (entry.bucha_missing ?? 0), 0),
+    detail: dated.map(({ date, pieces, bucha_missing: missing, order }) => `${forecastDay(date)}: ${boardPieces(pieces)} pç (${order.number}${missing ? ', ' + buchaShortage(missing) : ''})`).join(' · ') };
 }
-const forecastTip = 'Data prevista em que o lote fica pronto: hélice, entrada no estoque; bruto, polido no Estoque bruto. Usa a fila de cada etapa na ordem das prioridades, a capacidade informada e 21 dias úteis por mês (segunda a sexta, sem os feriados nacionais fixos nem a parada geral). Lote que vai esperar no Estoque bruto ou no Estoque usinado só ganha data quando puder seguir.';
+const forecastTip = 'Data prevista em que o lote fica pronto: hélice, entrada no estoque; bruto, polido no Estoque bruto. Usa a fila de cada etapa na ordem das prioridades, a capacidade informada e 21 dias úteis por mês (segunda a sexta, sem os feriados nacionais fixos nem a parada geral). Lote que vai esperar no Estoque bruto ou no Estoque usinado só ganha data quando puder seguir. “Falta bucha” são as peças sem bucha pronta em estoque hoje, atendendo os lotes na ordem das datas; a data não conta esse atraso.';
 function openCapacityModal({ stages, stop, version }, names) {
   openModal('Capacidade por etapa', 'ENTRADA PREVISTA', '<div class="capacity-fields"><span>Etapa</span><span>Peças por mês</span><span>Dias na etapa' + infoIcon('Dias que cada peça fica na etapa. Zero: sai no mesmo dia.', 'Dias na etapa') + '</span>'
     + Object.entries(stages).map(([stage, { monthly, days }]) => `<strong>${escapeHtml(names[stage - 1])}</strong><input name="monthly-${stage}" type="number" min="1" max="1000000" step="1" required value="${monthly}" aria-label="${escapeHtml(names[stage - 1])}: peças por mês"><input name="days-${stage}" type="number" min="0" max="90" step="any" required value="${days}" aria-label="${escapeHtml(names[stage - 1])}: dias na etapa">`).join('')
     + '</div><fieldset class="capacity-stop"><legend>Parada geral (férias coletivas)</legend><label>Primeiro dia parado<input name="stop-from" type="date" value="' + (stop?.from ?? '') + '"></label><label>Último dia parado<input name="stop-to" type="date" value="' + (stop?.to ?? '') + '"></label></fieldset>'
-    + '<p id="capacity-status" role="alert"></p>', async form => {
-    const status = $('capacity-status');
-    status.textContent = '';
-    try {
-      if (!$('modal-form').reportValidity()) throw new Error('Confira os valores informados.');
-      const next = Object.fromEntries(Object.keys(stages).map(stage => [stage, { monthly: Number(form.get('monthly-' + stage)), days: Number(form.get('days-' + stage)) }]));
-      await request('/api/catalog/board/capacity', { method: 'PUT', body: JSON.stringify({ stages: next, stop: form.get('stop-from') || form.get('stop-to') ? { from: form.get('stop-from'), to: form.get('stop-to') } : null, version }) });
-    } catch (error) { status.textContent = error.message; throw error; }
+    + '', async form => {
+    if (!$('modal-form').reportValidity()) throw new Error('Confira os valores informados.');
+    const next = Object.fromEntries(Object.keys(stages).map(stage => [stage, { monthly: Number(form.get('monthly-' + stage)), days: Number(form.get('days-' + stage)) }]));
+    await request('/api/catalog/board/capacity', { method: 'PUT', body: JSON.stringify({ stages: next, stop: form.get('stop-from') || form.get('stop-to') ? { from: form.get('stop-from'), to: form.get('stop-to') } : null, version }) });
   });
 }
 
@@ -72,7 +71,7 @@ function boardCard(card, heliceTargetMonths) {
     : card.kind === 'bruto_lot' ? `<span>${escapeHtml(card.number)} · lote sem OP</span>${coverage}`
     : card.kind === 'bruto' ? `<span>${escapeHtml(card.number)}</span>${coverage}`
     : `${card.stage === 9 ? '' : `<span class="pb-state">${escapeHtml(urgency.label)}</span>`}<span>${escapeHtml(card.number)}</span><span>Prio. geral ${card.general_priority ?? '—'}</span>${card.ahead ? `<span>${boardPieces(card.ahead)} pç à frente</span>` : ''}`;
-  const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
+  const waiting = card.status === 'waiting' ? `<span class="pb-flag">Em espera${card.waiting_since ? ' · ' + HeliceTableView.stalled(card.waiting_since) : ''}${card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : ''}</span>` : '';
   const flow = card.flow ? `<span class="pb-flag ${card.flow.send ? 'pb-flow--send' : 'pb-flow--hold'}">${escapeHtml(flowLabel(card.flow))}</span>` : '';
   // Segurado na própria etapa: o aviso de fluxo já diz.
   const eta = card.forecast?.status === 'hold' && card.forecast.stage === card.stage ? '' : forecastLabel(card.forecast, brute ? 'bruto' : 'helice');
@@ -85,7 +84,7 @@ function boardCard(card, heliceTargetMonths) {
       <span class="pb-line"><strong class="pb-sku">${escapeHtml(card.sku)}</strong><span class="pb-qty">${boardPieces(card.pieces)} pç</span></span>
       <span class="pb-desc">${description}</span>
       <span class="pb-meta">${brute ? '<span class="pb-kind">Bruto</span>' : ''}${meta}</span>
-      <span class="sr-only">${escapeHtml(urgency.label)}</span>${eta ? `<span class="pb-eta">${escapeHtml(eta)}</span>` : ''}${flow}${waiting}
+      <span class="sr-only">${escapeHtml(urgency.label)}</span>${eta ? `<span class="pb-eta">${escapeHtml(eta)}</span>` : ''}${card.forecast?.bucha_missing ? `<span class="pb-eta pb-short">${buchaShortage(card.forecast.bucha_missing)}</span>` : ''}${flow}${waiting}
     </span>
   </${tag}>`;
 }

@@ -8,7 +8,7 @@ function buchaMaterialFlag(material) {
   const text = {
     DISPONIVEL: ['ok', 'Latão disponível', name + ' · ' + need],
     COMPRADO: ['info', 'Latão comprado, a chegar', name + ' · ' + need],
-    COMPRAR: ['warn', 'Falta comprar ' + buMeters(material.missing_m), name + ' · usa ' + need],
+    COMPRAR: ['warn', material.missing_m ? 'Falta comprar ' + buMeters(material.missing_m) : 'Aguarda a compra da OP anterior', name + ' · usa ' + need],
     INFORMAR: ['warn', 'Informar estoque do latão', name + ' · usa ' + need]
   }[material.status];
   return '<span class="pb-material pb-material--' + text[0] + '"><strong>' + text[1] + '</strong> ' + text[2] + '</span>';
@@ -29,7 +29,7 @@ function buchaBoardCard(card) {
     + (card.stage === 'aguardando' ? (card.materials.map(buchaMaterialFlag).join('') || '<span class="pb-material pb-material--warn"><strong>Latão não cadastrado</strong> na planilha</span>') : '')
     + (card.stage === 'retrabalho' ? '<span class="pb-meta"><span>Depois: ' + escapeHtml(card.next_stage) + '</span></span>' : '')
     + (card.stage === 'recebimento' ? '<span class="pb-material pb-material--info"><strong>Confirmar recebimento</strong> para entrar no estoque</span>' : '')
-    + (card.status === 'waiting' ? '<span class="pb-flag">Em espera' + (card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : '') + '</span>' : '')
+    + (card.status === 'waiting' ? '<span class="pb-flag">Em espera' + (card.waiting_since ? ' · ' + HeliceTableView.stalled(card.waiting_since) : '') + (card.waiting_location ? ' · ' + escapeHtml(card.waiting_location) : '') + '</span>' : '')
     + '</span></' + tag + '>';
 }
 

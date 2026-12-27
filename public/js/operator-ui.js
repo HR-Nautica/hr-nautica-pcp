@@ -8,11 +8,11 @@ window.OperatorView = (() => {
   const call = async (url, options = {}) => {
     const response = await fetch(url, { cache: 'no-store', ...options, headers: { 'Content-Type': 'application/json' } });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new Error(data.error || 'Operação não concluída.'), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(data.error || 'Operação não concluída.'), { status: response.status, code: data.code });
     return data;
   };
 
-  const waitingNote = card => card.location ? 'Em espera em ' + card.location : 'Lote em espera';
+  const waitingNote = card => (card.location ? 'Em espera em ' + card.location : 'Lote em espera') + (card.since ? ', ' + HeliceTableView.stalled(card.since) : '');
 
   function cardMarkup(card, readOnly) {
     const tone = card.waiting ? 'wait' : card.urgent ? 'urgent' : 'normal';
@@ -92,7 +92,7 @@ window.OperatorView = (() => {
     dialog.setAttribute('aria-labelledby', 'ov-dialog-title');
     dialog.innerHTML = `<form method="dialog"><small>${esc(card.number)} · ${esc(card.sku)}</small><h2 id="ov-dialog-title">${card.waiting ? 'Liberar lote' : esc(section.title)}</h2><p>${esc(card.description)} · ${pieces(card.pieces)} peças no lote</p>
       ${card.waiting ? '<p>O lote volta para a fila desta etapa.</p>' : `<div class="ov-result"><span>Vão para ${esc(section.next)}</span><output>${pieces(card.send)}</output></div>
-      <div class="ov-fields">${gate ? field('held', 'Ficam no ' + esc(section.here), card.hold) : ''}${field('scrap', 'Refugo')}${bucha ? field('rework', 'Retrabalho') : ''}${field('waiting', 'Em espera')}</div>
+      <div class="ov-fields">${gate ? field('held', 'Ficam no ' + esc(section.here), card.hold) : field('held', 'Continuam nesta etapa')}${field('scrap', 'Refugo')}${bucha ? field('rework', 'Retrabalho') : ''}${field('waiting', 'Em espera')}</div>
       <label data-ov-location hidden>Onde ficam as peças em espera<input name="location" maxlength="100"></label>`}
       <label>Observação (opcional)<input name="notes" maxlength="500"></label>
       <p class="ov-status" role="alert"></p>
@@ -123,7 +123,7 @@ window.OperatorView = (() => {
       if (busy || submit.disabled) return;
       // A mesma identificação é reenviada se a rede cair: o servidor não registra duas vezes.
       draft ??= { action: card.waiting ? 'release' : 'report', requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''), version: card.version, notes: input('notes').value,
-        ...(card.waiting ? {} : { approved: approved(), scrap: value('scrap'), waiting: value('waiting'), location: input('location').value, ...(gate ? { held: value('held') } : {}), ...(bucha ? { rework: value('rework') } : {}) }) };
+        ...(card.waiting ? {} : { approved: approved(), scrap: value('scrap'), waiting: value('waiting'), location: input('location').value, held: value('held'), ...(bucha ? { rework: value('rework') } : {}) }) };
       busy = submit.disabled = true;
       const inputs = [...form.querySelectorAll('input')];
       inputs.forEach(item => { item.disabled = true; });
@@ -165,6 +165,12 @@ window.OperatorView = (() => {
         el('content').querySelectorAll('[data-ov-report]').forEach(button => { button.onclick = () => { const { card, section } = cards.get(button.dataset.ovReport); openReport(card, section, load); }; });
         if (message) say(message);
       } catch (error) {
+        // Sistema publicado de novo: esta página é da versão anterior e só volta a atualizar recarregada. Nunca com um registro aberto.
+        // No máximo uma recarga por minuto, para não repetir sem parar se a versão continuar diferente.
+        if (error.code === 'RELEASE_MISMATCH' && !document.querySelector('.ov-dialog') && Date.now() - Number(sessionStorage.getItem('hrn_reload_at')) > 60000) {
+          sessionStorage.setItem('hrn_reload_at', Date.now());
+          return location.reload();
+        }
         if (el('content').querySelector('.ov')) return say(error.message, true);
         el('content').innerHTML = `<div class="page-state page-state--error" role="alert"><strong>Não foi possível carregar</strong><small>${esc(error.message)}</small></div>`;
       }

@@ -11,7 +11,8 @@ import { CAPACITY_DEFAULTS, forecastLots, readCapacity } from './production-fore
 import { NEW_ORDER_STAGES, buildStageLoad } from './stage-load.js';
 import { readBrutoSettings } from './bruto-settings.js';
 import { readBrutoDemand } from './bruto-analysis.js';
-import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting } from './production-stages.js';
+import { markBuchaShortage, readBuchaSupply } from './bucha-stock.js';
+import { BRUTO_LAST_STAGE, FINISHED_STAGE, PRODUCTION_STAGES, brutoRouting, standardRouting, waitingSince } from './production-stages.js';
 
 export { FINISHED_STAGE, PRODUCTION_STAGES, standardRouting, brutoRouting };
 export const BRUTO_TARGET_MONTHS = 2;
@@ -364,10 +365,11 @@ function planFlowStage(ranked, stage, productionMonths) {
 }
 
 // Prioridade na etapa: a Prio2 da Cobertura recalculada como se as peças do mesmo item em etapas
-// mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026).
+// mais avançadas já tivessem entrado no estoque (decisão de 21/12/2026). Lote em espera está parado e não entra
+// (auditoria de 27/12/2026, A10); no Colocar OP ele continua contando, para não duplicar OP.
 // Brutos: cobertura = (estoque físico do bruto + peças em OP/lote de bruto) ÷ média mensal das hélices
 // que usam o bruto, como as colunas D/E da aba BRUTO; meta de 2 meses.
-export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, targetMonths = BRUTO_TARGET_MONTHS, productionMonths, capacity = CAPACITY_DEFAULTS, stop = null, now = new Date() }) {
+export function buildProductionBoard({ items, brutoItems = items, orders, brutoLots = [], brutoProducts = [], bruteLinks = {}, buchas = null, targetMonths = BRUTO_TARGET_MONTHS, productionMonths, capacity = CAPACITY_DEFAULTS, stop = null, now = new Date() }) {
   const byId = new Map(items.map(item => [item.id, item]));
   const bySku = new Map(items.map(item => [normalizeIdentifier(item.primary_sku), item]));
   const cutoff = now.getTime() - COMPLETED_VISIBLE_DAYS * 86400000;
@@ -384,14 +386,14 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
   const helices = active.filter(entry => entry.order.kind !== 'bruto').map(({ order, stage, pieces }) => {
     const item = byId.get(order.product_id);
     const ahead = stage === FINISHED_STAGE ? 0 : active
-      .filter(other => other.order.kind !== 'bruto' && other.order.product_id === order.product_id && other.stage > stage && other.stage < FINISHED_STAGE)
+      .filter(other => other.order.kind !== 'bruto' && other.order.product_id === order.product_id && other.stage > stage && other.stage < FINISHED_STAGE && other.order.status !== 'waiting')
       .reduce((sum, other) => sum + other.pieces, 0);
     const stockOne = item?.stock_one_quantity ?? null;
     const priority = stage === FINISHED_STAGE || stockOne === null ? null
       : prio2FromStock(stockOne + ahead, item.monthly_average, item.description);
     return {
       kind: 'helice', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku,
-      description: order.description, stage, pieces, status: order.status, waiting_location: order.waiting_location ?? null,
+      description: order.description, stage, pieces, status: order.status, waiting_location: order.waiting_location ?? null, waiting_since: waitingSince(order),
       ahead, physical_quantity: item?.physical_quantity ?? null, stock_one_quantity: stockOne, monthly_average: item?.monthly_average ?? null,
       general_priority: item?.general_priority ?? null, prio2: item?.prio2 ?? null, stage_priority: priority,
       origin: order.origin?.type ?? 'sistema', finished_at: order.finished_at ?? null
@@ -418,6 +420,7 @@ export function buildProductionBoard({ items, brutoItems = items, orders, brutoL
   ]);
   const working = stages.slice(0, FINISHED_STAGE - 1).flatMap(({ cards }) => cards);
   const forecasts = forecastLots({ cards: working, paths, stages: capacity, stop, productionMonths, now });
+  if (buchas) markBuchaShortage({ cards: working, paths, forecasts, ...buchas });
   for (const { cards } of stages) for (const card of cards) card.forecast = forecasts.get(card.id) ?? null;
   return { stages, load: { ...buildStageLoad({ cards: working, paths, stages: capacity, items }), names: PRODUCTION_STAGES, new_order: NEW_ORDER_STAGES, routes: {} }, unmapped: unmapped.map(order => ({ id: order.id, number: order.number, sku: order.sku, stage: order.routing?.[order.completed_stage_count]?.name ?? null })) };
 }
@@ -568,7 +571,8 @@ export async function getProductionBoard() {
     const { parameters } = await readBrutoSettings(client), capacity = await readCapacity(client);
     // Médias, Colocar OP e vínculos hélice → bruto da mesma fonte da Análise e das OPs de bruto.
     const { items: brutoItems, bruteLinks } = await readBrutoDemand(client, analysis.items, record);
-    const board = buildProductionBoard({ items: analysis.items, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths, capacity: capacity.stages, stop: capacity.stop });
+    const buchas = await readBuchaSupply(client, orders.filter(order => !order.kind).map(order => order.sku));
+    const board = buildProductionBoard({ items: analysis.items, buchas, brutoItems, orders, brutoLots, brutoProducts, bruteLinks, targetMonths: parameters.targetMonths, productionMonths: analysis.parameters.productionMonths, capacity: capacity.stages, stop: capacity.stop });
     // Hélice com roteiro próprio no cadastro abre a OP na primeira etapa dele (server/helice-analysis.js).
     for (const { product_id: id, code, name } of (await client.query(`SELECT r.product_id,p.code,p.name FROM public.product_routing_steps r JOIN public.production_steps p ON p.id=r.production_step_id
       JOIN public.master_items i ON i.id=r.product_id WHERE i.item_type='Hélice usinada' ORDER BY r.product_id,r.sequence`)).rows) {

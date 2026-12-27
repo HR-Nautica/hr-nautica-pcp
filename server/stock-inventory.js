@@ -88,7 +88,9 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
     const items = (await client.query(stockSelect + ' WHERE i.primary_sku_normalized=ANY($1::text[])',
       [counts.map(item => item.sku)])).rows;
     const bySku = new Map(items.map(item => [item.primary_sku_normalized, item]));
+    // `confirmed`: contagem igual ao saldo. Também renova a posição, para encerrar as peças que aguardavam o Tiny (auditoria de 27/12/2026, M5).
     const changes = [];
+    const confirmed = [];
     const issues = [];
     // Contar bucha por aqui não liga a baixa do Embuchamento e trava a carga inicial (auditoria de 27/12/2026, A13).
     const buchasElsewhere = items.some(item => item.item_type === 'Bucha') && !await readBuchaDebit(client);
@@ -104,17 +106,16 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
         continue;
       }
       const previous = item.physical_quantity;
-      if (previous != null && Number(previous) === count.quantity) continue;
-      changes.push({ productId: item.id, sku: item.primary_sku, description: item.description,
+      (previous != null && Number(previous) === count.quantity ? confirmed : changes).push({ productId: item.id, sku: item.primary_sku, description: item.description,
         previous, current: count.quantity, reference: count.reference });
     }
-    const planChecksum = digest(JSON.stringify([schema, actor, fileChecksum, changes]));
-    const result = { changes, issues, unchanged: counts.length - changes.length - issues.length, planChecksum, fileChecksum };
+    const planChecksum = digest(JSON.stringify([schema, actor, fileChecksum, changes, confirmed]));
+    const result = { changes, confirmed, issues, unchanged: confirmed.length, planChecksum, fileChecksum };
     if (preview) return result;
-    if (issues.length || !changes.length || planChecksum !== expectedPlan) {
+    if (issues.length || !(changes.length + confirmed.length) || planChecksum !== expectedPlan) {
       throw new CatalogError('O inventário não pode ser aplicado. Confira os saldos e analise a planilha novamente.', 'INVENTORY_PREVIEW_STALE', 409);
     }
-    for (const change of changes) {
+    for (const change of [...changes, ...confirmed]) {
       await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,source_position_at,updated_by)
         VALUES($1,$2,clock_timestamp(),$3) ON CONFLICT(product_id) DO UPDATE SET
         physical_quantity=EXCLUDED.physical_quantity,source_position_at=EXCLUDED.source_position_at,
@@ -124,7 +125,7 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
     await client.query(`INSERT INTO public.product_catalog_imports
       (checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result)
       VALUES($1,$2,$3,'completed',$4,0,0,0,$5,$6::jsonb)`,
-    [planChecksum, String(fileName || '').trim().slice(0, 300) || 'inventario.xlsx', schema, changes.length, actor, JSON.stringify(result)]);
+    [planChecksum, String(fileName || '').trim().slice(0, 300) || 'inventario.xlsx', schema, changes.length + confirmed.length, actor, JSON.stringify(result)]);
     return result;
   });
 }

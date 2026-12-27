@@ -71,8 +71,9 @@ export function createPostgresAuthRepository() {
       return transaction(async (client) => {
         const result = await client.query(
           `UPDATE public.auth_users
-              SET failed_login_attempts = failed_login_attempts + 1,
+              SET failed_login_attempts = CASE WHEN locked_until <= $1 THEN 1 ELSE failed_login_attempts + 1 END,
                   locked_until = CASE
+                    WHEN locked_until <= $1 THEN NULL
                     WHEN failed_login_attempts + 1 >= $2 THEN $3
                     ELSE locked_until
                   END,

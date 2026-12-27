@@ -66,7 +66,7 @@ Pedido do responsável: ver na aba Brutos quanto de liga a produção vai consum
 - **OPs a abrir vão consumir** = coluna Produzir × peso. **Comprar** = em produção + a abrir − estoque, nunca negativo. Quantidade exata: a planilha não tem perda de fundição nem lote de compra.
 - **Entrada** (`LIGA_IN`): toneladas, nota e observação; idempotente; limite de 100 t por entrada para pegar valor digitado em kg. **Ajuste** (`LIGA_ADJUST`): define o saldo, com versão. **Pesos** (`LIGA_PESOS`).
 - **Baixa** (`LIGA_OUT`): ao registrar Produzindo fundido, aprovadas (com as peças a mais) × peso, como Qtd Produzida × Peso da planilha; refugo não baixa (volta a ser fundido); espera baixa quando for registrada. Na mesma transação do apontamento.
-- Estoque não informado não vira zero: a compra só aparece depois de informado. O saldo pode ficar negativo quando se funde mais do que o registrado. Cancelar OP não devolve liga já fundida.
+- Estoque não informado não vira zero: a compra só aparece depois de informado, e a primeira entrada exige a contagem inicial (`LIGA_STOCK_UNKNOWN`), senão a nota viraria o saldo inteiro. O saldo pode ficar negativo quando se funde mais do que o registrado. Cancelar OP não devolve liga já fundida.
 
 ## Cancelar uma OP (27/12/2026)
 
@@ -137,6 +137,8 @@ Pedido do responsável: não faltar hélice e não gastar com pintura sem necess
 - **Lote mínimo da Pintura: 50 peças** (responsável, 23/12/2026), tanto para ir quanto para ficar. Se a divisão deixar menos de 50 de um lado, o lote segue inteiro; por isso, lote com menos de 100 peças não é dividido. O registro recusa a divisão menor (`PAINT_MIN_LOT`), salvo com motivo da administração; o operador não informa motivo. Não vale para a etapa 3 (Usinagem), que segue em dezenas, mínimo 10.
 - Quantidade parcial em dezenas. Vendido acima do estoque sempre envia. Sem saldo, ou sem média e sem falta, não há recomendação nem bloqueio; média zero sem falta: segurar.
 - Lotes do mesmo item dividem a mesma necessidade, na ordem da fila. Quem pode seguir fica no topo da coluna 5.
+- **Continuam nesta etapa** (27/12/2026, auditoria do PCP): em qualquer etapa, de hélice, bruto e bucha, dá para registrar só o que ficou pronto. O restante vira um lote aberto na mesma etapa, sem usar a espera. Limite e motivo continuam só nas etapas 3 e 5. Liga, latão e buchas baixam só pelas peças registradas.
+- **Lote em espera está parado** (27/12/2026): não conta nas peças à frente, na previsão nem em Podem esperar, e mostra há quantos dias está parado. Continua contando em Colocar OP, para não abrir OP repetida.
 - Ao registrar a etapa 5, as peças seguradas (`held`) viram um lote aberto na mesma etapa e continuam em Entradas previstas. Enviar acima do limite exige motivo, gravado no evento (`flow.reason`; `paint.reason` nos primeiros registros); sem ele o servidor recusa (`STAGE_LIMIT`, 409).
 
 ## Bruto espera no Estoque bruto (CODAN) — 22/12/2026
@@ -166,7 +168,8 @@ Pedido do responsável: prever a entrada da hélice pela produção mensal de ca
 - As operações são juntas: a peça pronta segue no mesmo dia, sem esperar o lote acabar. Só a Pintura segura cada peça por 2 dias. Em cada etapa, os lotes que já estão nela inteiros vêm antes dos que ainda estão chegando.
 - Estoque bruto e Estoque usinado seguem a regra de fluxo com a cobertura de hoje: o que deve esperar fica sem data; a parte que segue ganha data. OP em espera ou com roteiro fora das 9 etapas também fica sem data.
 - **Carga por etapa** (27/12/2026, auditoria do PCP, item 10; `server/stage-load.js`, `public/js/stage-load-ui.js`): peças que ainda vão passar por cada etapa ÷ peças por mês, em meses. Aparece no Quadro, em Colocar OP e em Nova OP de bruto; nas duas últimas, também com as quantidades preenchidas. Laranja: fila maior que 1 mês, o prazo usado na OP urgente.
-- **Podem esperar**: a conta do Colocar OP ao contrário, estoque livre + em produção − média × meses, a partir de 10 peças. O excesso sai primeiro dos lotes mais no começo do roteiro. Hélice sem saldo ou sem média informada fica de fora. É só informação: não muda OP, prioridade nem sugestão.
+- **Falta bucha** (27/12/2026): ao lado da data prevista, quantas peças ainda vão passar pelo Embuchamento sem bucha pronta. O estoque de buchas atende os lotes na ordem das datas. É aviso: não muda a data, a sugestão de buchas (pela média) nem bloqueia. Bucha sem saldo informado não gera aviso.
+- **Podem esperar**: a conta do Colocar OP ao contrário, estoque livre + em produção − média × meses, a partir de 10 peças. O excesso sai primeiro dos lotes mais no começo do roteiro. Segue o Quadro: nas etapas 3 e 5, só o que ele manda segurar; da Pintura em diante, nada espera. Hélice sem saldo ou sem média informada fica de fora. É só informação: não muda OP, prioridade nem sugestão.
 - Peças já feitas de um lote ainda não registrado não são conhecidas: a etapa atual conta desde o início. Brutos têm data de chegada ao Estoque bruto.
 - Aparece no quadro, na Análise de Hélices (texto da produção e coluna opcional **Entrada prevista**), na lista e na tela da OP.
 

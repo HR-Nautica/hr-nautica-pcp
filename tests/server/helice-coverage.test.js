@@ -44,3 +44,8 @@ test('parâmetros inválidos são rejeitados e escopo usa tipo cadastrado, não 
   assert.equal(productInTinyScope({item_type:'Hélice usinada'},'helices'),true);
   assert.equal(productInTinyScope({item_type:'Hélice bruta',family:'helices'},'helices'),false);
 });
+
+test('hélice sem média: sugere só o que já foi vendido e falta; sem falta, nada', () => {
+  const plan = extra => calculateHeliceCoverage({ physical_quantity: 20, expected_outgoing_quantity: 120, monthly_average: null, description: 'HR nova', ...extra }).suggested_op;
+  assert.deepEqual([plan({}), plan({ incoming_quantity: 95 }), plan({ incoming_quantity: 100 }), plan({ physical_quantity: 500 }), plan({ physical_quantity: null }), plan({ description: 'COQ 1' }), plan({ monthly_average: 0 })], [100, 10, null, null, null, 0, 100]);
+});

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CAPACITY_DEFAULTS, DEFAULT_STOP, forecastLots, validateCapacity, validateStop, workDate } from '../../server/production-forecast.js';
 import { flowPlan } from '../../server/stage-flow.js';
+import { markBuchaShortage } from '../../server/bucha-stock.js';
 import { buildProductionBoard, standardRouting } from '../../server/production-board.js';
 
 const now = new Date('2026-12-22T15:00:00Z'); // terça-feira
@@ -81,4 +82,21 @@ test('parada geral: a contagem recomeça no retorno, em 06/01/2027', () => {
   assert.equal(forecastLots({ cards, paths: new Map([['A', path(6)]]), stages: CAPACITY_DEFAULTS, stop: DEFAULT_STOP, now }).get('A').date, '2027-01-08');
   assert.deepEqual([validateStop(), validateStop(null)], [{ ...DEFAULT_STOP }, null]);
   for (const bad of [{ from: '2027-01-05', to: '2026-12-19' }, { from: '2026-12-19', to: '' }, { from: '2026-02-30', to: '2026-03-02' }, { from: '2026-01-01', to: '2028-01-01' }]) assert.throws(() => validateStop(bad), /parada/);
+});
+
+test('lote em espera não conta como peça a caminho de quem ainda vai chegar na espera', () => {
+  // 500 parados na Gravação e 0 livres: os 200 da usinagem ainda são necessários na Pintura.
+  const cards = [card('A', 4, 200, { product_id: 'A', monthly_average: 100 }), card('W', 8, 500, { product_id: 'A', status: 'waiting' })];
+  assert.equal(run(cards).get('A').status, 'dated');
+  assert.equal(run([cards[0], { ...cards[1], status: 'open' }]).get('A').status, 'hold');
+});
+
+test('falta bucha: o estoque atende os lotes na ordem das datas; sem saldo informado não há aviso', () => {
+  const cards = [card('2', 5, 100, { sku: 'A' }), card('1', 7, 60, { sku: 'A' }), card('3', 8, 40, { sku: 'A' }), card('4', 7, 30, { sku: 'B' }), card('5', 7, 30, { sku: 'C' }), card('6', 7, 50, { sku: 'A', status: 'waiting' })];
+  const paths = new Map(cards.map(item => [item.id, path(item.stage)])), dated = (date, pieces) => ({ status: 'dated', date, pieces });
+  const forecasts = new Map([['1', dated('2027-01-05', 60)], ['2', dated('2027-01-07', 100)], ['3', dated('2027-01-04', 40)], ['4', dated('2027-01-05', 30)], ['5', dated('2027-01-05', 30)], ['6', { status: 'waiting' }]]);
+  // A usa 2 buchas X por peça; B usa Y, sem saldo informado; C não tem bucha na planilha.
+  markBuchaShortage({ cards, paths, forecasts, needs: new Map([['A', new Map([['X', 2]])], ['B', new Map([['Y', 1]])], ['C', new Map()]]), stock: new Map([['X', 160]]) });
+  // 160 ÷ 2 = 80 peças: 60 do lote 1 e 20 do lote 2. O lote 3 já passou do Embuchamento.
+  assert.deepEqual(['1', '2', '3', '4', '5', '6'].map(id => forecasts.get(id).bucha_missing), [undefined, 80, undefined, undefined, undefined, undefined]);
 });

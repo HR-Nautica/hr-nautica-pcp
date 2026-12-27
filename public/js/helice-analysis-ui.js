@@ -63,14 +63,10 @@ const coverageNumber = value => Number(value).toLocaleString('pt-BR', { maximumF
 function openCoverageParameters(data) {
   openModal('Parâmetros de cálculo', 'ANÁLISE DE HÉLICES', '<div class="coverage-fields">' + coverageFields.map(({ name, label, unit, max, help }) =>
     '<label for="coverage-' + name + '"><span>' + label + ' (' + unit + ')' + infoIcon(help, label) + '</span><input id="coverage-' + name + '" name="' + name + '" type="number" min="0.01" max="' + max + '" step="any" required value="' + data.parameters[name] + '"></label>').join('')
-    + '</div><p id="coverage-save-status" role="alert"></p>', async form => {
-    const status = $('coverage-save-status');
-    status.textContent = '';
-    try {
-      if (!$('modal-form').reportValidity()) throw new Error('Confira os valores informados.');
-      const parameters = Object.fromEntries(coverageFields.map(({ name }) => [name, Number(form.get(name))]));
-      await request('/api/catalog/analysis/helices/parameters', { method: 'PUT', body: JSON.stringify({ parameters, version: data.version }) });
-    } catch (error) { status.textContent = error.message; throw error; }
+    + '</div>', async form => {
+    if (!$('modal-form').reportValidity()) throw new Error('Confira os valores informados.');
+    const parameters = Object.fromEntries(coverageFields.map(({ name }) => [name, Number(form.get(name))]));
+    await request('/api/catalog/analysis/helices/parameters', { method: 'PUT', body: JSON.stringify({ parameters, version: data.version }) });
   });
 }
 
@@ -123,6 +119,7 @@ async function renderHeliceAnalysis() {
   let visible = HeliceTableView.visibleColumns(labels.map(([,key])=>key),params.get('helice_columns'));
   let statusFilter='all';
   const urgent=new Set(data.items.filter(HeliceTableView.needsUrgentOrder).map(item=>item.id));
+  const stalledLots=new Map(data.items.map(item=>[item.id,HeliceTableView.stalledShortage(item)]));
   const places=new Map(data.items.map(item=>[item.id,HeliceTableView.location(item)]));
   const entries=new Map(data.items.map(item=>[item.id,forecastSummary(item.open_orders??[],forecast?.orders)]));
   const statuses=new Map(data.items.map(item=>[item.id,HeliceTableView.stockStatus(item,data.parameters.targetMonths)]));
@@ -180,9 +177,9 @@ async function renderHeliceAnalysis() {
     table.querySelector('tbody').innerHTML = items.map(item => `<tr class="analysis-row analysis-row--${statuses.get(item.id).tone}">${columns.map(([, key]) => {
       const place=places.get(item.id),entry=entries.get(item.id),placeDetail=[place.others?place.detail:'',entry.date?'Entrada prevista: '+entry.detail:''].filter(Boolean).join(' — ');
       if (key === 'general_priority') return `<td data-column-key="general_priority"><div class="analysis-priority-cell"><button type="button" class="analysis-expand" data-expand-product="${item.id}" aria-expanded="${expanded.has(item.id)}" aria-controls="structure-${item.id}" aria-label="${expanded.has(item.id)?'Recolher':'Expandir'} BOM de ${escapeHtml(item.primary_sku)}">${analysisChevron}</button><span class="analysis-rank">${item.general_priority??'—'}</span></div></td>`;
-      if (key === 'description') return `<td class="analysis-product" data-column-key="description"><div class="analysis-product-title"><button class="analysis-product-link" data-analysis-product="${item.id}">${escapeHtml(item.description)}</button></div><div class="analysis-product-meta">${!visible.includes('primary_sku')?`<span class="analysis-sku">${escapeHtml(item.primary_sku)}</span>`:''}<span class="analysis-stock-state analysis-stock-state--${statuses.get(item.id).tone}">${statuses.get(item.id).label}</span>${urgent.has(item.id)?'<span class="helice-urgent-tag">Gerar OP urgente</span>':''}${place.name?`<span class="analysis-production-hint"${placeDetail?` tabindex="0" data-tip="${escapeHtml(placeDetail)}"`:''}>${brutoPieces(place.pieces)} pç em ${escapeHtml(place.name)}${place.others?` e mais ${place.others} ${place.others===1?'etapa':'etapas'}`:''}${entry.date?' · entra '+forecastDay(entry.date):''}</span>`:''}</div></td>`;
+      if (key === 'description') return `<td class="analysis-product" data-column-key="description"><div class="analysis-product-title"><button class="analysis-product-link" data-analysis-product="${item.id}">${escapeHtml(item.description)}</button></div><div class="analysis-product-meta">${!visible.includes('primary_sku')?`<span class="analysis-sku">${escapeHtml(item.primary_sku)}</span>`:''}<span class="analysis-stock-state analysis-stock-state--${statuses.get(item.id).tone}">${statuses.get(item.id).label}</span>${urgent.has(item.id)?'<span class="helice-urgent-tag">Gerar OP urgente</span>':stalledLots.get(item.id)?`<span class="helice-urgent-tag">${stalledLots.get(item.id)}</span>`:''}${place.name?`<span class="analysis-production-hint"${placeDetail?` tabindex="0" data-tip="${escapeHtml(placeDetail)}"`:''}>${brutoPieces(place.pieces)} pç em ${escapeHtml(place.name)}${place.others?` e mais ${place.others} ${place.others===1?'etapa':'etapas'}`:''}${entry.date?' · entra '+forecastDay(entry.date):''}</span>`:''}${entry.missing?`<small class="hb-short">${buchaShortage(entry.missing)}</small>`:''}</div></td>`;
       if (key === 'location') return `<td data-column-key="location"${place.others?` title="${escapeHtml(place.detail)}"`:''}>${escapeHtml(place.name ?? '—')}</td>`;
-      if (key === 'entry_forecast') return `<td data-column-key="entry_forecast"${entry.detail?` title="${escapeHtml(entry.detail)}"`:''}>${entry.date?forecastDay(entry.date):'—'}</td>`;
+      if (key === 'entry_forecast') return `<td data-column-key="entry_forecast"${entry.detail?` title="${escapeHtml(entry.detail)}"`:''}>${entry.date?forecastDay(entry.date):'—'}${entry.missing?`<small class="hb-short">${buchaShortage(entry.missing)}</small>`:''}</td>`;
       if (key === 'primary_sku' || key === 'raw_code') return `<td>${escapeHtml(item[key] || 'Não vinculado')}</td>`;
       if (key === 'incoming_quantity' && item[key] == null) return '<td class="stock-number"></td>';
       return `<td data-column-key="${key}" class="stock-number ${['physical_quantity','stock_one_quantity','virtual_quantity'].includes(key)&&item[key]!=null&&Number(item[key])<0?'analysis-negative':''} ${item[key] == null ? 'is-unknown' : ''}">${key === 'general_priority' ? (item[key] ?? '—') : quantity(item[key])}${key === 'stock_one_quantity' && item.awaiting_tiny_quantity > 0 ? `<small class="analysis-awaiting">com ${brutoPieces(item.awaiting_tiny_quantity)} finalizadas</small>` : ''}</td>`;

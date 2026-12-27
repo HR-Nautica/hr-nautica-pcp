@@ -5,10 +5,12 @@ const pageInfo={users:["Usuários","Acessos restritos: cada operação vê e reg
 const isHiddenItem=item=>item?.status==="inactive"&&item?.source_metadata?.hiddenWhenInactive===true;
 window.PCP_SHOW_HIDDEN=false;
 const escapeHtml=value=>{const node=document.createElement("span");node.textContent=value??"";return node.innerHTML.replace(/"/g,"&quot;").replace(/'/g,"&#39;");};
-function notify(message,error=false){$("notice").textContent=message;$("notice").className=`notice${error?" error":""}`;setTimeout(()=>$("notice").classList.add("hidden"),5000);}
+// Com a janela aberta, o aviso da página fica atrás dela: o erro aparece dentro da janela e só sai na próxima tentativa.
+function modalError(message){const box=$("modal-error");box.textContent=message;box.hidden=!message;if(message)box.scrollIntoView({block:"nearest"});}
+function notify(message,error=false){if(error&&$("modal").open)return modalError(message);$("notice").textContent=message;$("notice").className=`notice${error?" error":""}`;setTimeout(()=>$("notice").classList.add("hidden"),5000);}
 function setPageBusy(){const content=$("content");content.setAttribute("aria-busy","true");content.innerHTML='<div class="page-state" role="status"><span class="page-state__spinner" aria-hidden="true"></span><strong>Carregando informações</strong><small>Aguarde um instante.</small></div>';}
 function setPageError(error){const content=$("content");content.setAttribute("aria-busy","false");content.innerHTML=`<div class="page-state page-state--error" role="alert"><strong>Não foi possível carregar esta tela</strong><small>${escapeHtml(error.message||"Tente novamente.")}</small><button class="secondary" id="retry-page">Tentar novamente</button></div>`;$("retry-page").onclick=()=>render();}
-function openModal(title,kicker,body,onSave){$("modal-title").textContent=title;$("modal-kicker").textContent=kicker;$("modal-body").innerHTML=body;$("modal-save").onclick=async event=>{event.preventDefault();try{await onSave(new FormData($("modal-form")));$("modal").close();await render();notify("Alteração salva.");}catch(error){notify(error.message,true);}};$("modal").showModal();}
+function openModal(title,kicker,body,onSave){$("modal-title").textContent=title;$("modal-kicker").textContent=kicker;$("modal-body").innerHTML=body;modalError("");$("modal-save").onclick=async event=>{event.preventDefault();modalError("");try{await onSave(new FormData($("modal-form")));$("modal").close();await render();notify("Alteração salva.");}catch(error){notify(error.message,true);}};$("modal").showModal();}
 
 
 const queryViews={};
@@ -157,7 +159,7 @@ function openStockInventory() {
         method: "POST", body: JSON.stringify(draft)
       });
       if (!modal.open || !input.isConnected) return;
-      status.textContent = `${plan.changes.length} ajustes, ${plan.unchanged} sem mudança e ${plan.issues.length} pendências.`;
+      status.textContent = `${plan.changes.length} ajustes, ${plan.unchanged} iguais ao saldo e ${plan.issues.length} pendências.${plan.unchanged ? " As contagens iguais também ficam registradas: peças que aguardavam o Tiny passam a contar dentro desse saldo." : ""}`;
       review.innerHTML = `
         ${plan.issues.length ? `<p>Resolva as pendências antes de confirmar. Para itens com saldo alterado, exporte uma planilha nova e confira a contagem.</p>
           <ul>${plan.issues.map(issue => `<li><strong>${escapeHtml(issue.sku)}</strong> · ${escapeHtml(issue.reason)}</li>`).join("")}</ul>` : ""}
@@ -165,7 +167,7 @@ function openStockInventory() {
           <table><thead><tr><th>Produto</th><th>Saldo atual</th><th>Contagem</th></tr></thead><tbody>
           ${plan.changes.map(item => `<tr><td><strong>${escapeHtml(item.sku)}</strong><br>${escapeHtml(item.description)}</td>
             <td>${quantity(item.previous)}</td><td>${quantity(item.current)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
-      save.disabled = !!plan.issues.length || !plan.changes.length;
+      save.disabled = !!plan.issues.length || !(plan.changes.length + plan.unchanged);
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -187,7 +189,7 @@ function openStockInventory() {
       });
       modal.close();
       await render();
-      notify(`${saved.changes.length} saldos atualizados pelo inventário.`);
+      notify(`${saved.changes.length} saldos atualizados e ${saved.unchanged} confirmados pelo inventário.`);
     } catch (error) {
       status.textContent = error.message;
       save.disabled = error.status === 409;

@@ -41,4 +41,5 @@ Pedido do responsável: total de Colocar OP no topo da Análise de Hélices e um
 - `POST /orders/helices/batch/preview` e `/batch`: `lines:[{productId,quantity}]` (até 500, sem repetir hélice). O consumo é **somado por bruto**, pois várias hélices usam o mesmo. Uma transação: todas as OPs ou nenhuma. Uma OP por hélice, na ordem de prioridade da tela, com recibo de saldo encadeado.
 - Idempotência: `batch:{id,plan}` fica em cada OP; repetir a mesma solicitação devolve as mesmas OPs; outra pessoa ou outro plano → 409. Prévia antiga → 409.
 - "Usar sugestões" é só preenchimento editável: segue a prioridade geral já existente até onde o bruto em estoque alcança. Não reserva nem grava nada.
+- **Sem média de venda** (27/12/2026): grupo próprio com as hélices sem média; a sugestão cobre só a falta já vendida.
 - Regras de consumo, roteiro, bloqueios e auditoria são as mesmas da abertura individual. Sem migration.

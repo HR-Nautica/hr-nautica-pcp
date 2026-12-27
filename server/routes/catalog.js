@@ -227,17 +227,17 @@ router.patch('/products/:id/status',async(req,res,next)=>{try{res.json({ok:true,
 router.patch('/products/:id/visibility',async(req,res,next)=>{try{res.json({ok:true,product:await setProductVisibility(req.params.id,req.body?.hidden,req.body?.version,actor(req))});}catch(e){reply(e,res,next);}});
 router.delete("/products/:id",async(req,res,next)=>{try{res.json({ok:true,product:await deactivateProduct(req.params.id,req.body?.version,actor(req),req.body?.hide===true)});}catch(e){reply(e,res,next);}});
 router.post("/products/:id/bom",async(req,res,next)=>{try{res.status(201).json({ok:true,item:await addBomLine(req.params.id,req.body,actor(req))});}catch(e){reply(e,res,next);}});
-router.delete("/products/:id/bom/:lineId",async(req,res,next)=>{try{res.json({ok:true,item:await deleteBomLine(req.params.id,req.params.lineId)});}catch(e){reply(e,res,next);}});
+router.delete("/products/:id/bom/:lineId",async(req,res,next)=>{try{res.json({ok:true,item:await deleteBomLine(req.params.id,req.params.lineId,actor(req))});}catch(e){reply(e,res,next);}});
 router.post("/products/:id/routing",async(req,res,next)=>{try{res.status(201).json({ok:true,item:await addRoutingStep(req.params.id,req.body,actor(req))});}catch(e){reply(e,res,next);}});
-router.delete("/products/:id/routing/:routingId",async(req,res,next)=>{try{res.json({ok:true,item:await deleteRoutingStep(req.params.id,req.params.routingId,req.body?.version)});}catch(e){reply(e,res,next);}});
+router.delete("/products/:id/routing/:routingId",async(req,res,next)=>{try{res.json({ok:true,item:await deleteRoutingStep(req.params.id,req.params.routingId,req.body?.version,actor(req))});}catch(e){reply(e,res,next);}});
 router.get("/suppliers",async(_req,res,next)=>{try{res.json({ok:true,items:await listSuppliers()});}catch(e){reply(e,res,next);}});
 router.post("/suppliers",async(req,res,next)=>{try{res.status(201).json({ok:true,item:await saveSupplier(req.body,actor(req))});}catch(e){reply(e,res,next);}});
 router.put("/suppliers/:id",async(req,res,next)=>{try{res.json({ok:true,item:await saveSupplier(req.body,actor(req),req.params.id)});}catch(e){reply(e,res,next);}});
-router.delete("/suppliers/:id",async(req,res,next)=>{try{res.json({ok:true,item:await deleteSupplier(req.params.id)});}catch(e){reply(e,res,next);}});
+router.delete("/suppliers/:id",async(req,res,next)=>{try{res.json({ok:true,item:await deleteSupplier(req.params.id,actor(req))});}catch(e){reply(e,res,next);}});
 router.get("/steps",async(_req,res,next)=>{try{res.json({ok:true,items:await listSteps()});}catch(e){reply(e,res,next);}});
 router.post("/steps",async(req,res,next)=>{try{res.status(201).json({ok:true,item:await saveStep(req.body,actor(req))});}catch(e){reply(e,res,next);}});
 router.put("/steps/:id",async(req,res,next)=>{try{res.json({ok:true,item:await saveStep(req.body,actor(req),req.params.id)});}catch(e){reply(e,res,next);}});
-router.delete("/steps/:id",async(req,res,next)=>{try{res.json({ok:true,item:await deleteStep(req.params.id)});}catch(e){reply(e,res,next);}});
+router.delete("/steps/:id",async(req,res,next)=>{try{res.json({ok:true,item:await deleteStep(req.params.id,actor(req))});}catch(e){reply(e,res,next);}});
 router.get("/stock",async(req,res,next)=>{try{res.json({ok:true,items:await listStock(req.query)});}catch(e){reply(e,res,next);}});
 router.get('/stock/inventory/export', async (_req, res, next) => {
   try {

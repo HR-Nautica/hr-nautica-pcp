@@ -3,7 +3,7 @@ import { CatalogError } from './product-catalog.js';
 import { readHeliceOrders } from './helice-order-store.js';
 import { boardStageOf, getProductionBoard } from './production-board.js';
 import { getBuchaBoard } from './bucha-board.js';
-import { buchaStageOf } from './production-stages.js';
+import { buchaStageOf, waitingSince } from './production-stages.js';
 import { FLOW_RULE, flowPlan } from './stage-flow.js';
 import { executeHeliceOrder } from './helice-order-execution.js';
 import { OPERATOR_PROFILES } from './operator-access.js';
@@ -67,7 +67,7 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
   const missing = orders.filter(order => ['open', 'waiting'].includes(order.status) && (order.kind ?? 'helice') === profile.kind && !known.has(order.id));
   const cardsOf = stage => [...(stages.find(entry => (entry.stage ?? entry.key) === stage)?.cards ?? []), ...missing.filter(order => stageOf(order) === stage).map(order => ({
     kind: profile.kind === 'bucha' ? 'op' : 'helice', id: order.id, number: order.number, product_id: order.product_id, sku: order.sku, description: order.description,
-    pieces: order.remaining_quantity, status: order.status, waiting_location: order.waiting_location ?? null, ahead: 0, flow: null, stock_one_quantity: null, urgent: false }))];
+    pieces: order.remaining_quantity, status: order.status, waiting_location: order.waiting_location ?? null, waiting_since: waitingSince(order), ahead: 0, flow: null, stock_one_quantity: null, urgent: false }))];
   const ranks = new Map();
   const sections = profile.stages.map(stage => {
     const cards = cardsOf(stage);
@@ -78,7 +78,7 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
     const order = row => row.card.status === 'waiting' ? 3 : !row.send ? 2 : row.urgent ? 0 : 1;
     const list = rows.map((row, index) => ({ ...row, index })).sort((a, b) => order(a) - order(b) || a.index - b.index).map(({ card, send, urgent, paint, park }, index) => ({
       id: card.id, number: card.number, version: versions.get(card.id) ?? null, sku: card.sku, description: card.description,
-      priority: index + 1, pieces: card.pieces, send, hold: card.pieces - send, urgent, ...(profile.kind === 'helice' ? { paint, park } : {}), waiting: card.status === 'waiting', location: card.waiting_location ?? null
+      priority: index + 1, pieces: card.pieces, send, hold: card.pieces - send, urgent, ...(profile.kind === 'helice' ? { paint, park } : {}), waiting: card.status === 'waiting', location: card.waiting_location ?? null, since: card.waiting_since ?? null
     }));
     const ready = list.filter(card => !card.waiting), sum = (items, field) => items.reduce((total, card) => total + card[field], 0);
     return { stage, ...SECTIONS[stage], kind: profile.kind, lots: list.length, pieces: sum(list, 'pieces'), send: sum(ready, 'send'), urgent: sum(ready, 'urgent'), cards: list };
@@ -137,7 +137,8 @@ export async function executeOperatorAction(key, orderId, input, actor) {
   const command = { action, requestId, version, notes };
   if (action === 'report') {
     for (const field of ['approved', 'scrap', 'waiting', 'location']) command[field] = input[field];
-    if (profile.kind === 'bucha') command.rework = input.rework ?? 0; else command.held = input.held ?? 0;
+    if (profile.kind === 'bucha') command.rework = input.rework ?? 0;
+    command.held = input.held ?? 0;
   }
   try {
     const { idempotent = false } = await executeHeliceOrder(orderId, command, actor, { receipt: profile.kind === 'bucha' });

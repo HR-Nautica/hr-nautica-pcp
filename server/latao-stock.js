@@ -40,6 +40,8 @@ export async function moveLatao(client, changes, { type, actor, reference = null
   const at = new Date().toISOString(), applied = [];
   for (const change of changes) {
     const previous = stock.balances[change.diameter] ?? null;
+    // Somar a entrada a um estoque não informado faria dela o saldo inteiro (auditoria de 27/12/2026, M4).
+    if (previous === null && change.delta > 0) throw new CatalogError(`Informe primeiro o estoque atual do latão ${stock.skus[change.diameter] ?? change.diameter}, sem contar esta entrega, em Análise de Produção → Buchas (0 se não houver). Depois registre a entrada.`, 'LATAO_STOCK_UNKNOWN', 409);
     // Baixa sem estoque informado: registra o consumo e mantém "não informado" (não inventa saldo).
     const current = change.set !== undefined ? (change.set === null ? null : roundMeters(change.set))
       : previous === null && change.delta < 0 ? null : roundMeters((previous ?? 0) + change.delta);

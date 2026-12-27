@@ -137,10 +137,10 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .pb-material--ok strong { color: #4ade80; }
 .pb-material--info strong { color: var(--accent); }
 .pb-material--warn strong { color: #fbbf24; }
-@media (min-width: 901px) { .op-fields--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 901px) { .op-fields--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } .op-fields--5 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @media (min-width: 901px) { #bb-board { grid-auto-columns: minmax(200px, 1fr); } }
 #bb-board .pb-desc { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.op-fields--4 { align-items: end; }
+.op-fields--4, .op-fields--5 { align-items: end; }
 
 /* OPs de bruto: resumo por prioridade */
 .br-prio { margin-bottom: 16px; }
@@ -296,7 +296,7 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .hb-raw { font-size: 13px; }
 .hb-raw > span { display: block; white-space: nowrap; }
 .hb-raw strong { display: block; font-variant-numeric: tabular-nums; }
-.hb-raw .hb-short { color: #ffb2b8; }
+.hb-raw .hb-short, small.hb-short { color: #ffb2b8; }
 /* Ordens de Produção: uma linha por OP, lotes ao abrir */
 .op-list .po-number small { padding-left: 0; }
 .op-list .po-row .po-items { width: 45%; }
@@ -324,6 +324,7 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 
 /* Entrada prevista */
 .pb-eta { align-self: flex-start; font-size: 12px; font-weight: 600; color: #7dd3fc; }
+.pb-eta.pb-short { color: #ffb2b8; }
 .capacity-fields { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; align-items: center; }
 .capacity-fields > span { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
 .capacity-fields input { width: 100%; margin: 0; }
@@ -466,3 +467,7 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .pcp-drop summary { cursor: pointer; }
 .pcp-drop .table-wrap { margin-top: 8px; }
 .pcp-drop .pcp-table .pcp-short { font-size: 12px; }
+
+/* Erro dentro da janela, sempre à vista ao lado dos botões */
+.modal-error { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 8px; color: #ffb2b8; font-size: 14px; }
+.modal-error[hidden] { display: none; }

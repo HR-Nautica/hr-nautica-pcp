@@ -68,16 +68,18 @@ function ligaTonsField(value, stock) {
   update();
 }
 function openLigaEntry(liga) {
+  // Sem o estoque atual, a entrada viraria o saldo inteiro: primeiro a contagem.
+  if (liga.stock_kg === null) return openLigaAdjust(liga, 'Antes da primeira entrada, informe a liga que já havia, sem contar esta chegada (0 se não houver). Depois use Dar entrada.');
   const requestId = buRequestId();
   openModal('Entrada de liga', 'LIGA DE ALUMÍNIO', '<label>Quantas toneladas chegaram<input name="tons" type="number" min="0.001" max="100" step="0.001" inputmode="decimal" required></label><p class="order-suggestion" id="lg-preview" role="status"></p>'
     + '<label>Nota fiscal (opcional)<input name="invoice" maxlength="40"></label><label>Observação (opcional)<input name="notes" maxlength="300"></label>', async form => {
     if (!$('modal-form').reportValidity()) throw new Error('Confira a quantidade em toneladas.');
     await request('/api/catalog/analysis/brutos/liga/entries', { method: 'POST', body: JSON.stringify({ requestId, tons: Number(form.get('tons')), invoice: form.get('invoice'), notes: form.get('notes') }) });
   });
-  ligaTonsField((kg, stock) => kg ? ligaKg(kg) + '. Estoque depois da entrada: ' + ligaTons((stock ?? 0) + kg) + (stock === null ? ' (o estoque atual não foi informado)' : '') : '', liga.stock_kg);
+  ligaTonsField((kg, stock) => kg ? ligaKg(kg) + '. Estoque depois da entrada: ' + ligaTons(stock + kg) : '', liga.stock_kg);
 }
-function openLigaAdjust(liga) {
-  openModal('Ajustar estoque de liga', 'LIGA DE ALUMÍNIO', '<p>Informe a liga que existe hoje. Este valor substitui o saldo do sistema.</p><label>Estoque atual em toneladas<input name="tons" type="number" min="0" max="1000" step="0.001" inputmode="decimal" value="' + (liga.stock_kg === null ? '' : liga.stock_kg / 1000) + '" required></label><p class="order-suggestion" id="lg-preview" role="status"></p><label>Motivo (opcional)<input name="notes" maxlength="300"></label>', async form => {
+function openLigaAdjust(liga, text = 'Informe a liga que existe hoje. Este valor substitui o saldo do sistema.') {
+  openModal('Ajustar estoque de liga', 'LIGA DE ALUMÍNIO', '<p>' + text + '</p><label>Estoque atual em toneladas<input name="tons" type="number" min="0" max="1000" step="0.001" inputmode="decimal" value="' + (liga.stock_kg === null ? '' : liga.stock_kg / 1000) + '" required></label><p class="order-suggestion" id="lg-preview" role="status"></p><label>Motivo (opcional)<input name="notes" maxlength="300"></label>', async form => {
     if (!$('modal-form').reportValidity()) throw new Error('Confira o estoque em toneladas.');
     await request('/api/catalog/analysis/brutos/liga/stock', { method: 'PUT', body: JSON.stringify({ tons: Number(form.get('tons')), version: liga.version, notes: form.get('notes') }) });
   });
