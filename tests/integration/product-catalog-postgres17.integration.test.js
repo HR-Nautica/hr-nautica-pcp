@@ -365,7 +365,13 @@ test('Atualizar PCP: físico do Tiny e vendido da outra planilha entram juntos; 
  assert.deepEqual(await metric('PCP-A'),[10,20,12,40]);assert.deepEqual(await metric('PCP-B'),[5,0,null,null]);assert.deepEqual(await metric('PCP-SEM-LINHA'),[null,4,null,null]);assert.deepEqual(await metric('PCP-SO-FISICO'),[8,null,null,null]);
  assert.equal((await listProducts({query:'PCP-A'})).items[0].virtual_quantity,-10);
  // Próximo envio: quem saiu da planilha de vendidos volta a zero, inclusive sem linha no Tiny.
- await syncTinyStock(tinyExport([['PCP-A',30]]),{...options,sales:salesWorkbook([['PCP-B',2]]),requestId:'2'.repeat(32)});
+ // O vendido some sem o estoque baixar: só grava com a confirmação de que a planilha está completa.
+ const next=tinyExport([['PCP-A',30]]),later={...options,sales:salesWorkbook([['PCP-B',2]]),requestId:'2'.repeat(32)},warned=await syncTinyStock(next,{...later,preview:true});
+ assert.deepEqual([warned.salesDrop.previous_pieces,warned.salesDrop.lost_pieces,warned.salesDrop.items.map(item=>[item.sku,item.hides_shortage])],[24,24,[['PCP-A',true],['PCP-SEM-LINHA',false]]]);
+ await assert.rejects(syncTinyStock(next,{...later,expectedPlan:warned.planChecksum}),{code:'SALES_DROP_CONFIRM',status:422});
+ assert.deepEqual(await metric('PCP-A'),[10,20,12,40]);
+ assert.equal((await syncTinyStock(next,{...later,expectedPlan:warned.planChecksum,confirmSalesDrop:true})).salesDropConfirmed,true);
+ assert.equal((await admin.query("SELECT result->>'salesDropConfirmed' ok FROM public.product_catalog_imports WHERE result->>'requestId'=$1",['2'.repeat(32)])).rows[0].ok,'true');
  assert.deepEqual([await metric('PCP-A'),await metric('PCP-B'),await metric('PCP-SEM-LINHA')],[[30,0,12,40],[5,2,null,null],[null,0,null,null]]);
  // Erro na planilha de vendidos não deixa o estoque entrar sozinho.
  await assert.rejects(syncTinyStock(tinyExport([['PCP-A',99]]),{...options,sales:salesWorkbook([['PCP-A','oops']]),requestId:'3'.repeat(32)}),/vendidos, linha 2/);
@@ -387,6 +393,11 @@ test('rota Atualizar PCP exige as duas planilhas, aceita qualquer ordem e grava 
   assert.deepEqual([status,preview.fileName,preview.salesFileName,preview.updated],[200,'tiny.xlsx','vendas.xls',1]);
   const [,saved]=await send('sync',{files:[stock,sales],expectedPlan:preview.planChecksum});
   assert.equal(saved.lastUpdate.username,'lucas');assert.deepEqual(await metric('ROTA'),[9,11,null,null]);
+  // Pela rota: sem a confirmação recusa, com ela grava.
+  const fewer={requestId:'f'.repeat(32),files:[stock,file('vendas.xls',salesWorkbook([['OUTRO',1]]))]},[,drop]=await send('preview',fewer);
+  assert.equal((await send('sync',{...fewer,expectedPlan:drop.planChecksum}))[1].code,'SALES_DROP_CONFIRM');
+  assert.equal((await send('sync',{...fewer,expectedPlan:drop.planChecksum,confirmSalesDrop:true}))[0],200);
+  assert.deepEqual(await metric('ROTA'),[9,0,null,null]);
   const last=await (await fetch(`http://127.0.0.1:${server.address().port}/stock/last-update?scope=helices`)).json();assert.equal(last.lastUpdate.salesFileName,'vendas.xls');
  }finally{await new Promise(resolve=>server.close(resolve));}
 });

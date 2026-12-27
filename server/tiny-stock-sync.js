@@ -4,6 +4,7 @@ import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { TINY_STOCK_METRICS, attachTinyStockMetrics } from './tiny-stock-metrics.js';
 import { TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
+import { salesDrop } from './sales-drop.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
 import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
 
@@ -119,7 +120,7 @@ const same = (a, b) => a !== null && a !== undefined && b !== null && b !== unde
 const isRepeated = item => !HELICE_LINE_TYPES.includes(item.itemType) && same(item.previous, item.current) && same(item.previousMetrics.expected_outgoing_quantity, item.metrics.expected_outgoing_quantity);
 
 // Sem `sales`, o vendido anterior é preservado; a tela sempre envia as duas planilhas.
-export async function syncTinyStock(buffer, { actor, fileName, requestId, preview = false, expectedPlan, scope = 'all', sales = null, salesFileName = null }) {
+export async function syncTinyStock(buffer, { actor, fileName, requestId, preview = false, expectedPlan, scope = 'all', sales = null, salesFileName = null, confirmSalesDrop = false }) {
   if (!TINY_SCOPES.includes(scope)) throw new CatalogError('Família de sincronização inválida.');
   if (!/^[0-9a-f]{32}$/i.test(String(requestId || ''))) throw new CatalogError('Identificador de sincronização inválido.');
   const stockItems = parseTinyStock(buffer), sold = sales ? parseSales(sales) : null;
@@ -182,9 +183,13 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
         .map(product => [product.primary_sku, parsed.get(product.primary_sku_normalized)]));
       result.supplyAverages = averages ? Object.keys(averages).length : null;
     }
+    const drop = sales ? salesDrop(result.changes) : null;
+    if (drop) result.salesDrop = drop;
     result.planChecksum = hash(JSON.stringify(result));
     if (preview) return { ...result, preview: true };
     if (expectedPlan && expectedPlan !== result.planChecksum) throw new CatalogError('Os cadastros ou saldos mudaram. Analise a planilha novamente antes de confirmar.', 'TINY_PREVIEW_STALE', 409);
+    if (drop && confirmSalesDrop !== true) throw new CatalogError('A planilha de vendidos parece incompleta. Confira e marque a confirmação antes de gravar.', 'SALES_DROP_CONFIRM', 422);
+    if (drop) result.salesDropConfirmed = true;
     const physical = result.changes.filter(item => item.fields.includes('physical_quantity'));
     if (physical.length) {
       await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) SELECT id,quantity,'tiny_import',COALESCE($4::timestamptz,clock_timestamp()),$3 FROM unnest($1::uuid[],$2::numeric[]) AS line(id,quantity) ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='tiny_import',source_position_at=EXCLUDED.source_position_at,version=product_stock_balances.version+1,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by`, [physical.map(item => item.productId), physical.map(item => item.current), actor, exportedAt(stockName)]);

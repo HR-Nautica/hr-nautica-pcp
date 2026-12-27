@@ -273,5 +273,5 @@ for(const preview of [true,false])router.post(preview?'/stock/preview':'/stock/s
  });
  const {stock,sales}=identifyPcpFiles(files);
  if(!preview&&!/^[0-9a-f]{64}$/.test(String(req.body?.expectedPlan||'')))throw new CatalogError('Analise as planilhas antes de confirmar.');
- res.json({ok:true,...await syncTinyStock(stock.buffer,{actor:actor(req),fileName:stock.name,sales:sales.buffer,salesFileName:sales.name,requestId:req.body?.requestId,preview,expectedPlan:req.body?.expectedPlan,scope:req.body?.scope??'all'})});
+ res.json({ok:true,...await syncTinyStock(stock.buffer,{actor:actor(req),fileName:stock.name,sales:sales.buffer,salesFileName:sales.name,requestId:req.body?.requestId,preview,expectedPlan:req.body?.expectedPlan,scope:req.body?.scope??'all',confirmSalesDrop:req.body?.confirmSalesDrop===true})});
 }catch(error){reply(error,res,next);}});

@@ -445,3 +445,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .load-table .ba-table th, .load-table .ba-table td { padding: 8px 7px; }
 .load-table .ba-table td.ba-name { white-space: normal; min-width: 170px; }
 .load-table .br-link { font-size: 12px; }
+.sync-groups + .pb-warning { margin-top: 12px; }
+.pcp-drop p { margin: 6px 0 10px; }
+.pcp-drop summary { cursor: pointer; }
+.pcp-drop .table-wrap { max-height: 300px; margin-top: 8px; overflow: auto; color: var(--text); }
+.pcp-drop .pcp-table .pcp-short { font-size: 12px; }
+.pcp-drop .check { margin: 12px 0 0; color: var(--text); }
