@@ -53,8 +53,14 @@ export async function moveLatao(client, changes, { type, actor, reference = null
   const value = JSON.stringify({ balances: stock.balances, movements: [...applied].reverse().concat(stock.movements).slice(0, MAX_MOVEMENTS) });
   const saved = await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [LATAO_STOCK_KEY, value]);
   await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',
-    [LATAO_STOCK_KEY, { entrada: 'LATAO_IN', baixa: 'LATAO_OUT', ajuste: 'LATAO_ADJUST' }[type], saved.rows[0].version, JSON.stringify(applied), actor]);
+    [LATAO_STOCK_KEY, { entrada: 'LATAO_IN', baixa: 'LATAO_OUT', ajuste: 'LATAO_ADJUST', estorno: 'LATAO_ESTORNO' }[type], saved.rows[0].version, JSON.stringify(applied), actor]);
   return applied;
+}
+
+// Estorno de um registro da Usinagem (order-revert.js): devolve os metros baixados. Diâmetro sem estoque informado continua assim.
+export async function returnLatao(client, items, { actor, reference, notes }) {
+  const { balances } = await readLataoStock(client);
+  return moveLatao(client, items.filter(item => (balances[item.diameter] ?? null) !== null).map(item => ({ diameter: item.diameter, delta: item.quantity })), { type: 'estorno', actor, reference, notes });
 }
 
 export async function adjustLataoStock(input, actor) {

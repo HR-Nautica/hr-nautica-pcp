@@ -18,7 +18,10 @@ const helicePieces = value => Number(value).toLocaleString('pt-BR', { maximumFra
 const heliceOrderDate = value => new Date(value).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const heliceOrderBadge = order => `<span class="badge ${order.status === 'waiting' ? 'warn' : order.status === 'completed' ? 'ok' : ''}">${heliceOrderStatuses[order.status]}</span>`;
 
-function groupHeliceOrders(items) {
+// Registro estornado continua no histórico, mas não conta em nenhuma soma; o lote que ele separou voltou para o de origem.
+const standingEvents = lot => (lot.events ?? []).filter(event => !event.reverted_at);
+function groupHeliceOrders(all) {
+  const items = all.filter(item => !item.reverted);
   const children = new Map();
   const ids = new Set(items.map(item => item.id));
   for (const item of items) {
@@ -31,7 +34,7 @@ function groupHeliceOrders(items) {
     const totals = { open: 0, waiting: 0, completed: 0, cancelled: 0, scrap: 0, extra: 0 };
     for (const lot of lots) {
       totals[lot.status] += lot.status === 'completed' ? (lot.finished_quantity ?? 0) : lot.remaining_quantity;
-      for (const event of lot.events ?? []) {
+      for (const event of standingEvents(lot)) {
         if (event.action === 'report') { totals.scrap += event.scrap; totals.extra += event.extra ?? 0; }
       }
     }
@@ -175,8 +178,9 @@ async function renderHeliceOrders(selectedId) {
   else showList();
 }
 function showHeliceOrder(order, group, showList, openOrder, forecast) {
-  const events = order.events ?? [];
-  const reports = new Map(events.filter(event => event.action === 'report').map(event => [event.stage_index, event]));
+  const events = order.events ?? [], valid = standingEvents(order), last = valid.filter(event => event.action !== 'revert').at(-1);
+  const canRevert = order.status !== 'cancelled' && last?.action === 'report';
+  const reports = new Map(valid.filter(event => event.action === 'report').map(event => [event.stage_index, event]));
   const related = group.lots.filter(item => item.id !== order.id);
   const stage = order.routing[order.completed_stage_count];
   const awaiting = order.kind === 'bucha' && order.status === 'open' && stage?.code === 'BUC-00';
@@ -186,6 +190,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
   const host = $('content');
   host.innerHTML = `<article class="op-detail">
     <div class="op-detail-bar"><button class="secondary" id="op-back">Voltar às ordens</button>${heliceOrderBadge(order)}
+      ${canRevert ? '<button type="button" class="secondary" id="op-revert">Estornar último registro</button>' : ''}
       ${opIsActive(order) ? `<button type="button" class="secondary danger-text" id="op-cancel-order">Cancelar ${related.length ? 'lote' : 'OP'}</button>` : ''}</div>
     <section class="card op-panel"><small class="bom-eyebrow">${escapeHtml(order.number)} · ${escapeHtml(order.sku)}</small>
       <h2>${escapeHtml(order.description)}</h2>
@@ -236,31 +241,34 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
         ${item.id === order.parent_id ? 'Lote de origem · ' : ''}${helicePieces(item.status === 'completed' ? item.finished_quantity ?? 0 : item.remaining_quantity)} peças · ${heliceOrderBadge(item)}
         ${item.waiting_location ? ` · ${escapeHtml(item.waiting_location)}` : ''}</li>`).join('')}</ul></section>` : ''}
     <section class="card op-panel"><h3>Materiais e histórico</h3>
-      ${['bruto', 'bucha'].includes(order.kind) ? `<details open><summary>Entrada no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'do bruto'}</summary>${events.some(event => event.stock_credit) ?
-        `<ul>${events.filter(event => event.stock_credit).map(event => `<li>${escapeHtml(event.stock_credit.sku)} · +${helicePieces(event.stock_credit.quantity)}
+      ${['bruto', 'bucha'].includes(order.kind) ? `<details open><summary>Entrada no estoque ${order.kind === 'bucha' ? 'da bucha (Finalizada)' : 'do bruto'}</summary>${valid.some(event => event.stock_credit) ?
+        `<ul>${valid.filter(event => event.stock_credit).map(event => `<li>${escapeHtml(event.stock_credit.sku)} · +${helicePieces(event.stock_credit.quantity)}
           · saldo ${helicePieces(event.stock_credit.previous)} → ${helicePieces(event.stock_credit.current)}</li>`).join('')}</ul>` :
-        (order.kind === 'bucha' ? '<p>As peças aprovadas na última etapa entram no estoque (Finalizada).</p>' : '<p>As peças aprovadas no polimento entram no estoque físico do bruto.</p>')}</details>${order.kind === 'bucha' ? `<details open><summary>Baixa de latão</summary>${events.some(event => event.latao) ?
-        `<ul>${events.filter(event => event.latao).flatMap(event => event.latao).map(item => `<li>${escapeHtml(item.sku ?? item.diameter)} · −${helicePieces(item.meters)} m · ${item.current === null ? 'estoque não informado' : `estoque ${helicePieces(item.previous)} → ${helicePieces(item.current)} m`}</li>`).join('')}</ul>` : '<p>O latão sai do estoque só ao registrar a Usinagem. Este lote não tem baixa registrada; se foi separado depois da Usinagem, consulte o lote de origem.</p>'}</details>` : `<details open><summary>Baixa de liga</summary>${events.some(event => event.liga) ?
-        `<ul>${events.filter(event => event.liga).map(({ liga }) => `<li>${liga.kg === null ? 'Sem baixa: peso de liga não cadastrado para este bruto.' : `−${helicePieces(liga.kg)} kg · ${liga.current_kg === null ? 'estoque não informado' : `estoque ${helicePieces(liga.previous_kg)} → ${helicePieces(liga.current_kg)} kg`}`}</li>`).join('')}</ul>` : '<p>A liga sai do estoque ao registrar Produzindo fundido.</p>'}</details>`}` : `<details id="op-materials"><summary>Consultar BOM e estoque atual</summary><div id="op-bom" role="status"></div></details>
+        (order.kind === 'bucha' ? '<p>As peças aprovadas na última etapa entram no estoque (Finalizada).</p>' : '<p>As peças aprovadas no polimento entram no estoque físico do bruto.</p>')}</details>${order.kind === 'bucha' ? `<details open><summary>Baixa de latão</summary>${valid.some(event => event.latao) ?
+        `<ul>${valid.filter(event => event.latao).flatMap(event => event.latao).map(item => `<li>${escapeHtml(item.sku ?? item.diameter)} · −${helicePieces(item.meters)} m · ${item.current === null ? 'estoque não informado' : `estoque ${helicePieces(item.previous)} → ${helicePieces(item.current)} m`}</li>`).join('')}</ul>` : '<p>O latão sai do estoque só ao registrar a Usinagem. Este lote não tem baixa registrada; se foi separado depois da Usinagem, consulte o lote de origem.</p>'}</details>` : `<details open><summary>Baixa de liga</summary>${valid.some(event => event.liga) ?
+        `<ul>${valid.filter(event => event.liga).map(({ liga }) => `<li>${liga.kg === null ? 'Sem baixa: peso de liga não cadastrado para este bruto.' : `−${helicePieces(liga.kg)} kg · ${liga.current_kg === null ? 'estoque não informado' : `estoque ${helicePieces(liga.previous_kg)} → ${helicePieces(liga.current_kg)} kg`}`}</li>`).join('')}</ul>` : '<p>A liga sai do estoque ao registrar Produzindo fundido.</p>'}</details>`}` : `<details id="op-materials"><summary>Consultar BOM e estoque atual</summary><div id="op-bom" role="status"></div></details>
       <details><summary>Baixa de bruto na abertura</summary>${order.consumption.length ?
         `<ul>${order.consumption.map(line => `<li>${escapeHtml(line.sku)} · ${helicePieces(line.quantity)} ${escapeHtml(line.unit)}
           · saldo ${helicePieces(line.previous)} → ${helicePieces(line.current)}</li>`).join('')}</ul>` :
-        '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>${events.some(event => event.buchas) ? `<details open><summary>Baixa de buchas</summary><ul>${events.filter(event => event.buchas).flatMap(event => event.buchas.length
+        '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>${valid.some(event => event.buchas) ? `<details open><summary>Baixa de buchas</summary><ul>${valid.filter(event => event.buchas).flatMap(event => event.buchas.length
           ? event.buchas.map(item => `<li>${escapeHtml(item.sku)} · −${helicePieces(item.quantity)} · ${item.current === null ? 'sem baixa: estoque não controlado pelo ERP' : `saldo ${helicePieces(item.previous)} → ${helicePieces(item.current)}`}</li>`)
           : ['<li>Sem baixa: esta hélice não tem bucha na planilha.</li>']).join('')}</ul></details>` : ''}`}
       ${events.length ? `<ul class="op-history">${[...events].reverse().map(event => `<li>
-        <strong>${event.action === 'release' ? 'Lote liberado' : event.action === 'start' ? 'Usinagem iniciada' : event.action === 'hold' ? 'Voltou para aguardando matéria-prima' : event.action === 'cancel' ? 'Lote cancelado' : escapeHtml(event.step.name)}</strong>
+        <strong>${event.action === 'release' ? 'Lote liberado' : event.action === 'start' ? 'Usinagem iniciada' : event.action === 'hold' ? 'Voltou para aguardando matéria-prima' : event.action === 'cancel' ? 'Lote cancelado' : event.action === 'revert' ? 'Registro estornado · ' + escapeHtml(event.step.name) : escapeHtml(event.step.name)}</strong>${event.reverted_at ? ' <span class="badge">Estornado</span>' : ''}
         <small>${escapeHtml(event.actor)} · ${escapeHtml(heliceOrderDate(event.at))}</small>
         ${event.location ? `<p>Estoque temporário · ${escapeHtml(event.location)}${event.child_number ? ` · ${escapeHtml(event.child_number)}` : ''}</p>` : ''}
         ${event.held ? `<p>${helicePieces(event.held)} peças ${event.step.code === 'BUC-04' ? 'ainda não chegaram' : event.held_number ? 'continuam em ' + escapeHtml(event.step.name) : 'continuam aguardando matéria-prima'} · ${escapeHtml(event.held_number ?? event.child_number)}</p>` : ''}
         ${(event.flow ?? event.paint)?.reason ? `<p>${event.flow?.min_lot ? `Dividido abaixo do lote mínimo da pintura (${event.flow.min_lot})` : `Enviado acima do recomendado (${helicePieces((event.flow ?? event.paint).limit)})`}: ${escapeHtml((event.flow ?? event.paint).reason)}</p>` : ''}
         ${event.rework ? `<p>${helicePieces(event.rework)} peças para retrabalho · ${escapeHtml(event.rework_number)}</p>` : ''}
         ${(event.raw_return ?? []).map(raw => `<p>${escapeHtml(raw.sku)} · +${helicePieces(raw.quantity)} de volta ao estoque · saldo ${helicePieces(raw.previous)} → ${helicePieces(raw.current)}</p>`).join('')}
+        ${event.action === 'revert' ? `<p>${helicePieces(event.pieces)} peças de volta à etapa${event.lots ? ' · lotes desfeitos: ' + event.lots.map(escapeHtml).join(', ') : ''}</p>` : ''}
+        ${(event.returns ?? []).map(item => `<p>${revertLine(item)} · saldo ${helicePieces(item.previous)} → ${helicePieces(item.current)}</p>`).join('')}
         ${event.notes ? `<p>${escapeHtml(event.notes)}</p>` : ''}</li>`).join('')}</ul>` : ''}
     </section>
   </article>`;
   $('op-back').onclick = showList;
   if ($('op-cancel-order')) $('op-cancel-order').onclick = () => openOrderCancel(order, related).catch(error => notify(error.message, true));
+  if ($('op-revert')) $('op-revert').onclick = () => openOrderRevert(order).catch(error => notify(error.message, true));
   if ($('op-start')) $('op-start').onclick = () => openBuchaStart(order);
   if ($('op-hold')) $('op-hold').onclick = () => openBuchaHold(order);
   const routeLink = host.querySelector('.op-route-link');
@@ -279,6 +287,30 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
   if (canReport || waiting) bindHeliceExecution(order);
 }
 
+// "Cancelar" ao lado da confirmação de um cancelamento ou estorno confunde: aqui o botão de sair é "Voltar".
+function nameModalButtons(confirm) {
+  const leave = [...document.querySelectorAll('#modal-form button')].find(button => button.textContent.trim() === 'Cancelar');
+  $('modal-save').textContent = confirm;
+  if (leave) leave.textContent = 'Voltar';
+  $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; if (leave) leave.textContent = 'Cancelar'; }, { once: true });
+}
+const revertLine = ({ sku, unit, quantity }) => `${escapeHtml(sku)} · ${quantity > 0 ? '+' : '−'}${helicePieces(Math.abs(quantity))} ${escapeHtml(unit)} ${quantity > 0 ? 'de volta ao estoque' : 'saem do estoque'}`;
+// Estorno do último registro (server/order-revert.js). O servidor recusa quando as peças já avançaram ou o estoque foi contado depois.
+async function openOrderRevert(order) {
+  const plan = await request(`/api/catalog/orders/helices/${order.id}/revert`);
+  const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  openModal(`Estornar ${plan.stage}`, plan.number, `<p>Registro de <strong>${escapeHtml(plan.actor)}</strong> em ${escapeHtml(heliceOrderDate(plan.at))}: ${helicePieces(plan.approved)} aprovadas${plan.scrap ? `, ${helicePieces(plan.scrap)} em refugo` : ''}.</p>
+    <ul class="op-revert"><li><strong>${helicePieces(plan.pieces)} peças</strong> voltam para ${escapeHtml(plan.stage)}</li>
+      ${plan.lots.map(lot => `<li>Lote ${escapeHtml(lot.number)} (${helicePieces(lot.pieces)} pç) volta para este</li>`).join('')}
+      ${plan.returns.map(item => `<li>${revertLine(item)}</li>`).join('') || '<li>Nenhum estoque é alterado</li>'}</ul>
+    <label>Motivo<input name="reason" minlength="3" maxlength="300" required autocomplete="off"></label>`, async form => {
+    if (!$('modal-form').reportValidity()) throw new Error('Informe o motivo do estorno.');
+    await request(`/api/catalog/orders/helices/${order.id}/revert`, { method: 'POST', body: JSON.stringify({ requestId, version: plan.version, reason: form.get('reason').trim() }) });
+    return { openOrder: order.id };
+  });
+  nameModalButtons('Confirmar estorno');
+}
+
 // Cancela só este lote; os outros da mesma OP continuam. O servidor diz quantas peças ainda podem devolver bruto.
 async function openOrderCancel(order, related) {
   const plan = await request(`/api/catalog/orders/helices/${order.id}/cancel`), others = related.filter(opIsActive);
@@ -292,11 +324,7 @@ async function openOrderCancel(order, related) {
     if (!$('modal-form').reportValidity()) throw new Error('Informe o motivo e confira a quantidade.');
     await request(`/api/catalog/orders/helices/${order.id}/cancel`, { method: 'POST', body: JSON.stringify({ requestId, version: plan.version, reason: form.get('reason').trim(), returned: Number(form.get('returned') ?? 0) }) });
   });
-  // "Cancelar" ao lado de "Confirmar cancelamento" confunde: aqui o botão de sair é "Voltar".
-  const leave = [...document.querySelectorAll('#modal-form button')].find(button => button.textContent.trim() === 'Cancelar');
-  $('modal-save').textContent = 'Confirmar cancelamento';
-  if (leave) leave.textContent = 'Voltar';
-  $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; if (leave) leave.textContent = 'Cancelar'; }, { once: true });
+  nameModalButtons('Confirmar cancelamento');
   const field = document.querySelector('#modal-body input[name=returned]');
   if (!field) return;
   const paint = () => { $('op-cancel-return').textContent = field.validity.valid ? field.valueAsNumber ? 'Voltam ' + back(field.valueAsNumber) + '.' : 'Nenhum bruto volta ao estoque.' : `Informe de 0 a ${helicePieces(plan.returnable)}.`; };

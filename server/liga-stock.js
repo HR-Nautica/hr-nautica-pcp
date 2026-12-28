@@ -72,6 +72,13 @@ export async function receiveLiga(input, actor) {
   });
 }
 
+// Estorno de um registro de fundição (order-revert.js): devolve os quilos baixados.
+export async function returnLiga(client, kg, { actor, reference, notes }) {
+  const liga = await readLiga(client);
+  if (liga.balance_kg === null) return null;
+  return move(client, liga, { type: 'estorno', kg, current_kg: roundKg(liga.balance_kg + kg), reference, notes, actor }, 'LIGA_ESTORNO');
+}
+
 // Contagem física: define o saldo (inclusive o inicial).
 export async function adjustLiga(input, actor) {
   validActor(actor);

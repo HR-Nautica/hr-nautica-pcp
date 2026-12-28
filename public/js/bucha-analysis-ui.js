@@ -166,7 +166,7 @@ function lataoSectionMarkup(data) {
   const settings = data.parameters;
   const status = { COMPRAR: ['Comprar', 'warn'], INFORMAR: ['Informar estoque', 'warn'], NEGATIVO: ['Conferir estoque', 'warn'], OK: ['OK', ''], 'Sem OP': ['Sem OP', ''] };
   const cell = value => '<td class="stock-number">' + value + '</td>';
-  const type = { entrada: 'Entrada', baixa: 'Baixa', ajuste: 'Ajuste' };
+  const type = { entrada: 'Entrada', baixa: 'Baixa', ajuste: 'Ajuste', estorno: 'Estorno' };
   return '<h3 class="bu-section">Latão ' + infoIcon('Necessidade = peças das OPs de bucha ainda não usinadas (aguardando matéria-prima e em Usinagem) × (comprimento + ' + settings.allowanceMm + ' mm de sobremetal). Saldo = estoque + em pedido − necessidade. O latão sai do estoque só ao registrar a Usinagem (aprovadas, refugo e retrabalho); nenhuma outra etapa consome. Falta comprar = barras de ' + settings.barMeters + ' m para cortar todas as peças inteiras: a sobra da barra não conta, por isso pode faltar barra mesmo com saldo em metros.', 'Latão') + '</h3>'
     + '<form id="bu-latao" class="card table-wrap ba-table-wrap" novalidate><table class="ba-table"><thead><tr><th>Código</th><th>Descrição</th><th class="stock-number">Estoque (m)</th><th class="stock-number">Em pedido</th><th class="stock-number">Necessidade</th><th class="stock-number">Saldo</th><th class="stock-number">Falta comprar</th><th>Situação</th><th><span class="sr-only">Ações</span></th></tr></thead><tbody>'
     + data.latao.map(row => {

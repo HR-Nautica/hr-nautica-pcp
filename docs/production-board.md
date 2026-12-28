@@ -68,6 +68,17 @@ Pedido do responsável: ver na aba Brutos quanto de liga a produção vai consum
 - **Baixa** (`LIGA_OUT`): ao registrar Produzindo fundido, aprovadas (com as peças a mais) × peso, como Qtd Produzida × Peso da planilha; refugo não baixa (volta a ser fundido); espera baixa quando for registrada. Na mesma transação do apontamento.
 - Estoque não informado não vira zero: a compra só aparece depois de informado, e a primeira entrada exige a contagem inicial (`LIGA_STOCK_UNKNOWN`), senão a nota viraria o saldo inteiro. O saldo pode ficar negativo quando se funde mais do que o registrado. Cancelar OP não devolve liga já fundida.
 
+## Estornar o último registro (27/12/2026)
+
+Autorizado pelo responsável a partir da auditoria do PCP (A8). Botão **Estornar último registro** no acompanhamento da OP de hélice, bruto e bucha (`server/order-revert.js`, `GET`/`POST /orders/helices/:id/revert`). Só administrador, com motivo.
+
+- Desfaz só o último registro que vale naquele lote; estornado esse, o anterior passa a ser o último.
+- O lote volta à etapa com todas as peças. Lotes separados naquele registro (continuam na etapa, espera, retrabalho) voltam para ele e ficam gravados como cancelados, com `reverted`.
+- Estoque: liga, latão e buchas daquele registro voltam (`LIGA_ESTORNO`, `LATAO_ESTORNO`); a entrada do bruto ou da bucha pronta sai. O bruto da hélice é baixado na abertura da OP, não no registro: para devolvê-lo, cancelar a OP.
+- **Recusado** quando as peças avançaram: lote separado já movimentado, bruto ou bucha pronta já usados, hélice que já entrou pelo Tiny.
+- **Recusado** quando o estoque envolvido foi contado depois do registro (`STOCK_COUNTED`): a contagem já corrigiu o saldo.
+- Nada é apagado: o registro fica marcado como estornado (`reverted_at`) e sai das somas. Auditoria `REVERT_OP_STAGE` e `REVERT_SPLIT`. Versão da OP e `requestId` impedem estornar duas vezes. Sem migration.
+
 ## Cancelar uma OP (27/12/2026)
 
 Autorizado pelo responsável a partir da auditoria do PCP (item 6). Substitui o botão **Cancelar OPs do sistema** (21/12/2026), que cancelava todas as OPs e zerava os brutos; botão, rota e função foram retirados.
