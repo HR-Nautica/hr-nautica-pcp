@@ -40,7 +40,7 @@ function renderLigaWindow(data) {
   $('lg-adjust').onclick = () => openLigaAdjust(liga);
   $('lg-weights').onclick = () => openLigaWeights(liga);
   const cell = value => '<td class="stock-number">' + value + '</td>', pieces = value => value ? brutoPieces(value) : '—';
-  const types = { entrada: 'Entrada', baixa: 'Fundição', ajuste: 'Ajuste' };
+  const types = { entrada: 'Entrada', baixa: 'Fundição', ajuste: 'Ajuste', estorno: 'Estorno' };
   $('content').innerHTML = '<section class="pb-summary ba-summary" aria-label="Previsão de compra de liga">'
     + ligaStat('Em estoque', liga.stock_kg === null ? 'Não informado' : ligaTons(liga.stock_kg), 'Liga disponível hoje.')
     + ligaStat('Em produção vai consumir', '− ' + ligaTons(liga.production_kg), ligaProductionTip)

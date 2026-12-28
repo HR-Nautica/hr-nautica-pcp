@@ -118,7 +118,7 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
       order.completed_stage_count++;
       order.current_stage = order.routing[order.completed_stage_count];
     } else if (command.action === 'hold') {
-      if (order.status !== 'open' || buchaStage !== 'usinagem' || history.some(entry => entry.action === 'report')) {
+      if (order.status !== 'open' || buchaStage !== 'usinagem' || history.some(entry => entry.action === 'report' && !entry.reverted_at)) {
         throw new CatalogError('Só volta para aguardando matéria-prima a OP em Usinagem que ainda não teve apontamento.');
       }
       event.step = order.current_stage;

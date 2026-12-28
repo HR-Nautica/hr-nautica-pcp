@@ -1698,3 +1698,136 @@ test('acesso: a contagem de tentativas recomeça depois do bloqueio e o administ
   assert.deepEqual([user.password_hash.startsWith('$argon2id$'),user.must_change_password,user.failed_login_attempts],[true,true,0]);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='ADMIN_RESET' AND state_key='admin:gestor'")).rows[0].total,1);
 });
+
+import { previewRevert, revertLastReport } from '../../server/order-revert.js';
+const revertKit=()=>{let next=0x5000;const id=()=>(++next).toString(16).padStart(32,'0');return {id,
+  report:async(order,approved,extra={})=>executeHeliceOrder(order.id,{action:'report',requestId:id(),version:order.version,approved,scrap:0,waiting:0,location:extra.waiting?'Mesa':'',...extra},'operador'),
+  undo:(order,reason='Quantidade errada')=>revertLastReport(order.id,{requestId:id(),version:order.version,reason},'admin'),
+  stock:async productId=>Number((await admin.query('SELECT physical_quantity FROM public.product_stock_balances WHERE product_id=$1',[productId])).rows[0].physical_quantity)};};
+test('estorno do bruto: devolve a liga, desfaz os lotes separados e a entrada no estoque, uma única vez',async()=>{
+  const {product,raw}=await orderFixture('COQUILHA 02'),{id,report,undo,stock}=revertKit();
+  await adjustLiga({tons:1,version:0},'pcp');
+  const liga=async()=>(await getBrutoAnalysis()).liga.stock_kg;
+  const opened=(await openBrutoOrder(raw.id,{quantity:100,requestId:id()},'pcp')).order;
+  await assert.rejects(undo(opened),/não tem registro de etapa/);
+  const cast=await report(opened,60,{scrap:5,waiting:15,held:30,extra:10});
+  assert.equal(await liga(),1000-60*.762);
+  const plan=await previewRevert(opened.id);
+  assert.deepEqual([plan.stage,plan.pieces,plan.approved,plan.lots.map(lot=>[lot.number,lot.pieces]),plan.returns],['Produzindo fundido',100,60,[[opened.number+'.1',30],[opened.number+'.2',15]],[{sku:'Liga',unit:'kg',quantity:45.72}]]);
+  assert.equal(await liga(),1000-60*.762);
+  await assert.rejects(revertLastReport(opened.id,{requestId:id(),version:1,reason:'x y z'},'admin'),{code:'ORDER_STALE'});
+  await assert.rejects(undo(cast.order,'  '),/motivo/);
+  const command={requestId:id(),version:cast.order.version,reason:'Eram 70'};
+  const both=await Promise.all([revertLastReport(opened.id,command,'admin'),revertLastReport(opened.id,command,'admin')]);
+  assert.deepEqual(both.map(result=>result.idempotent).sort(),[false,true]);
+  const back=both[0].order;
+  assert.deepEqual([back.status,back.current_stage.name,back.remaining_quantity,back.quantity,back.version,await liga()],['open','Produzindo fundido',100,100,3,1000]);
+  assert.deepEqual(back.events.map(event=>[event.action,Boolean(event.reverted_at),event.notes]),[['report',true,''],['revert',false,'Eram 70']]);
+  const lots=(await listHeliceOrders()).filter(order=>order.parent_id===opened.id);
+  assert.deepEqual(lots.map(lot=>[lot.status,lot.reverted]),[['cancelled',true],['cancelled',true]]);
+  await assert.rejects(undo(back),/não tem registro de etapa/);
+  await assert.rejects(undo(lots[0]),/cancelado/);
+  // Registrar de novo segue normal e os números dos lotes não se repetem.
+  const again=await report(back,70,{held:30});
+  assert.equal(again.child.number,opened.number+'.3');
+  assert.equal(await liga(),1000-70*.762);
+  const before=await stock(raw.id),done=await report(again.order,70);
+  assert.deepEqual([done.order.status,await stock(raw.id)],['completed',before+70]);
+  const reopened=(await undo(done.order)).order;
+  assert.deepEqual([reopened.status,reopened.remaining_quantity,'finished_at' in reopened,'finished_quantity' in reopened,await stock(raw.id)],['open',70,false,false,before]);
+  const last=reopened.events.at(-1).returns[0];
+  assert.deepEqual([last.quantity,last.previous,last.current],[-70,before+70,before]);
+  // Bruto já usado por uma OP de hélice: as peças avançaram.
+  const finished=(await report(reopened,70)).order,helice=await previewHeliceOrder(product.id,10);
+  await openHeliceOrder(product.id,{quantity:10,requestId:id(),expectedPlan:helice.planToken},'pcp');
+  await assert.rejects(undo(finished),/já saíram do estoque/);
+  assert.equal(await stock(raw.id),before+50);
+  const audit=(await admin.query("SELECT action,count(*)::int total FROM public.audit_log WHERE action IN ('REVERT_OP_STAGE','REVERT_SPLIT','LIGA_ESTORNO') GROUP BY 1 ORDER BY 1")).rows;
+  assert.deepEqual(audit,[{action:'LIGA_ESTORNO',total:1},{action:'REVERT_OP_STAGE',total:2},{action:'REVERT_SPLIT',total:2}]);
+});
+test('estorno recusado depois de contagem do estoque: liga ajustada e bruto inventariado',async()=>{
+  const {raw}=await orderFixture('COQUILHA 02'),{id,report,undo,stock}=revertKit();
+  await adjustLiga({tons:1,version:0},'pcp');
+  let {order}=await openBrutoOrder(raw.id,{quantity:20,requestId:id()},'pcp');
+  ({order}=await report(order,20));
+  await adjustLiga({tons:.9,version:(await getBrutoAnalysis()).liga.version},'pcp');
+  await assert.rejects(undo(order),{code:'STOCK_COUNTED',status:409});
+  ({order}=await report(order,20));
+  const workbook=XLSX.read(await exportStockInventory(),{type:'buffer'}),sheet=workbook.Sheets[workbook.SheetNames[0]],total=await stock(raw.id);
+  const row=XLSX.utils.sheet_to_json(sheet,{header:1}).findIndex(line=>line[0]==='COQUILHA 02')+1;XLSX.utils.sheet_add_aoa(sheet,[[total]],{origin:'F'+row});
+  const file=XLSX.write(workbook,{type:'buffer',bookType:'xlsx'}),options={actor:'operador',fileName:'contagem.xlsx'};
+  const preview=await importStockInventory(file,{...options,preview:true});
+  await importStockInventory(file,{...options,expectedPlan:preview.planChecksum});
+  await assert.rejects(undo(order),{code:'STOCK_COUNTED'});
+  assert.equal(await stock(raw.id),total);
+});
+test('estorno da hélice: lote movimentado, Embuchamento com buchas, finalização e Tiny',async()=>{
+  const {product,raw}=await orderFixture('COQUILHA 02'),{id,report,undo}=revertKit();
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=5000 WHERE product_id=$1',[raw.id]);
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBuchaModels({preview:false},'pcp');
+  const buchas=async()=>(await getBuchaAnalysis()).rows.sort((a,b)=>a.code.localeCompare(b.code)),count=(rows,quantity)=>saveBuchaInventory({counts:rows.map((row,index)=>({productId:row.product_id,version:row.stock_version,quantity:index?0:quantity}))},'pcp');
+  const open=async quantity=>{const plan=await previewHeliceOrder(product.id,quantity);return (await openHeliceOrder(product.id,{quantity,requestId:id(),expectedPlan:plan.planToken},'pcp')).order;};
+  const until=async(order,name)=>{while(order.status==='open'&&order.current_stage.name!==name)({order}=await report(order,order.remaining_quantity,order.current_stage.name==='Estoque usinado'?{limitReason:'teste'}:{}));return order;};
+  // Lote em espera já liberado: não dá para desfazer a separação.
+  const first=await open(40),split=await report(first,30,{waiting:10});
+  await executeHeliceOrder(split.child.id,{action:'release',requestId:id(),version:1},'operador');
+  await assert.rejects(previewRevert(first.id),/OPH-000001\.1.*já foi movimentado/);
+  // Registrado antes de a baixa das buchas ser ligada.
+  const early=(await report(await until(await open(20),'Embuchamento'),20)).order;
+  await count(await buchas(),500);
+  await assert.rejects(undo(early),{code:'STOCK_COUNTED'});
+  const mounted=await report(await until(await open(50),'Embuchamento'),45,{scrap:5});
+  assert.equal((await buchas())[0].finalizada,450);
+  const back=(await undo(mounted.order)).order;
+  assert.deepEqual([back.current_stage.name,back.remaining_quantity,(await buchas())[0].finalizada],['Embuchamento',50,500]);
+  let done=await until(back,null);
+  const free=async()=>{const [item]=(await getHeliceAnalysis()).items;return [Number(item.physical_quantity),item.awaiting_tiny_quantity,item.incoming_quantity];};
+  assert.deepEqual([done.status,await free()],['completed',[6,50,60]]);
+  // Uma etapa de cada vez, da última para a anterior.
+  done=(await undo(done)).order;
+  assert.deepEqual([done.current_stage.name,await free()],['Gravação',[6,0,110]]);
+  done=(await undo(done)).order;
+  assert.deepEqual([done.current_stage.name,done.remaining_quantity,(await buchas())[0].finalizada],['Embuchamento',50,500]);
+  // Contada depois do Embuchamento: a contagem manda.
+  const counted=(await report(done,50)).order;
+  await saveBuchaInventory({counts:[{productId:(await buchas())[0].product_id,version:(await buchas())[0].stock_version,quantity:430}]},'pcp');
+  await assert.rejects(undo(counted),{code:'STOCK_COUNTED'});
+  assert.equal((await buchas())[0].finalizada,430);
+  // Finalizada e já no físico do Tiny.
+  const last=await until(counted,null);
+  const posting=(await syncTinyStock(stockWorkbook([['HE',56]]),{actor:'t',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'b'.repeat(32),preview:true})).posting;
+  await syncTinyStock(stockWorkbook([['HE',56]]),{actor:'t',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'b'.repeat(32),posted:Object.fromEntries(posting.map(row=>[row.key,true]))});
+  await assert.rejects(undo(last),/já entraram no estoque pelo Tiny/);
+  assert.deepEqual(await free(),[56,0,60]);
+});
+test('estorno da bucha: devolve o latão, tira o recebimento e desfaz a entrada na Finalizada',async()=>{
+  await orderFixture('COQUILHA 02');const {id,report,undo}=revertKit();
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBuchaModels({preview:false},'pcp');
+  await adjustLataoStock({balances:{'3/4"':10},version:0},'pcp');
+  const b1=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001');
+  const latao=async()=>(await getBuchaAnalysis()).latao.find(row=>row.diameter==='3/4"').stock_m,ready=async()=>(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001').finalizada;
+  let {order}=await openBuchaOrder(b1.product_id,{quantity:50,requestId:id()},'pcp');
+  ({order}=await executeHeliceOrder(order.id,{action:'start',requestId:id(),version:1,quantity:50},'pcp'));
+  await assert.rejects(undo(order),/não foi um registro de etapa/);
+  const cut=await report(order,40,{scrap:4,rework:6});
+  assert.equal(await latao(),5.9);
+  ({order}=await undo(cut.order));
+  assert.deepEqual([order.current_stage.name,order.remaining_quantity,await latao()],['Usinagem',50,10]);
+  assert.deepEqual((await getBuchaAnalysis()).lataoMovements.map(item=>[item.type,item.meters]),[['estorno',4.1],['baixa',-4.1],['ajuste',null]]);
+  // Estornado o único registro, volta a poder aguardar matéria-prima.
+  ({order}=await executeHeliceOrder(order.id,{action:'hold',requestId:id(),version:order.version},'pcp'));
+  ({order}=await executeHeliceOrder(order.id,{action:'start',requestId:id(),version:order.version,quantity:50},'pcp'));
+  ({order}=await report(order,50));
+  await executeOperatorAction('danilo',order.id,{action:'report',requestId:id(),version:order.version,approved:50,scrap:0,waiting:0,location:''},'danilo');
+  order=(await listHeliceOrders()).find(item=>item.id===order.id);
+  assert.equal(order.current_stage.name,'Aguardando recebimento');
+  ({order}=await undo(order));
+  assert.deepEqual([order.current_stage.name,order.routing.map(step=>step.code)],['Vulcanização',['BUC-00','BUC-01','BUC-02']]);
+  const before=await ready();({order}=await report(order,50));
+  assert.equal(await ready(),before+50);
+  ({order}=await undo(order));
+  assert.deepEqual([order.status,order.current_stage.name,await ready()],['open','Vulcanização',before]);
+  // Operador não estorna.
+  await assert.rejects(executeOperatorAction('danilo',order.id,{action:'revert',requestId:id(),version:order.version,reason:'teste'},'danilo'));
+  assert.equal((await listHeliceOrders()).find(item=>item.id===order.id).version,order.version);
+});

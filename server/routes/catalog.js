@@ -12,6 +12,7 @@ import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyDue, 
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
 import { cancelOrder, previewOrderCancel } from '../order-cancel.js';
+import { previewRevert, revertLastReport } from '../order-revert.js';
 import { captureSeenAt, requireSeenAt } from '../open-guard.js';
 import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
@@ -207,6 +208,12 @@ router.get('/orders/helices/:id/cancel', async (req, res, next) => {
 });
 router.post('/orders/helices/:id/cancel', async (req, res, next) => {
   try { res.json({ ok: true, ...await cancelOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.get('/orders/helices/:id/revert', async (req, res, next) => {
+  try { res.json({ ok: true, ...await previewRevert(req.params.id) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/orders/helices/:id/revert', async (req, res, next) => {
+  try { res.json({ ok: true, ...await revertLastReport(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
 });
 router.post('/orders/helices/:id/execution', async (req, res, next) => {
   try {

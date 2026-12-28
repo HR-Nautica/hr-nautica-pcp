@@ -100,3 +100,10 @@ const c=vm.createContext({HeliceTableView:view});vm.runInContext(readFileSync('p
 const item=(id,monthly_average,suggested_op)=>({id,monthly_average,suggested_op,stock_one_quantity:50,open_orders:[],raws:[]});
 assert.deepEqual(Array.from(c.heliceBatchGroups([item('A',10,0),item('B',null,100),item('C',null,null),item('D',0,0)]).unmeasured,entry=>entry.id),['B','C']);
 });
+
+test('registro estornado sai das somas da OP e o lote que ele separou some da lista',()=>{
+const c=vm.createContext({HeliceTableView:view,escapeHtml:String});vm.runInContext(readFileSync('public/js/helice-orders-ui.js','utf8'),c);
+const lot=(id,extra)=>({id,number:id,status:'open',quantity:100,remaining_quantity:100,routing:[],...extra});
+const [group]=c.groupHeliceOrders([lot('OP-1',{events:[{action:'report',scrap:9,extra:3,reverted_at:'2026-12-27T12:00:00Z'},{action:'revert'},{action:'report',scrap:2}]}),lot('OP-1.1',{parent_id:'OP-1',status:'cancelled',reverted:true})]);
+assert.deepEqual([group.lots.length,group.totals.scrap,group.totals.extra,group.totals.open],[1,2,0,100]);
+});
