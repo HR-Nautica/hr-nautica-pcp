@@ -4,13 +4,14 @@ const CONSUMO_API = SUPPLY_API + '/consumo', consumoTypes = { contagem: 'Contage
 const consumoUnit = unit => escapeHtml(supplyUnitName(unit) === 'mt' ? 'm' : supplyUnitName(unit));
 
 async function renderConsumo() {
-  const { items, groups, movements, zeroable } = await request(CONSUMO_API);
+  const { items, groups, movements, zeroable, seenAt } = await request(CONSUMO_API);
   if (document.querySelector('nav button.active')?.dataset.page !== 'consumo-suprimentos') return;
   installInfoTips();
   const typed = new Map(), waiting = item => item.source === 'sistema' && !item.counted_at, pending = item => item.source === 'tiny' || waiting(item) || item.source === 'buchas' && item.stock === null, negative = item => item.stock !== null && item.stock < 0, short = item => item.missing > 0;
-  const shown = [['pending', 'Falta contar'], ['done', 'Já contados'], ['negative', 'Estoque negativo'], ['short', 'Falta para as OPs']];
+  const buying = items.filter(item => item.suggested > 0 && !item.made);
+  const shown = [['buy', 'Comprar'], ['pending', 'Falta contar'], ['done', 'Já contados'], ['negative', 'Estoque negativo'], ['short', 'Falta para as OPs']];
   const stat = (label, count, tip, tone = '') => '<span class="lg-item' + (count ? tone : '') + '">' + label + ' <strong>' + supplyNumber(count) + '</strong>' + infoIcon(tip, label) + '</span>';
-  $('page-actions').innerHTML = (zeroable ? '<button class="secondary" id="co-zero">Zerar para contagem</button>' : '') + '<button class="secondary" id="co-log">Histórico</button><button class="secondary" id="co-add">Adicionar item</button><button id="co-save" disabled>Salvar contagem</button>';
+  $('page-actions').innerHTML = (zeroable ? '<button class="secondary" id="co-zero">Zerar para contagem</button>' : '') + '<button class="secondary" id="co-log">Histórico</button><button class="secondary" id="co-add">Adicionar item</button>' + (buying.length ? '<button id="co-buy">Gerar OC (' + supplyNumber(buying.length) + ')</button>' : '') + '<button id="co-save" disabled>Salvar contagem</button>';
   $('content').innerHTML = '<section class="lg-strip" aria-label="Resumo dos materiais de consumo">' + stat('Itens', items.length, 'Materiais MP, caixas, tubos de alumínio e latão, mais os que você adicionar.')
     + stat('Falta contar', items.filter(pending).length, 'Até a primeira contagem, o saldo continua vindo do Tiny e o item não tem baixa automática. O que foi zerado também espera a contagem.', ' lg-short')
     + stat('Negativos', items.filter(negative).length, 'Saíram mais do que o estoque registrado. Conte o item para corrigir.', ' lg-short') + stat('Falta para as OPs', items.filter(short).length, 'O estoque e o que está em pedido não cobrem as OPs em aberto.', ' lg-short') + '</section>'
@@ -19,22 +20,23 @@ async function renderConsumo() {
   let limit = SUPPLY_PAGE;
   const bySku = new Map(items.map(item => [item.sku, item]));
   const control = item => item.source === 'buchas' ? '<button type="button" class="lg-link" data-buchas>Análise de Buchas</button>'
-    : item.source === 'tiny' ? '<span class="badge warn">Contar</span>' : (waiting(item) ? '<span class="badge warn">Contar</span><small>zerado · ' : 'Sistema<small>' + supplyMoment(item.counted_at) + ' · ') + '<button type="button" class="lg-link" data-release="' + escapeHtml(item.id) + '" aria-label="Voltar ' + escapeHtml(item.description) + ' ao Tiny">voltar ao Tiny</button></small>';
+    : item.source === 'tiny' ? '<span class="badge warn">Contar</span>' : (waiting(item) ? '<span class="badge warn">Contar</span><small>zerado</small><small>' : 'Sistema<small title="' + supplyMoment(item.counted_at) + '">' + supplyMoment(item.counted_at).split(',')[0] + '</small><small>') + '<button type="button" class="lg-link" data-release="' + escapeHtml(item.id) + '" aria-label="Voltar ' + escapeHtml(item.description) + ' ao Tiny">voltar ao Tiny</button></small>';
   const paint = () => {
-    const words = supplyWords($('co-search').value), group = $('co-group').value, test = { pending, done: item => !pending(item), negative, short }[$('co-show').value] ?? (() => true);
+    const words = supplyWords($('co-search').value), group = $('co-group').value, test = { pending, done: item => !pending(item), negative, short, buy: item => buying.includes(item) }[$('co-show').value] ?? (() => true);
     const found = items.filter(item => (!group || item.group === group) && test(item) && supplyMatch(item, words)), cell = (content, tone = '') => '<td class="stock-number' + tone + '">' + content + '</td>';
     $('co-count').textContent = supplyNumber(found.length) + ' de ' + supplyNumber(items.length);
-    $('co-rows').innerHTML = sorted(found).slice(0, limit).map(item => '<tr><td class="sp-item"><strong>' + escapeHtml(item.description) + '</strong><small>' + escapeHtml(item.sku) + ' · ' + escapeHtml(groups[item.group]) + '</small></td>'
+    $('co-rows').innerHTML = sorted(found).slice(0, limit).map(item => '<tr><td class="sp-item"><strong>' + escapeHtml(item.description) + '</strong><small>' + escapeHtml(item.sku) + ' · ' + escapeHtml(groups[item.group]) + (item.source === 'buchas' || item.made ? '' : ' · <button type="button" class="lg-link" data-lot="' + escapeHtml(item.id) + '">lote mín.' + (item.lot ? ' ' + supplyAmount(item.lot) + ' ' + consumoUnit(item.unit) : '') + '</button>') + '</small></td>'
       + cell(item.stock === null ? '—' : '<strong>' + supplyAmount(item.stock) + '</strong> ' + consumoUnit(item.unit), negative(item) ? ' sp-bad' : '') + cell(item.used ? supplyAmount(item.used) : '—') + cell(item.on_order ? supplyAmount(item.on_order) : '—') + cell(short(item) ? '<strong class="sp-bad">' + supplyAmount(item.missing) + '</strong>' : '—')
+      + cell(item.monthly > 0 ? supplyAmount(Math.round(item.monthly * 10) / 10 || item.monthly) : '—') + cell(item.suggested > 0 ? '<strong>' + supplyAmount(item.suggested) + '</strong><small>' + supplyLasts(item, item.suggested) + '</small>' : '—')
       + '<td class="co-control">' + control(item) + '</td>' + cell(item.source === 'buchas' ? '' : '<span class="co-count"><input class="po-qty" type="number" min="0" step="any" inputmode="decimal" data-count="' + escapeHtml(item.sku) + '" value="' + (typed.get(item.sku) ?? '') + '" aria-label="Contagem de ' + escapeHtml(item.description) + '"> ' + consumoUnit(item.unit) + '</span>') + '</tr>').join('')
-      || '<tr><td colspan="7"><div class="compact-empty"><strong>Nenhum item para os filtros escolhidos.</strong></div></td></tr>';
+      || '<tr><td colspan="9"><div class="compact-empty"><strong>Nenhum item para os filtros escolhidos.</strong></div></td></tr>';
     $('co-more').hidden = found.length <= limit;
   };
   const reset = () => { limit = SUPPLY_PAGE; paint(); };
   const sorted = supplySort('consumo', [
     { label: 'Item', text: true, get: item => item.description }, { label: 'Estoque', get: item => item.stock, tip: 'Depois da primeira contagem, o saldo é do sistema e o Atualizar PCP não mexe nele. Tubo de alumínio em metros.' },
     { label: 'OPs vão usar', get: item => item.used || null, tip: 'Lista de materiais das OPs de suprimentos em aberto; tubo das hélices até a CODAN usinagem e caixa de toda hélice em aberto.' },
-    { label: 'Em pedido', get: item => item.on_order || null }, { label: 'Falta', get: item => item.missing || null }, { label: 'Controle', text: true }, { label: 'Contagem', tip: 'Digite o que foi contado e clique em Salvar contagem. Zero é uma contagem válida.' }
+    { label: 'Em pedido', get: item => item.on_order || null }, { label: 'Falta', get: item => item.missing || null }, { label: 'Média mês', get: item => item.monthly || null, tip: 'Média de venda de tudo o que usa o material × lista de materiais, somando todos os produtos. Tubo e caixa incluem as hélices.' }, { label: 'Sugestão', get: item => item.suggested || null, tip: supplyPaceTip + ' Embaixo, quanto tempo dura. Item a contar não tem sugestão.' }, { label: 'Controle', text: true }, { label: 'Contagem', tip: 'Digite o que foi contado e clique em Salvar contagem. Zero é uma contagem válida.' }
   ], reset);
   $('co-search').oninput = reset; $('co-group').onchange = reset; $('co-show').onchange = reset;
   $('co-more').onclick = () => { limit += SUPPLY_PAGE; paint(); };
@@ -46,6 +48,13 @@ async function renderConsumo() {
   };
   $('co-rows').onclick = event => {
     if (event.target.closest('[data-buchas]')) return navigateErpPage('analysis-buchas');
+    const lot = items.find(entry => entry.id === event.target.closest('[data-lot]')?.dataset.lot);
+    if (lot) return supplyModal('Lote mínimo de compra', '<p><strong>' + escapeHtml(lot.description) + '</strong></p><label>Lote mínimo (' + consumoUnit(lot.unit) + ')<input id="co-lot" type="number" min="0" step="any" inputmode="decimal" value="' + (lot.lot ?? '') + '"></label><p>Zero é sem lote mínimo.' + (lot.group === 'latao' ? ' Em branco, volta aos 100 kg do latão.' : '') + '</p>', async () => {
+      const input = $('co-lot'), quantity = input.value === '' ? null : input.valueAsNumber;
+      if (input.validity.badInput || quantity !== null && !(quantity >= 0)) throw new Error('Informe o lote mínimo.');
+      await request(CONSUMO_API + '/lot', { method: 'PUT', body: JSON.stringify({ productId: lot.id, quantity }) });
+      return 'Lote mínimo salvo.';
+    });
     const item = items.find(entry => entry.id === event.target.closest('[data-release]')?.dataset.release);
     if (item) supplyModal('Voltar ao controle do Tiny?', '<p><strong>' + escapeHtml(item.description) + '</strong></p><p>O próximo Atualizar PCP troca o saldo pelo do Tiny, e o item deixa de ter baixa automática. O histórico continua aqui.</p>', async () => { await request(CONSUMO_API + '/release', { method: 'POST', body: JSON.stringify({ productId: item.id }) }); return 'Item devolvido ao Tiny.'; }, { label: 'Voltar ao Tiny' });
   };
@@ -57,6 +66,18 @@ async function renderConsumo() {
       const { counted } = await request(CONSUMO_API + '/count', { method: 'PUT', body: JSON.stringify({ notes: $('co-notes').value, items: list }) });
       return counted === 1 ? 'Contagem salva.' : supplyNumber(counted) + ' contagens salvas.';
     });
+  };
+  // Uma OC só com tudo o que está sugerido; a quantidade pode ser mudada ou apagada antes de gerar.
+  if ($('co-buy')) $('co-buy').onclick = () => {
+    const requestId = buRequestId(), lasts = input => { input.closest('tr').querySelector('[data-lasts]').innerHTML = supplyLasts(bySku.get(input.dataset.buy), input.valueAsNumber); };
+    supplyModal('Gerar OC de materiais', '<p>Vai tudo em uma OC. Apague a quantidade do que não quer comprar agora.</p><div class="table-wrap sp-confirm"><table class="ba-table"><thead><tr><th>Material</th><th class="stock-number">Estoque</th><th class="stock-number">Sugestão</th><th class="stock-number">Pedir</th><th class="stock-number">Dura</th></tr></thead><tbody id="co-buy-rows">' + buying.map(item => '<tr><td>' + escapeHtml(item.description) + '<small>' + escapeHtml(item.sku) + '</small></td><td class="stock-number">' + supplyAmount(item.stock) + '</td><td class="stock-number"><strong>' + supplyAmount(item.suggested) + '</strong> ' + consumoUnit(item.unit) + supplyPace(item, consumoUnit(item.unit)) + '</td><td class="stock-number"><input class="po-qty" type="number" min="0" step="' + (supplyIsPiece(item.unit) ? 1 : 'any') + '" inputmode="decimal" data-buy="' + escapeHtml(item.sku) + '" value="' + item.suggested + '" aria-label="Pedir ' + escapeHtml(item.description) + '"></td><td class="stock-number" data-lasts>' + supplyLasts(item, item.suggested) + '</td></tr>').join('') + '</tbody></table></div>', async () => {
+      const list = [...$('co-buy-rows').querySelectorAll('[data-buy]')], materials = list.filter(input => input.valueAsNumber > 0).map(input => ({ sku: input.dataset.buy, quantity: input.valueAsNumber }));
+      if (list.some(input => input.validity.badInput || input.valueAsNumber < 0)) throw new Error('Confira as quantidades.');
+      if (!materials.length) throw new Error('Preencha a coluna Pedir.');
+      return supplyOrderMessage(await request(SUPPLY_API + '/orders', { method: 'POST', body: JSON.stringify({ requestId, seenAt, lines: [], materials }) }));
+    }, { label: 'Gerar OC', after: () => navigateErpPage('orders-suprimentos') });
+    $('co-buy-rows').oninput = event => { if (event.target.matches('[data-buy]')) lasts(event.target); };
+    $('co-buy-rows').onkeydown = event => { if (event.key === 'Enter') event.preventDefault(); };
   };
   $('co-add').onclick = () => supplyModal('Adicionar item', '<p>Para um material que não está na lista. Não use para item vendido avulso: a venda só aparece no Tiny.</p><label>Código (SKU)<input id="co-sku" maxlength="100" autocomplete="off" required></label><label>Contagem<input id="co-qty" type="number" min="0" step="any" inputmode="decimal" required></label>', async () => {
     const sku = $('co-sku').value.trim(), quantity = $('co-qty').valueAsNumber;
