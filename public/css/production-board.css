@@ -481,3 +481,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .co-count { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .sp-table .co-count .po-qty { width: 92px; }
 .co-control small .lg-link { padding: 0; min-height: 0; font-size: inherit; }
+.sp-table .sp-item .lg-link { padding: 0; min-height: 0; font-size: inherit; }
+@media (max-width: 700px) { .sp-table .sp-item .lg-link { min-height: 32px; } }
+#modal:has(#sp-mat [data-mat]), #modal:has(#co-buy-rows) { width: min(980px, 94vw); max-width: none; }
+#modal-body .sp-confirm .stock-number, .co-control small { white-space: nowrap; }
+#modal-body .sp-confirm .stock-number small { display: block; white-space: nowrap; }
+#modal-body .sp-confirm .stock-number strong { display: inline; }

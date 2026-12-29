@@ -1955,3 +1955,30 @@ test('consumo: zerar para contagem poupa o que a hélice usa e o que já foi con
   await syncTinyStock(stockWorkbook(all),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'e'.repeat(32)});
   assert.deepEqual([(await physical())['HR MP 001'],(await physical())['HR MP 003'],(await item('HR MP 001')).counted_by],[40,0,'pcp']);
 });
+import { saveLot } from '../../server/purchase-lots.js';
+test('compra de material: média de venda × lista de materiais, caixa das hélices, lote mínimo e uma OC só',async()=>{
+  const {id,make,item,count}=consumoKit(),{product}=await orderFixture();
+  const helice=await createProduct({sku:'HR HM 015',description:'Hélice 26 mm',itemType:'Hélice usinada',family:'helices',unit:'UN',tinyImportFields:['physical_quantity','expected_outgoing_quantity']},'pcp');
+  await seedMetrics(helice.id,{monthly_average:40});
+  const con=await make('CON 1','CONECTOR A'),outro=await make('CON 2','CONECTOR B'),esfera=await make('HR MP 105','ESFERA - MP'),latao=await make('HR CLA 11','LATÃO SEXTAVADO 11/16',{unit:'KG'}),caixa=await make('HR CXA 002','CAIXA PARDA N1',{itemType:'Caixa'});
+  for(const [parent,child,quantity,unit]of[[con,esfera,3,'UN'],[outro,esfera,3,'UN'],[con,latao,50,'G'],[con,caixa,1,'UN']])await addBomLine(parent,{childProductId:child,quantity,unit},'pcp');
+  await syncTinyStock(stockWorkbook([['CON 1',0],['CON 2',0],['HR MP 105',0],['HR CLA 11',0],['HR CXA 002',0]]),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['CON 1',0]]),requestId:'a'.repeat(32),confirmSalesDrop:true});
+  const file=supplySheet({items:[['CON 1','CONECTOR A','SHEILA'],['CON 2','CONECTOR B','SHEILA']]}),who={actor:'pcp',fileName:'s.xlsx'};
+  await importSupplySheet(file,{...who,preview:false,expectedPlan:(await importSupplySheet(file,who)).planToken});
+  await admin.query(`INSERT INTO app_state(key,value,version,updated_at) VALUES('hrn_suprimentos_medias_v1',$1,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`,[JSON.stringify({averages:{'CON 1':100,'CON 2':20}})]);
+  await count([['HR MP 105',60],['HR CLA 11',0],['HR CXA 002',0]],'');
+  const view=async sku=>{const row=await item(sku);return [row.monthly,row.lot,row.suggested];};
+  assert.deepEqual([await view('HR MP 105'),await view('HR CLA 11'),await view('HR CXA 002')],[[360,null,300],[5,100,100],[140,null,140]]);
+  await assert.rejects(saveLot({productId:esfera,quantity:-1},'pcp'),/Lote mínimo/);
+  await assert.rejects(saveLot({productId:product.id,quantity:5},'pcp'),{code:'LOT_ITEM_INVALID'});
+  await saveLot({productId:esfera,quantity:1000},'pcp');await saveLot({productId:latao,quantity:0},'pcp');
+  assert.deepEqual([await view('HR MP 105'),await view('HR CLA 11')],[[360,1000,1000],[5,null,5]]);
+  await saveLot({productId:latao,quantity:null},'pcp');
+  const list=await getSupplyMaterials({lines:[{sku:'CON 1',quantity:10}]});
+  assert.deepEqual(Object.fromEntries(list.items.map(row=>[row.sku,[row.missing,row.suggested]])),{'HR MP 105':[0,1000],'HR CLA 11':[0.5,100],'HR CXA 002':[10,140]});
+  const order=await sendSupplyOrder({requestId:id(),lines:[],materials:list.items.map(row=>({sku:row.sku,quantity:row.suggested}))},'pcp');
+  assert.deepEqual([order.ops,order.oc,order.lines],[[],'OCS-000001',3]);
+  // O que já está em pedido conta: não sugere de novo.
+  assert.deepEqual([(await view('HR MP 105'))[2],(await view('HR CLA 11'))[2],(await view('HR CXA 002'))[2]],[0,0,0]);
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='COMPRA_LOTE'")).rows[0].n,3);
+});

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { buildMaterials } from '../../server/supply-materials.js';
 import { buildBomGraph, unitFactor } from '../../server/supply-bom.js';
 import { consumableGroup } from '../../server/consumo-stock.js';
+import { monthlyUse, suggestPurchase } from '../../server/supply-monthly.js';
 
 let next = 0;
 const line = (parent, child, quantity, extra = {}) => ({ id: 'l' + ++next, version: 1, parent_product_id: parent, child_product_id: child, quantity, unit: 'UN', link_status: quantity === null ? 'pending' : 'active', family: 'F1', ...extra });
@@ -59,4 +60,24 @@ test('materiais de consumo: grupos pelo SKU ou pelo nome', () => {
   const group = (primary_sku, description, item_type = 'Componente') => consumableGroup({ primary_sku, description, item_type });
   assert.deepEqual([group('HR MP 028', 'LÂMPADA - RV'), group('HR BFR 006', 'BARRA DE FERRO - MP'), group('HR CXA 002', 'CAIXA PARDA'), group('HR TUBO A0', 'TUBO ALUMINIO 10'), group('HR CLA 17,46', 'LATÃO SEXTAVADO 11/16')], ['material', 'material', 'caixa', 'tubo', 'latao']);
   assert.deepEqual([group('HR 3B2', 'JUNTA DO TUBO DE ESCAPAMENTO - RV'), group('HR CPM 1', 'CABEÇA DE LATÃO'), group('HR MP 1', 'X', 'Bucha')], [null, null, null]);
+});
+
+test('sugestão de compra: soma a mesma esfera dos cinco conectores e completa um mês', () => {
+  const conectores = ['C1', 'C2', 'C3', 'C4', 'C5'], graph = buildBomGraph([...conectores.map(id => line(id, 'ESFERA', '3')), line('MANG', 'C1', '2')]);
+  const items = book(...[...conectores, 'MANG'].map(id => item(id, 900)), item('ESFERA', 1000));
+  const monthly = monthlyUse({ demand: new Map([...conectores.map(id => [id, 100]), ['MANG', 50]]), graph, items });
+  // 5 × 100 conectores vendidos + 100 que vão nas mangueiras; o estoque de conector pronto não reduz o ritmo.
+  assert.deepEqual([monthly.get('ESFERA'), monthly.get('C1')], [1800, 100]);
+  const row = (quantity, extra = {}) => buildMaterials({ entries: [{ id: 'C1', quantity }], open: [], graph, items, monthly, ...extra }).items[0];
+  // Sobram 700 depois da OP: compra 1.100 para completar o mês. Falta maior que um mês manda.
+  assert.deepEqual([row(100).missing, row(100).suggested, row(1000).missing, row(1000).suggested], [0, 1100, 2000, 2000]);
+  assert.deepEqual([row(100, { lots: new Map([['ESFERA', 5000]]) }).suggested, row(100, { lots: new Map([['ESFERA', 5000]]) }).lot], [5000, 5000]);
+  items.set('ESFERA', item('ESFERA', 0, { uncounted: true }));
+  assert.deepEqual([row(100).monthly, row(100).suggested], [1800, null]);
+});
+
+test('sugestão de compra: lote mínimo só quando há o que comprar; fabricado aqui segue a falta', () => {
+  const base = { monthly: 30, left: 0, missing: 0, unit: 'KG' };
+  assert.deepEqual([suggestPurchase(base), suggestPurchase({ ...base, lot: 100 }), suggestPurchase({ ...base, left: 30, lot: 100 }), suggestPurchase({ ...base, missing: 140.02, lot: 100 })], [30, 100, 0, 140.1]);
+  assert.deepEqual([suggestPurchase({ ...base, made: true, missing: 4, lot: 100 }), suggestPurchase({ ...base, monthly: 10.2, unit: 'PÇ' }), suggestPurchase({ ...base, left: null, missing: 7 }), suggestPurchase({ ...base, monthly: null })], [4, 11, 7, 0]);
 });
