@@ -1,6 +1,6 @@
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
-import { openDemand, readSupplies } from './supply-analysis.js';
+import { openDemand, readSupplies, settledOf } from './supply-analysis.js';
 import { BOM_QUERY, bomToken, explodeMaterials, round } from './supply-bom.js';
 import { HELICE_LINE_TYPES, supplySku } from './supply-program.js';
 
@@ -8,13 +8,13 @@ import { HELICE_LINE_TYPES, supplySku } from './supply-program.js';
 // Só consulta: não reserva nem baixa estoque. Vínculo sem quantidade nunca vira zero; aparece como "consumo não informado".
 export function buildMaterials({ entries, open, graph, items }) {
   const total = lists => { const sum = new Map(); for (const { id, quantity } of lists) sum.set(id, round((sum.get(id) ?? 0) + quantity)); return sum; };
-  const before = explodeMaterials({ demand: total(open), graph, items });
+  const settled = settledOf(open), before = explodeMaterials({ demand: total(open), graph, items, settled });
   let current = before, demand = total(open);
   if (entries.length) {
     // O próprio pedido também abastece: bulbo pedido junto com a mangueira não falta para ela.
     const extra = total(entries), stocked = new Map(items);
     for (const [id, quantity] of extra) if (items.has(id)) stocked.set(id, { ...items.get(id), available: items.get(id).available + quantity });
-    current = explodeMaterials({ demand: total([...open, ...entries]), graph, items: stocked });
+    current = explodeMaterials({ demand: total([...open, ...entries]), graph, items: stocked, settled });
     demand = extra;
   }
   const rows = [];
@@ -22,7 +22,7 @@ export function buildMaterials({ entries, open, graph, items }) {
     const used = entries.length ? before.needs.get(id) : null, mine = round(need.need - (used?.need ?? 0)), item = items.get(id);
     if (!(mine > 0)) continue;
     rows.push({ id, sku: item?.sku ?? null, description: item?.description ?? null, unit: need.comparable ? item?.unit ?? null : need.unit, stock_unit: item?.unit ?? null, comparable: need.comparable,
-      kind: graph.has(id) && !item?.resale ? 'produzir' : 'comprar', need: mine, reserved: used?.need ?? 0, free: item?.free ?? null, on_order: item?.on_order ?? 0, sale: item?.sale ?? 0,
+      kind: graph.has(id) && !item?.resale ? 'produzir' : 'comprar', need: mine, reserved: used?.need ?? 0, free: item?.free ?? null, on_order: item?.on_order ?? 0, sale: item?.sale ?? 0, controlled: Boolean(item?.controlled),
       missing: need.comparable ? Math.max(0, round(need.missing - (used?.missing ?? 0))) : null });
   }
   const own = entries.length ? explodeMaterials({ demand, graph, items }).missing : current.missing;
@@ -42,7 +42,7 @@ export async function getSupplyMaterials(input) {
   return withConnection(async client => {
     const { program, orders, rows, units, graph } = await readSupplies(client);
     const items = new Map(rows.map(row => [row.id, { sku: row.sku, description: row.description, unit: units[supplySku(row.sku)] ?? row.unit, free: row.free, on_order: row.on_order, resale: row.origin === 'revenda',
-      available: row.available, sale: row.sale_reserve }]));
+      available: row.available, sale: row.sale_reserve, controlled: row.controlled }]));
     const other = [...new Set([...graph].flatMap(([parent, edges]) => [parent, ...edges.map(edge => edge.child)]))].filter(id => !items.has(id));
     if (other.length) for (const row of (await client.query('SELECT id,primary_sku,description,unit FROM public.master_items WHERE id=ANY($1::uuid[])', [other])).rows) items.set(row.id, { sku: row.primary_sku, description: row.description, unit: row.unit, free: null, on_order: 0, available: 0 });
     const bySku = new Map(rows.map(row => [supplySku(row.sku), row]));

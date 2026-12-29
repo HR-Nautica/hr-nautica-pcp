@@ -3,10 +3,13 @@ import { createHash } from 'node:crypto';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { readBuchaDebit } from './bucha-stock.js';
+import { applyCounts, consumableGroup, controlUnits, elsewhere, readControl, tinyUnits } from './consumo-stock.js';
+import { supplySku } from './supply-program.js';
 
 const schema = 'stock_inventory_v1';
 const headers = ['SKU', 'Produto', 'Unidade', 'Status', 'Estoque físico atual', 'Contagem', 'Referência'];
 const reference = item => [item.id, item.version, item.stock_version ?? 0].join(':');
+const skuKey = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
 const digest = value => createHash('sha256').update(value).digest('hex');
 const stockSelect = `SELECT i.id,i.primary_sku,i.primary_sku_normalized,i.description,i.unit,i.status,i.item_type,i.version,
   s.physical_quantity,s.version AS stock_version FROM public.master_items i
@@ -94,6 +97,7 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
     const issues = [];
     // Contar bucha por aqui não liga a baixa do Embuchamento e trava a carga inicial (auditoria de 27/12/2026, A13).
     const buchasElsewhere = items.some(item => item.item_type === 'Bucha') && !await readBuchaDebit(client);
+    const control = await readControl(client);
     for (const count of counts) {
       const item = bySku.get(count.sku);
       if (!item || item.status !== 'active' || reference(item) !== count.reference) {
@@ -103,6 +107,11 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
       }
       if (buchasElsewhere && item.item_type === 'Bucha') {
         issues.push({ sku: count.sku, reason: 'Conte as buchas em Análise → Buchas: o primeiro inventário delas liga a baixa no Embuchamento' });
+        continue;
+      }
+      const wrong = elsewhere(control, item);
+      if (wrong) {
+        issues.push({ sku: count.sku, reason: wrong });
         continue;
       }
       const previous = item.physical_quantity;
@@ -115,7 +124,15 @@ export async function importStockInventory(buffer, { actor, fileName, preview, e
     if (issues.length || !(changes.length + confirmed.length) || planChecksum !== expectedPlan) {
       throw new CatalogError('O inventário não pode ser aplicado. Confira os saldos e analise a planilha novamente.', 'INVENTORY_PREVIEW_STALE', 409);
     }
+    // Material de consumo contado por aqui passa a ter o saldo no sistema.
+    const goods = [...changes, ...confirmed].filter(change => { const item = bySku.get(skuKey(change.sku)); return control.items[item.id] || consumableGroup(item); });
+    if (goods.length) {
+      const units = { ...(await tinyUnits(client)), ...await controlUnits(client) };
+      await applyCounts(client, goods.map(change => ({ product_id: change.productId, sku: change.sku, unit: units[supplySku(change.sku)] ?? bySku.get(skuKey(change.sku)).unit ?? 'UN', quantity: change.current })), { actor, notes: 'Inventário do Estoque Geral' });
+    }
+    const applied = new Set(goods);
     for (const change of [...changes, ...confirmed]) {
+      if (applied.has(change)) continue;
       await client.query(`INSERT INTO public.product_stock_balances(product_id,physical_quantity,source_position_at,updated_by)
         VALUES($1,$2,clock_timestamp(),$3) ON CONFLICT(product_id) DO UPDATE SET
         physical_quantity=EXCLUDED.physical_quantity,source_position_at=EXCLUDED.source_position_at,

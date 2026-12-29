@@ -27,6 +27,7 @@ function openPcpUpdate() {
   render();
 }
 
+const pcpInternal = result => result.internal ? ` ${pcpNumber(result.internal)} ${result.internal === 1 ? 'material de consumo mantém' : 'materiais de consumo mantêm'} o saldo do sistema.` : '';
 const pcpAverages = result => result.supplyAverages ? `Média mensal de ${pcpNumber(result.supplyAverages)} suprimentos incluída.` : 'Esta planilha veio sem média mensal: os suprimentos seguem com a última média.';
 
 function pcpGroups(result) {
@@ -189,7 +190,7 @@ async function renderStockSync() {
       + (different ? `<p class="card pb-warning">As planilhas são de dias diferentes: estoque de ${days[0]} e vendidos de ${days[1]}. O saldo livre pode sair errado.</p>` : '')
       + pcpChecksMarkup(result, sent)
       + (empty && !result.salesDrop ? '<p class="card pb-warning">Nenhum item cadastrado ficou com peças vendidas. Confira se a planilha de vendidos está completa.</p>' : '')
-      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" disabled>Confirmar atualização</button></div></div>`;
+      + `<div class="sync-footer"><p>Ao confirmar, estoque físico e vendido são gravados juntos. ${pcpAverages(result)}${pcpInternal(result)}</p><div class="sync-buttons"><button id="tiny-cancel" class="secondary">Cancelar</button><button id="tiny-confirm" disabled>Confirmar atualização</button></div></div>`;
     const checks = [...panel.querySelectorAll('[data-pcp-check]')], answer = row => panel.querySelector(`input[name="posted:${CSS.escape(row.key)}"]:checked`)?.value;
     const ready = () => Boolean(result.updated) && checks.every(input => input.checked) && (result.posting ?? []).every(answer);
     const paintConfirm = () => { $('tiny-confirm').disabled = !ready(); };

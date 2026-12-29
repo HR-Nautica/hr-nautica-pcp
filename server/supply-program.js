@@ -4,6 +4,7 @@ import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { refuseIfOpenedAfter } from './open-guard.js';
 import { outsideTiny } from './tiny-position.js';
+import { controlUnits, postSupplyReceipt } from './consumo-stock.js';
 
 // Programação de suprimentos (23/12/2026), com as regras da planilha "Necessidade PCP … Suprimentos":
 // itens programados, responsável, média mensal, kits de juntas e pedidos em aberto. O estoque físico continua vindo só do Atualizar PCP.
@@ -154,17 +155,20 @@ export async function keepReceiptsOutsideTiny(client, { rows, entries, orders },
   await save(client, SUPPLY_ORDERS_KEY, orders, 'SUP_FORA_TINY', { position, items: kept.map(row => ({ sku: row.sku, quantity: row.quantity })) }, actor);
 }
 // Toda gravação de pedido: uma por vez, idempotente pelo requestId, com o histórico completo no audit_log.
-async function change(input, actor, action, apply) {
+// after: o que o registro move no estoque, na mesma transação. O cadastro é bloqueado antes, na ordem das outras movimentações.
+async function change(input, actor, action, apply, after = null) {
   validActor(actor);
   const requestId = validRequest(input?.requestId), hash = createHash('sha256').update(JSON.stringify([action, actor, { ...input, requestId: null }])).digest('hex');
   return transaction(async client => {
+    if (after) await client.query('LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE');
     await client.query(LOCK);
     const { program, orders } = await readSupplyState(client), previous = orders.requests.find(item => item.id === requestId);
     if (previous) {
       if (previous.hash !== hash) throw new CatalogError('Identificador já usado em outro registro.', 'SUPPLY_REQUEST_CONFLICT', 409);
       return { ...previous.result, idempotent: true };
     }
-    const result = apply({ program, orders, at: new Date().toISOString() });
+    const known = new Set(orders.history), applied = apply({ program, orders, at: new Date().toISOString() });
+    const result = after ? { ...applied, ...await after(client, orders.history.filter(entry => !known.has(entry))) } : applied;
     orders.native = true;
     orders.requests = [{ id: requestId, hash, result }, ...orders.requests].slice(0, 100);
     orders.history = orders.history.slice(0, MAX_HISTORY);
@@ -339,7 +343,7 @@ export function buildSupplyOrder({ program, orders, entries, materials = [], cat
   return { ops, oc, numbers, secondary, lines, used, whole };
 }
 async function readMaterialCatalog(client, materials) {
-  const { units } = await readSupplyState(client), wanted = new Set(materials.map(entry => supplySku(entry.sku)));
+  const units = { ...(await readSupplyState(client)).units, ...await controlUnits(client) }, wanted = new Set(materials.map(entry => supplySku(entry.sku)));
   const rows = (await client.query("SELECT i.primary_sku,i.description,i.unit,EXISTS(SELECT 1 FROM public.product_bom_lines b WHERE b.parent_product_id=i.id AND b.link_status<>'inactive') AS made FROM public.master_items i WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))", [HELICE_LINE_TYPES])).rows;
   return new Map(rows.filter(row => wanted.has(supplySku(row.primary_sku))).map(row => [supplySku(row.primary_sku), { sku: row.primary_sku, description: row.description, unit: units[supplySku(row.primary_sku)] ?? row.unit, made: row.made }]));
 }
@@ -382,7 +386,8 @@ function settleLine(orders, program, line, quantity, at, actor, inTiny) {
   releaseSurplus(orders, program, line);
   return left;
 }
-// Recebimento não mexe no físico, que vem do Tiny no Atualizar PCP; até lá conta no estoque livre (awaitingTiny), salvo se já lançado no Tiny. Menos que o pendente mantém o restante em aberto; mais encerra.
+// Material de consumo contado no sistema (consumo-stock.js): a entrada soma no estoque daqui e a peça montada baixa os componentes.
+// Nos demais, o recebimento não mexe no físico, que vem do Tiny no Atualizar PCP; até lá conta no estoque livre (awaitingTiny), salvo se já lançado no Tiny. Menos que o pendente mantém o restante em aberto; mais encerra.
 // A entrada é do item: baixa as OPs em aberto dele, da mais antiga para a mais nova. O que passar do total fica na última.
 export async function receiveSupplyItem(input, actor) {
   const quantity = validAmount(input?.quantity, 'Recebido'), wanted = Array.isArray(input?.lines) ? input.lines.map(line => ({ id: String(line?.id ?? ''), pending: line?.pending })) : [];
@@ -399,6 +404,16 @@ export async function receiveSupplyItem(input, actor) {
       left = round(left + (take > 0 ? settleLine(orders, program, line, take, at, actor, inTiny) : line.pending));
     });
     return { sku: lines[0].sku, quantity, left };
+  }, async (client, entries) => {
+    const moved = [], skipped = new Map();
+    for (const entry of entries) {
+      if (entry.type !== 'recebido' || entry.kit) continue;
+      const stock = await postSupplyReceipt(client, { sku: entry.sku, unit: entry.unit, quantity: entry.quantity, made: lineOrigin(entry) === 'produzido', reference: entry.order, actor });
+      if (stock.controlled) entry.in_stock = true;
+      moved.push(...stock.moved);
+      for (const item of stock.skipped) skipped.set(item.sku, item);
+    }
+    return moved.length || skipped.size ? { stock: { moved, skipped: [...skipped.values()] } } : {};
   });
 }
 export async function cancelSupplyLine(id, input, actor) {

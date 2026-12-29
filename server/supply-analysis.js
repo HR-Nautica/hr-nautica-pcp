@@ -3,6 +3,7 @@ import { HELICE_LINE_TYPES, awaitingTiny, incomingBySku, kitOrderOf, kitOrders, 
 import { BOM_QUERY, buildBomGraph, explodeMaterials } from './supply-bom.js';
 import { averageReview } from './average-review.js';
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
+import { applyControl, readControl } from './consumo-stock.js';
 
 // Suprimentos → Análise de Produção (23/12/2026): todo produto ativo que não é hélice, bruto nem bucha.
 // Livre = físico − vendido + recebido que o Tiny ainda não mostra, como o Estoque 1 das hélices. Responsável e pedidos vêm da programação (supply-program.js).
@@ -26,15 +27,17 @@ const isMade = (id, row, graph) => graph.has(id) && row.origin !== 'revenda';
 export function openDemand(lines, rows, graph, quantityOf = line => line.pending) {
   const bySku = new Map(rows.map(row => [supplySku(row.sku), row]));
   return [...lines.filter(line => !line.kit && lineOrigin(line) === 'produzido' && bySku.has(supplySku(line.sku))).map(line => ({ id: bySku.get(supplySku(line.sku)).id, quantity: quantityOf(line) })),
-    ...rows.filter(row => row.awaiting > 0 && isMade(row.id, row, graph)).map(row => ({ id: row.id, quantity: row.awaiting }))].filter(entry => entry.quantity > 0);
+    ...rows.filter(row => row.awaiting > 0 && isMade(row.id, row, graph)).map(row => ({ id: row.id, quantity: row.awaiting, settled: true }))].filter(entry => entry.quantity > 0);
 }
+// Do que ainda vai gastar material, a parte já recebida: o material controlado aqui já teve a baixa dela.
+export const settledOf = entries => { const sum = new Map(); for (const { id, quantity, settled } of entries) if (settled) sum.set(id, (sum.get(id) ?? 0) + quantity); return sum; };
 // Componente vendido avulso e usado em montagem (auditoria de 27/12/2026, item 11): as duas necessidades somam antes de comparar com o saldo.
 // Unidade da BOM que não se converte na do estoque fica de fora, como na tela de materiais.
 function usedByOrders(entries, graph, rows, units) {
   if (!entries.length || !graph.size) return new Map();
-  const demand = new Map(), items = new Map(rows.map(row => [row.id, { unit: units[supplySku(row.sku)] ?? row.unit, resale: row.origin === 'revenda', available: row.available }]));
+  const demand = new Map(), items = new Map(rows.map(row => [row.id, { unit: units[supplySku(row.sku)] ?? row.unit, resale: row.origin === 'revenda', available: row.available, controlled: row.controlled }]));
   for (const { id, quantity } of entries) demand.set(id, (demand.get(id) ?? 0) + quantity);
-  return new Map([...explodeMaterials({ demand, graph, items }).needs].filter(([, need]) => need.comparable).map(([id, need]) => [id, round(need.need)]));
+  return new Map([...explodeMaterials({ demand, graph, items, settled: settledOf(entries) }).needs].filter(([, need]) => need.comparable).map(([id, need]) => [id, round(need.need)]));
 }
 
 export function buildSupplyRows(items, { program = null, lines = [], averages = null, history = [], graph = new Map(), units = {} } = {}) {
@@ -46,7 +49,7 @@ export function buildSupplyRows(items, { program = null, lines = [], averages = 
     const sale_reserve = entry ? round(months.total * monthly) : 0, free = physical === null || sold === null ? null : round(physical + awaiting - sold);
     // Disponível para montagem: físico (negativo conta como zero) − vendido + em pedido − reserva da venda avulsa.
     const available = round(Math.max(0, (physical ?? 0) + awaiting) - (sold ?? 0) + on_order - sale_reserve);
-    return { item, key, entry, id: item.id, free, available, sale_reserve, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, awaiting, on_order, monthly, origin: entry ? supplyOrigin(entry) : null };
+    return { item, key, entry, id: item.id, free, available, sale_reserve, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, awaiting, on_order, monthly, controlled: Boolean(item.controlled), origin: entry ? supplyOrigin(entry) : null };
   });
   const urgentOf = splitSupplyLines(lines, base, program, { history, positions });
   const used = usedByOrders(openDemand(lines, base, graph), graph, base, units), usedUrgent = usedByOrders(openDemand(lines, base, graph, line => urgentOf.get(line)?.urgent ?? 0), graph, base, units);
@@ -69,7 +72,8 @@ export async function readSupplies(client) {
     FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id
     WHERE i.status='active' AND (i.item_type IS NULL OR i.item_type<>ALL($1::text[]))`, [HELICE_LINE_TYPES])).rows;
   await attachTinyStockMetrics(client, items);
-  const { program, orders, averages, units } = await readSupplyState(client), graph = buildBomGraph((await client.query(BOM_QUERY)).rows);
+  applyControl(items, await readControl(client));
+  const { program, orders, averages, units: tinyUnits } = await readSupplyState(client), units = { ...tinyUnits, ...Object.fromEntries(items.filter(item => item.controlled).map(item => [supplySku(item.primary_sku), item.unit])) }, graph = buildBomGraph((await client.query(BOM_QUERY)).rows);
   return { program, orders, averages, units, graph, receipts: { history: orders.history, positions: tinyPositions(items) }, rows: buildSupplyRows(items, { program, lines: orders.lines, averages, history: orders.history, graph, units }) };
 }
 const sourceOf = program => program ? { fileName: program.file_name, importedBy: program.imported_by, importedAt: program.imported_at, ...(({ total, stock, production }) => ({ months: total, stock, production }))(supplyMonths(program)) } : null;
@@ -89,7 +93,8 @@ export async function getSupplyOrders() {
     const { program, orders, rows, receipts } = await readSupplies(client), rank = new Map(rows.map(row => [supplySku(row.sku), row.rank]));
     const split = splitSupplyLines(orders.lines, rows, program, receipts), kits = kitOrders({ lines: orders.lines, kits: program?.kits, ...receipts });
     const kitOf = line => { const order = kitOrderOf(kits, line); return order ? { quantity: order.quantity, done: order.done, possible: order.possible } : null; };
-    const lines = orders.lines.map(line => ({ ...line, kit_order: kitOf(line), split: split.get(line) ?? null, origin: lineOrigin(line), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
+    const controlled = new Set(rows.filter(row => row.controlled).map(row => supplySku(row.sku)));
+    const lines = orders.lines.map(line => ({ ...line, controlled: !line.kit && controlled.has(supplySku(line.sku)), kit_order: kitOf(line), split: split.get(line) ?? null, origin: lineOrigin(line), priority: rank.get(supplySku(line.sku).replace(/\.$/, '')) ?? null }))
       .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || String(a.date ?? '').localeCompare(String(b.date ?? '')) || a.description.localeCompare(b.description, 'pt-BR'));
     const parts = new Map(Object.values(program?.kits ?? {}).flat().map(part => [supplySku(part.sku), { sku: part.sku, description: part.description, quantity: orders.secondary[supplySku(part.sku)] ?? 0 }]));
     return { lines, program: sourceOf(program), secondary: [...parts.values()].sort((a, b) => a.description.localeCompare(b.description, 'pt-BR')) };

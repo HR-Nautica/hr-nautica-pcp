@@ -42,7 +42,8 @@ export function buildBomGraph(lines) {
 export const bomToken = lines => lines.map(line => line.id + ':' + line.version).sort().join(',');
 
 // Do produto para os componentes: só o que falta de um componente fabricado gera necessidade dos materiais dele.
-export function explodeMaterials({ demand, graph, items }) {
+// settled: parte da demanda já montada e recebida. O material controlado no sistema já saiu do estoque dela na entrada (consumo-stock.js).
+export function explodeMaterials({ demand, graph, items, settled = new Map() }) {
   const order = [], state = new Map(), missing = [];
   const children = id => items.get(id)?.resale && !demand.has(id) ? [] : graph.get(id) ?? [];
   const visit = id => {
@@ -63,9 +64,11 @@ export function explodeMaterials({ demand, graph, items }) {
     if (!(make > 0)) continue;
     for (const edge of children(id)) {
       if (edge.quantity === null || position.get(edge.child) <= position.get(id)) continue;
-      const factor = unitFactor(edge.unit, items.get(edge.child)?.unit), entry = needs.get(edge.child) ?? { need: 0, missing: 0, comparable: true, unit: null };
+      const child = items.get(edge.child), using = child?.controlled ? Math.max(0, round(make - (settled.get(id) ?? 0))) : make;
+      if (!(using > 0)) continue;
+      const factor = unitFactor(edge.unit, child?.unit), entry = needs.get(edge.child) ?? { need: 0, missing: 0, comparable: true, unit: null };
       if (factor === null) { entry.comparable = false; entry.unit = edge.unit; }
-      entry.need = round(entry.need + make * edge.quantity * (factor ?? 1));
+      entry.need = round(entry.need + using * edge.quantity * (factor ?? 1));
       needs.set(edge.child, entry);
     }
   }

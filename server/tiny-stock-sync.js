@@ -7,6 +7,7 @@ import { TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
 import { salesDrop } from './sales-drop.js';
 import { keepOutsideTiny, readPosting } from './tiny-posting.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
+import { readControl } from './consumo-stock.js';
 import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
 
 // Atualizar PCP (decisão do responsável em 22/12/2026): duas planilhas, sempre juntas.
@@ -135,7 +136,8 @@ function olderSheets({ position, salesPosition, changes, balances, lastSales }) 
 
 // Suprimentos recebem sempre físico e vendido (decisão do responsável em 23/12/2026); a seleção por produto vale para hélices, brutos e buchas.
 const isSupply = product => !HELICE_LINE_TYPES.includes(product.item_type);
-const pcpFields = product => isSupply(product) ? [...TINY_IMPORT_FIELDS] : tinyImportFields(product);
+// Material de consumo contado no sistema: o físico é daqui, do Tiny vem só o vendido (decisão do responsável em 29/12/2026).
+const pcpFields = (product, control) => isSupply(product) ? TINY_IMPORT_FIELDS.filter(field => field !== 'physical_quantity' || !control.has(product)) : tinyImportFields(product);
 // Suprimento sem mudança não repete no histórico: a leitura usa a última posição gravada, que é a mesma.
 const same = (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && Number(a) === Number(b);
 const isRepeated = item => !HELICE_LINE_TYPES.includes(item.itemType) && same(item.previous, item.current) && same(item.previousMetrics.expected_outgoing_quantity, item.metrics.expected_outgoing_quantity);
@@ -163,6 +165,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     const catalog = (await client.query(`SELECT id,primary_sku,primary_sku_normalized,description,version,tiny_import_enabled,source_metadata,status,item_type,family
       FROM public.master_items WHERE $2 OR primary_sku_normalized=ANY($1::text[]) ORDER BY id FOR UPDATE`, [[...stockBySku.keys()], Boolean(sales)])).rows;
     await attachTinyStockMetrics(client, catalog);
+    const control = await readControl(client);
     const bySku = new Map(catalog.map(product => [product.primary_sku_normalized, product]));
     const balances = new Map((await client.query('SELECT product_id,physical_quantity,version,source_position_at FROM public.product_stock_balances WHERE product_id=ANY($1::uuid[]) ORDER BY product_id FOR UPDATE', [catalog.map(product => product.id)])).rows.map(row => [row.product_id, row]));
     for (const key of new Set([...stockBySku.keys(), ...soldBySku.keys(), ...(sales ? bySku.keys() : [])])) {
@@ -176,7 +179,8 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       const detail = { sku: stock?.sku ?? sale?.sku ?? product.primary_sku, description: product.description, ...(sale ? { quantity: sale.quantity } : {}) };
       const ignoreSale = reason => { if (sale) result.ignoredSales.push({ ...detail, reason }); };
       if (product.status !== 'active') { ignoreSale('Produto inativo'); if (listed) { result.inactive++; result.inactiveItems.push(detail); } continue; }
-      const allowed = pcpFields(product);
+      const allowed = pcpFields(product, control);
+      if (stock && isSupply(product) && control.has(product)) result.internal = (result.internal ?? 0) + 1;
       if (!allowed.includes('expected_outgoing_quantity')) ignoreSale('Peças vendidas desmarcadas no cadastro do produto');
       const fields = allowed.filter(field => field === 'physical_quantity' ? Boolean(stock) : Boolean(sales));
       if (!fields.length) {

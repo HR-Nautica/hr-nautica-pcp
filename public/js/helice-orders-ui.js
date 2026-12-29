@@ -250,7 +250,7 @@ function showHeliceOrder(order, group, showList, openOrder, forecast) {
       <details><summary>Baixa de bruto na abertura</summary>${order.consumption.length ?
         `<ul>${order.consumption.map(line => `<li>${escapeHtml(line.sku)} · ${helicePieces(line.quantity)} ${escapeHtml(line.unit)}
           · saldo ${helicePieces(line.previous)} → ${helicePieces(line.current)}</li>`).join('')}</ul>` :
-        '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>${valid.some(event => event.buchas) ? `<details open><summary>Baixa de buchas</summary><ul>${valid.filter(event => event.buchas).flatMap(event => event.buchas.length
+        '<p>Sem baixa registrada neste lote. Consulte a ordem de origem, se houver.</p>'}</details>${valid.some(event => event.materials) ? `<details open><summary>Baixa de tubo e caixa</summary><ul>${valid.flatMap(event => event.materials ?? []).map(item => `<li>${escapeHtml(item.sku)} · −${helicePieces(-item.quantity)} ${escapeHtml(item.unit.toLowerCase())} · saldo ${helicePieces(item.previous)} → ${helicePieces(item.current)}</li>`).join('')}</ul></details>` : ''}${valid.some(event => event.buchas) ? `<details open><summary>Baixa de buchas</summary><ul>${valid.filter(event => event.buchas).flatMap(event => event.buchas.length
           ? event.buchas.map(item => `<li>${escapeHtml(item.sku)} · −${helicePieces(item.quantity)} · ${item.current === null ? 'sem baixa: estoque não controlado pelo ERP' : `saldo ${helicePieces(item.previous)} → ${helicePieces(item.current)}`}</li>`)
           : ['<li>Sem baixa: esta hélice não tem bucha na planilha.</li>']).join('')}</ul></details>` : ''}`}
       ${events.length ? `<ul class="op-history">${[...events].reverse().map(event => `<li>

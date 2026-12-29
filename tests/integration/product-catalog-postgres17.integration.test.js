@@ -1831,3 +1831,88 @@ test('estorno da bucha: devolve o latão, tira o recebimento e desfaz a entrada 
   await assert.rejects(executeOperatorAction('danilo',order.id,{action:'revert',requestId:id(),version:order.version,reason:'teste'},'danilo'));
   assert.equal((await listHeliceOrders()).find(item=>item.id===order.id).version,order.version);
 });
+
+import { getConsumo } from '../../server/consumo-view.js';
+import { releaseConsumo, saveConsumoCount } from '../../server/consumo-stock.js';
+const consumoKit=()=>({id:()=>randomBytes(16).toString('hex'),make:async(sku,description,extra={})=>(await createProduct({sku,family:'componentes',description,unit:'PÇ',itemType:'Componente',status:'active',...extra},'pcp')).id,
+  item:async sku=>(await getConsumo()).items.find(entry=>entry.sku===sku),count:async(list,notes='conferido')=>{const {items}=await getConsumo();return saveConsumoCount({notes,items:list.map(([sku,quantity])=>({sku,quantity,version:items.find(entry=>entry.sku===sku)?.version}))},'pcp');}});
+test('consumo: segue o Tiny até a primeira contagem; depois o Atualizar PCP só traz o vendido',async()=>{
+  const {make,item,count}=consumoKit();
+  await make('HR MP 001','ORING - MP');await make('HR CXA 002','CAIXA PARDA N1',{itemType:'Caixa'});await make('HR TA 003','TUBO ALUMÍNIO 3 x 1/16');await make('SUP 9','MANGUEIRA');
+  const sync=(rows,digit)=>syncTinyStock(stockWorkbook(rows),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['HR MP 001',2]]),requestId:digit.repeat(32)});
+  await sync([['HR MP 001',-7],['HR CXA 002',90],['HR TA 003',84],['SUP 9',5]],'a');
+  const view=async sku=>{const row=await item(sku);return row&&[row.group,row.source,row.stock,row.unit];};
+  assert.deepEqual([await view('HR MP 001'),await view('HR CXA 002'),await view('HR TA 003'),await view('SUP 9')],[['material','tiny',-7,'PÇ'],['caixa','tiny',90,'PÇ'],['tubo','tiny',null,'M'],undefined]);
+  const stale=(await item('HR MP 001')).version;
+  await count([['HR MP 001',300],['HR TA 003',12.5],['SUP 9',8]],'');
+  await assert.rejects(saveConsumoCount({notes:'de novo',items:[{sku:'HR MP 001',quantity:1,version:stale}]},'pcp'),{code:'CONSUMO_STALE'});
+  await assert.rejects(count([['HR MP 001',1]],''),/motivo/);
+  const result=await sync([['HR MP 001',-20],['HR CXA 002',70],['HR TA 003',1],['SUP 9',1]],'b');
+  assert.equal(result.internal,3);
+  assert.deepEqual([await view('HR MP 001'),await view('HR CXA 002'),await view('HR TA 003'),await view('SUP 9')],[['material','sistema',300,'PÇ'],['caixa','tiny',70,'PÇ'],['tubo','sistema',12.5,'M'],['outro','sistema',8,'PÇ']]);
+  const need=(await getSupplyAnalysis()).rows.find(row=>row.sku==='HR MP 001');
+  assert.deepEqual([need.physical,need.sold,need.free],[300,2,298]);
+  // Devolvido ao Tiny, volta a seguir a planilha.
+  await releaseConsumo({productId:(await item('HR MP 001')).id},'pcp');
+  await sync([['HR MP 001',44]],'c');
+  assert.deepEqual(await view('HR MP 001'),['material','tiny',44,'PÇ']);
+  assert.deepEqual((await admin.query("SELECT action FROM audit_log WHERE state_key='hrn_consumo_v1' ORDER BY created_at")).rows.map(row=>row.action),['CONSUMO_CONTAGEM','CONSUMO_TINY']);
+});
+test('consumo: o inventário do Estoque Geral também liga o controle; tubo e hélice ficam de fora',async()=>{
+  await orderFixture();const {make,item}=consumoKit();
+  await make('HR MP 001','ORING - MP');await make('HR TA 003','TUBO ALUMÍNIO 3 x 1/16');
+  const apply=async(rows,preview)=>{const workbook=XLSX.read(await exportStockInventory(),{type:'buffer'}),sheet=workbook.Sheets[workbook.SheetNames[0]],lines=XLSX.utils.sheet_to_json(sheet,{header:1});for(const [sku,quantity] of rows)XLSX.utils.sheet_add_aoa(sheet,[[quantity]],{origin:'F'+(lines.findIndex(line=>line[0]===sku)+1)});
+    const file=XLSX.write(workbook,{type:'buffer',bookType:'xlsx'}),options={actor:'pcp',fileName:'c.xlsx'},plan=await importStockInventory(file,{...options,preview:true});if(!preview)await importStockInventory(file,{...options,expectedPlan:plan.planChecksum});return plan;};
+  assert.match((await apply([['HR TA 003',5]],true)).issues[0].reason,/em metros/);
+  await apply([['HR MP 001',40],['HE',7]]);
+  const row=await item('HR MP 001');
+  assert.deepEqual([row.source,row.stock,row.unit,(await getConsumo()).movements.length],['sistema',40,'PÇ',1]);
+  await assert.rejects(saveConsumoCount({items:[{sku:'HE',quantity:1}]},'pcp'),/própria tela/);
+});
+test('consumo: Dar entrada soma no estoque e baixa os componentes uma única vez',async()=>{
+  const {id,make,item,count}=consumoKit(),con=await make('CON 1','CONECTOR'),mola=await make('HR MP 005','MOLA - MP'),fio=await make('HR MP 032','FIO PARA MASTRO - MP',{unit:'MT'}),esfera=await make('HR MP 110','ESFERA - MP'),chapa=await make('HR MP 009','CHAPA - MP',{unit:'KG'}),livre=await make('HR MP 200','ARRUELA - MP');
+  for(const [child,quantity,unit]of[[mola,2,'UN'],[fio,250,'MM'],[chapa,1,'M'],[livre,1,'UN']])await addBomLine(con,{childProductId:child,quantity,unit},'pcp');
+  await admin.query("INSERT INTO product_bom_lines(parent_product_id,child_product_id,quantity,unit,link_status,source_line_id,source_payload,created_by,updated_by) VALUES($1,$2,NULL,NULL,'pending','c:1','{}','t','t')",[con,esfera]);
+  const rows=[['CON 1',0],['HR MP 005',500],['HR MP 032',100],['HR MP 110',50],['HR MP 009',9],['HR MP 200',30]];
+  await syncTinyStock(stockWorkbook(rows),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['CON 1',0]]),requestId:'a'.repeat(32)});
+  await count([['HR MP 005',100],['HR MP 032',10],['HR MP 110',50],['HR MP 009',9]],'');
+  const file=supplySheet({items:[['CON 1','CONECTOR','SHEILA']]}),who={actor:'pcp',fileName:'s.xlsx'};
+  await importSupplySheet(file,{...who,preview:false,expectedPlan:(await importSupplySheet(file,who)).planToken});
+  await sendSupplyOrder({requestId:id(),lines:[{sku:'CON 1',quantity:30}],materials:[{sku:'HR MP 005',quantity:40}]},'pcp');
+  const line=async sku=>(await getSupplyOrders()).lines.find(entry=>entry.sku===sku),used=async()=>[(await item('HR MP 005')).used,(await item('HR MP 200')).used];
+  assert.deepEqual([(await line('HR MP 005')).controlled,(await line('CON 1')).controlled,await used()],[true,false,[60,30]]);
+  const receipt={requestId:id(),pending:30,quantity:10},target=(await line('CON 1')).id;
+  const [first,again]=[await receiveSupplyLine(target,receipt,'pcp'),await receiveSupplyLine(target,receipt,'pcp')];
+  assert.deepEqual([again.idempotent,first.stock.moved.map(entry=>[entry.sku,entry.quantity,entry.current]).sort()],[true,[['HR MP 005',-20,80],['HR MP 032',-2.5,7.5]]]);
+  assert.deepEqual(first.stock.skipped.map(entry=>[entry.sku,entry.reason]).sort(),[['HR MP 009','unidade'],['HR MP 110','consumo']]);
+  // Os 10 recebidos já baixaram a mola; a arruela, ainda do Tiny, continua contando o consumo deles.
+  assert.deepEqual(await used(),[40,30]);
+  const bought=await receiveSupplyLine((await line('HR MP 005')).id,{requestId:id(),pending:40,quantity:40},'pcp');
+  assert.deepEqual([bought.stock.moved[0].current,(await getSupplyAnalysis()).rows.find(row=>row.sku==='HR MP 005').awaiting],[120,0]);
+  assert.deepEqual((await getConsumo()).movements.map(entry=>entry.type),['entrada','baixa','baixa','contagem','contagem','contagem','contagem']);
+});
+test('consumo: tubo sai na CODAN usinagem e caixa na Gravação; o estorno devolve, salvo se houve contagem',async()=>{
+  const {raw}=await orderFixture('COQUILHA 02'),{id,report,undo}=revertKit(),{make,item,count}=consumoKit();
+  await admin.query('UPDATE public.product_stock_balances SET physical_quantity=5000 WHERE product_id=$1',[raw.id]);
+  const helice=await createProduct({sku:'HR HM 015',description:'Hélice 26 mm',itemType:'Hélice usinada',family:'helices',unit:'UN',tinyImportFields:['physical_quantity','expected_outgoing_quantity']},'pcp');
+  await addBomLine(helice.id,{childProductId:raw.id,quantity:1,unit:'UN'},'pcp');await seedMetrics(helice.id,{monthly_average:500});
+  await syncTinyStock(stockWorkbook([['HR HM 015',0]]),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['HR HM 015',900]]),requestId:'c'.repeat(32),confirmSalesDrop:true});
+  await make('HR TA 003','TUBO ALUMÍNIO 3 x 1/16');await make('HR CXA 002','CAIXA PARDA N1',{itemType:'Caixa'});
+  await count([['HR TA 003',30],['HR CXA 002',200]],'');
+  const stock=async()=>[(await item('HR TA 003')).stock,(await item('HR CXA 002')).stock],plan=await previewHeliceOrder(helice.id,100);
+  let {order}=await openHeliceOrder(helice.id,{quantity:100,requestId:id(),expectedPlan:plan.planToken},'pcp');
+  assert.deepEqual([(await item('HR TA 003')).used,(await item('HR CXA 002')).used,order.current_stage.name],[3,100,'CODAN usinagem']);
+  // 90 aprovadas e 5 em refugo × (26 + 4) mm; as 5 em espera baixam quando forem registradas.
+  ({order}=await report(order,90,{scrap:5,waiting:5}));
+  assert.deepEqual([await stock(),order.events.at(-1).materials[0].quantity],[[27.15,200],-2.85]);
+  order=(await undo(order)).order;
+  assert.deepEqual([await stock(),order.current_stage.name],[[30,200],'CODAN usinagem']);
+  while(order.status==='open')({order}=await report(order,order.remaining_quantity,{limitReason:order.current_stage.name==='Estoque usinado'?'teste':''}));
+  assert.deepEqual(await stock(),[27,100]);
+  order=(await undo(order)).order;
+  assert.deepEqual(await stock(),[27,200]);
+  ({order}=await report(order,100));
+  await count([['HR CXA 002',98]]);
+  await assert.rejects(undo(order),{code:'STOCK_COUNTED'});
+  assert.deepEqual(await stock(),[27,98]);
+});

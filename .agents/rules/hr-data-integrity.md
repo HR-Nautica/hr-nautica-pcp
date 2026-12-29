@@ -40,3 +40,5 @@ Na Central de Estoque, todo saldo deve carregar `origem`, `data da posição`, `
 - Importação repetida não duplica registros; não altera dados de outra família.
 - Simulação e OP ativa não lançam movimento físico.
 - Dois usuários e resposta HTTP perdida preservam integridade e pendência recuperável.
+
+Exceção aos snapshots de componentes (29/12/2026): material de consumo contado em Suprimentos → Materiais de consumo tem o físico por movimentações do ERP. Ver `docs/materiais-consumo.md`.
