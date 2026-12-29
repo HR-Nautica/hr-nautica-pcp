@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { transaction, withConnection } from "./database.js";
 import { buildBomTree } from "./bom-tree.js";
 import { attachTinyStockMetrics } from './tiny-stock-metrics.js';
+import { applyControl, readControl } from './consumo-stock.js';
 import { LEGACY_TINY_FIELDS, TINY_IMPORT_FIELDS, tinyImportFields } from './tiny-import-policy.js';
 
 const TYPES = new Set(["Produto acabado / componente", "Componente", "Hélice usinada", "Hélice bruta", "Bucha", "Caixa"]);
@@ -205,7 +206,7 @@ export async function deleteStep(stepId, username) { try { return await transact
     return {id:removed.id};
   }); } catch(error) { if(error?.code==="23503") fail("Etapa está vinculada a um produto.","STEP_IN_USE",409); throw error; } }
 
-export async function listStock({ query = "" } = {}) { const search=`%${String(query).trim()}%`; return withConnection(async client => { const items=(await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,i.tiny_import_enabled,i.source_metadata,s.physical_quantity,s.stock_authority,s.updated_at FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id WHERE i.status='active' AND (i.primary_sku ILIKE $1 OR i.description ILIKE $1) ORDER BY i.primary_sku_normalized LIMIT 1000`,[search])).rows; return attachTinyStockMetrics(client,items); }); }
+export async function listStock({ query = "" } = {}) { const search=`%${String(query).trim()}%`; return withConnection(async client => { const items=(await client.query(`SELECT i.id,i.primary_sku,i.description,i.item_type,i.unit,i.tiny_import_enabled,i.source_metadata,s.physical_quantity,s.stock_authority,s.updated_at FROM public.master_items i LEFT JOIN public.product_stock_balances s ON s.product_id=i.id WHERE i.status='active' AND (i.primary_sku ILIKE $1 OR i.description ILIKE $1) ORDER BY i.primary_sku_normalized LIMIT 1000`,[search])).rows; await attachTinyStockMetrics(client,items); return applyControl(items,await readControl(client)); }); }
 
 export async function addBomLine(parentId, data, username) {
   const parent=id(parentId,"produto pai"),child=id(data?.childProductId,"componente");

@@ -5,10 +5,11 @@ import { HELICE_ORDER_PREFIX } from './helice-order-store.js';
 import { consumeLatao } from './latao-stock.js';
 import { consumeLiga } from './liga-stock.js';
 import { consumeBuchas } from './bucha-stock.js';
+import { consumeHeliceMaterials } from './consumo-stock.js';
 import { readHeliceCoverage } from './helice-analysis.js';
 import { boardStageOf } from './production-board.js';
 import { FLOW_GATES, FLOW_RULE, flowPlan, splitsBelowPaintLot } from './stage-flow.js';
-import { BUSHING_STAGE, buchaStageOf, currentBuchaOrder, withReceipt, withRework, withWaitingMaterial } from './production-stages.js';
+import { BUSHING_STAGE, HELICE_FIRST_STAGE, buchaStageOf, currentBuchaOrder, withReceipt, withRework, withWaitingMaterial } from './production-stages.js';
 
 // start: bucha sai de Aguardando matéria-prima para Usinagem; hold: volta (só antes de qualquer apontamento).
 const AUDIT_ACTIONS = { report: 'REPORT_OP_STAGE', release: 'RELEASE_OP_LOT', start: 'START_BUCHA_OP', hold: 'HOLD_BUCHA_OP' };
@@ -98,7 +99,7 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
       return child;
     };
     const buchaStage = order.kind === 'bucha' ? buchaStageOf(order) : null, casting = order.kind === 'bruto' && boardStageOf(order) === 1;
-    const bushing = !order.kind && boardStageOf(order) === BUSHING_STAGE;
+    const bushing = !order.kind && boardStageOf(order) === BUSHING_STAGE, machining = !order.kind && boardStageOf(order) === HELICE_FIRST_STAGE;
 
     if (command.action === 'release') {
       if (order.status !== 'waiting') throw new CatalogError('Somente lotes em espera podem ser liberados.');
@@ -219,6 +220,11 @@ export async function executeHeliceOrder(orderId, input, actor, { receipt = fals
     if (command.action === 'report' && bushing) {
       const consumed = await consumeBuchas(client, order, command.approved + command.scrap, actor);
       if (consumed) event.buchas = consumed;
+    }
+    // Tubo do anel na CODAN usinagem e caixa na última etapa, só do que já é controlado no sistema (decisão do responsável em 29/12/2026).
+    if (command.action === 'report' && !order.kind) {
+      const consumed = await consumeHeliceMaterials(client, order, { machining, finished: !order.routing[order.completed_stage_count], approved: command.approved, scrap: command.scrap }, actor);
+      if (consumed.length) event.materials = consumed;
     }
     const audit = async (key, action, version, payload) => client.query(
       'INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())',

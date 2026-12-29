@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildMaterials } from '../../server/supply-materials.js';
 import { buildBomGraph, unitFactor } from '../../server/supply-bom.js';
+import { consumableGroup } from '../../server/consumo-stock.js';
 
 let next = 0;
 const line = (parent, child, quantity, extra = {}) => ({ id: 'l' + ++next, version: 1, parent_product_id: parent, child_product_id: child, quantity, unit: 'UN', link_status: quantity === null ? 'pending' : 'active', family: 'F1', ...extra });
@@ -45,4 +46,17 @@ test('BOM: unidade diferente não é comparada e ciclo não trava', () => {
   const graph = buildBomGraph([line('A', 'B', '2', { unit: 'M' }), line('B', 'A', '1')]);
   const [row] = buildMaterials({ entries: [{ id: 'A', quantity: 3 }], open: [], graph, items: book(item('A', 0), item('B', 9, { unit: 'KG' })) }).items;
   assert.deepEqual([row.id, row.need, row.unit, row.comparable, row.missing], ['B', 6, 'M', false, null]);
+});
+
+test('materiais: peça já recebida não gasta de novo o material controlado no sistema', () => {
+  const graph = buildBomGraph([line('CON', 'MOLA', '2'), line('CON', 'ORING', '2')]);
+  const items = book(item('CON', 0), item('MOLA', 100, { controlled: true }), item('ORING', 100));
+  const open = [{ id: 'CON', quantity: 20 }, { id: 'CON', quantity: 10, settled: true }];
+  assert.deepEqual(pick(buildMaterials({ entries: [], open, graph, items }), 'need'), { MOLA: [40], ORING: [60] });
+});
+
+test('materiais de consumo: grupos pelo SKU ou pelo nome', () => {
+  const group = (primary_sku, description, item_type = 'Componente') => consumableGroup({ primary_sku, description, item_type });
+  assert.deepEqual([group('HR MP 028', 'LÂMPADA - RV'), group('HR BFR 006', 'BARRA DE FERRO - MP'), group('HR CXA 002', 'CAIXA PARDA'), group('HR TUBO A0', 'TUBO ALUMINIO 10'), group('HR CLA 17,46', 'LATÃO SEXTAVADO 11/16')], ['material', 'material', 'caixa', 'tubo', 'latao']);
+  assert.deepEqual([group('HR 3B2', 'JUNTA DO TUBO DE ESCAPAMENTO - RV'), group('HR CPM 1', 'CABEÇA DE LATÃO'), group('HR MP 1', 'X', 'Bucha')], [null, null, null]);
 });

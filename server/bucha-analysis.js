@@ -9,6 +9,7 @@ import { BUCHA_STAGES, buchaRouting, buchaStageOf, withRework } from './producti
 import { mergePlanilhaAverages, readPlanilha } from './bruto-analysis.js';
 import { normalizeIdentifier } from './production-board.js';
 import { readLataoStock, roundMeters } from './latao-stock.js';
+import { parseHeliceMaterials } from './helice-materials.js';
 import { BUCHA_DEBIT_KEY, readBuchaDebit } from './bucha-stock.js';
 import { followHelices, readSkuNames } from './sku-links.js';
 
@@ -120,12 +121,13 @@ async function readJson(client, key) {
 export async function loadBuchaPlanilha(buffer, { actor, fileName, preview = true } = {}) {
   validActor(actor);
   if (!Buffer.isBuffer(buffer) || !buffer.length) throw new CatalogError('Arquivo vazio.');
-  const parsed = parseBuchaSheet(buffer);
+  const parsed = parseBuchaSheet(buffer), materials = parseHeliceMaterials(buffer);
   const summary = { fileName: String(fileName || 'planilha').slice(0, 200), sheetName: parsed.sheetName, buchas: parsed.buchas.length, helices: parsed.helices.length,
-    pieces: parsed.pieces.length, latao: parsed.latao.length, openOps: parsed.openOps.length };
+    pieces: parsed.pieces.length, latao: parsed.latao.length, openOps: parsed.openOps.length, materials: materials?.length ?? 0 };
   if (preview) return summary;
   return transaction(async client => {
-    const value = JSON.stringify({ file_name: summary.fileName, file_hash: createHash('sha256').update(buffer).digest('hex'), imported_by: actor, imported_at: new Date().toISOString(),
+    const kept = materials ?? (await readJson(client, BUCHA_PLANILHA_KEY))?.materials;
+    const value = JSON.stringify({ ...(kept ? { materials: kept } : {}), file_name: summary.fileName, file_hash: createHash('sha256').update(buffer).digest('hex'), imported_by: actor, imported_at: new Date().toISOString(),
       params: parsed.params, buchas: parsed.buchas.map(({ code, description }) => ({ code, description })), helices: parsed.helices, pieces: parsed.pieces, latao: parsed.latao });
     const saved = await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [BUCHA_PLANILHA_KEY, value]);
     await audit(client, BUCHA_PLANILHA_KEY, 'BUCHA_PLANILHA', saved.rows[0].version, JSON.parse(value), actor);

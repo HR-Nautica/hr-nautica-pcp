@@ -1,10 +1,11 @@
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { boardStageOf } from './production-board.js';
-import { BUCHA_STAGES, BUSHING_STAGE } from './production-stages.js';
+import { BUCHA_STAGES, BUSHING_STAGE, HELICE_FIRST_STAGE } from './production-stages.js';
 import { readBuchaDebit } from './bucha-stock.js';
 import { LATAO_STOCK_KEY, returnLatao } from './latao-stock.js';
 import { LIGA_STOCK_KEY, returnLiga } from './liga-stock.js';
+import { planHeliceReturn, returnConsumo } from './consumo-stock.js';
 import { outsideTiny } from './tiny-position.js';
 
 // Estorno do último registro de etapa (autorizado pelo responsável em 27/12/2026, auditoria A8): só administrador, com motivo, e só
@@ -75,6 +76,11 @@ async function loadPlan(client, id, lock = '') {
       returns.push({ type: 'product', product_id: item.product_id, sku: item.sku, unit: 'pç', quantity: item.quantity });
     }
   }
+  if (!order.kind) {
+    const materials = await planHeliceReturn(client, order, event, { machining: boardStageOf(here) === HELICE_FIRST_STAGE, finished: lastStage });
+    if (materials.counted) counted(materials.counted);
+    returns.push(...materials.returns);
+  }
   const pieces = event.approved + event.scrap + event.waiting + (event.rework ?? 0) + (event.held ?? 0) - (event.extra ?? 0);
   return { ...found, event, lots, returns, pieces };
 }
@@ -119,6 +125,8 @@ export async function revertLastReport(id, input, actor) {
       const balance = Number(saved.physical_quantity);
       applied.push({ sku: item.sku, product_id: item.product_id, unit: item.unit, quantity: item.quantity, previous: balance - item.quantity, current: balance });
     }
+    const goods = returns.filter(entry => entry.type === 'consumo');
+    if (goods.length) applied.push(...await returnConsumo(client, goods, { actor, reference: order.number, notes: note }));
     const brass = returns.filter(entry => entry.type === 'latao');
     if (brass.length) for (const item of await returnLatao(client, brass, { actor, reference: order.number, notes: note })) applied.push({ sku: item.sku ?? item.diameter, unit: 'm', quantity: item.meters, previous: item.previous, current: item.current });
     for (const item of returns.filter(entry => entry.type === 'liga')) {

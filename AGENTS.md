@@ -55,7 +55,7 @@ A Central de Estoque é a visão e a API agregadora; **não é autorização par
 
 ## Invariantes: NÃO QUEBRAR
 
-1. **Hélices usinadas e componentes**: estoque físico oficial proveniente de snapshots Excel da categoria correspondente.
+1. **Hélices usinadas e componentes**: estoque físico oficial proveniente de snapshots Excel da categoria correspondente. **Exceção (decisão do responsável em 29/12/2026)**: material de consumo já contado em Suprimentos → Materiais de consumo (MP, caixas, tubos de alumínio, latão) tem o físico no ERP; o Excel não o sobrescreve (`server/consumo-stock.js`).
 2. **Buchas e hélices fundidas/brutos**: estoque físico administrado por movimentações internas do ERP; nunca sobrescrever por importação de Excel.
 3. Estoque físico ≠ entradas futuras ≠ OP ativa ≠ reserva ≠ estoque virtual ≠ simulação. Rotular e calcular separadamente.
 4. V.I.N.I. é **planejamento de componentes** alimentado pela fonte central; não cria saldo físico nem deve fazer persistência só por renderizar.
