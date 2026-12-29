@@ -111,9 +111,9 @@ export async function readSupplyState(client) {
 }
 const validActor = actor => { if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.'); };
 const validRequest = value => { if (!/^[a-f0-9]{32}$/.test(String(value ?? ''))) throw new CatalogError('Identificador da solicitação inválido.'); return String(value); };
-const validQuantity = (value, name) => { if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_QUANTITY) throw new CatalogError(`${name}: informe uma quantidade inteira, de 1 a 1.000.000.`); return value; };
+export const validQuantity = (value, name) => { if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_QUANTITY) throw new CatalogError(`${name}: informe uma quantidade inteira, de 1 a 1.000.000.`); return value; };
 // Material em kg ou metro aceita fração; peça continua inteira.
-const validAmount = (value, name) => { if (typeof value !== 'number' || !(value >= 0.001) || value > MAX_QUANTITY) throw new CatalogError(`${name}: informe uma quantidade maior que zero, até 1.000.000.`); return round(value); };
+export const validAmount = (value, name) => { if (typeof value !== 'number' || !(value >= 0.001) || value > MAX_QUANTITY) throw new CatalogError(`${name}: informe uma quantidade maior que zero, até 1.000.000.`); return round(value); };
 async function save(client, key, value, action, payload, actor) {
   const { version: _version, ...data } = value;
   const { version } = (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [key, JSON.stringify(data)])).rows[0];
@@ -156,7 +156,7 @@ export async function keepReceiptsOutsideTiny(client, { rows, entries, orders },
 }
 // Toda gravação de pedido: uma por vez, idempotente pelo requestId, com o histórico completo no audit_log.
 // after: o que o registro move no estoque, na mesma transação. O cadastro é bloqueado antes, na ordem das outras movimentações.
-async function change(input, actor, action, apply, after = null) {
+export async function changeOrders(input, actor, action, apply, after = null) {
   validActor(actor);
   const requestId = validRequest(input?.requestId), hash = createHash('sha256').update(JSON.stringify([action, actor, { ...input, requestId: null }])).digest('hex');
   return transaction(async client => {
@@ -221,7 +221,7 @@ export function kitOrders({ lines = [], history = [], kits = {}, positions = new
   const orders = [...groups.values()].map(group => {
     const parts = kits[group.kit].map(({ sku: name, per_kit: per }) => {
       const sku = supplySku(name), same = item => supplySku(item.sku) === sku, own = group.lines.filter(same), entries = group.log.filter(same), sum = (list, value) => list.reduce((total, item) => total + (value(item) ?? 0), 0);
-      const asked = item => (item.ordered ?? item.pending ?? 0) + (item.stock_used ?? 0), pending = sum(own, line => line.pending);
+      const asked = item => (item.requested ?? item.ordered ?? item.pending ?? 0) + (item.stock_used ?? 0), pending = sum(own, line => line.pending);
       return { sku, per, pending, own, entries, sum, need: own.length ? sum(own, asked) : Math.max(0, ...entries.map(asked)) };
     });
     const quantity = Math.max(...parts.map(part => part.need / part.per)), steps = [];
@@ -305,6 +305,9 @@ export function splitSupplyLines(lines, rows, program, receipts = {}) {
 }
 
 // ---------- Pedidos ----------
+// Onde o item comprado é conferido: escolhido na compra e lembrado por item. Sem escolha, o que é da Sheila é conferido por ela, em outro endereço.
+export const SUPPLY_PLACES = Object.freeze({ fabrica: 'Fábrica', sheila: 'Sheila' });
+export const supplyPlace = (line, orders) => lineOrigin(line) === 'produzido' ? null : line.place ?? orders?.places?.[supplySku(line.sku)] ?? (line.responsible === 'SHEILA' ? 'sheila' : 'fabrica');
 // Como nos brutos (decisão do responsável em 23/12/2026): produzido gera uma OP por item (OPS-000001) e o que se compra vai junto em uma OC (OCS-000001).
 // Cada tipo tem sequência própria. Os pedidos vindos da planilha mantêm o número dela.
 const orderNumber = (prefix, value) => prefix + '-' + String(value).padStart(6, '0');
@@ -355,7 +358,7 @@ export async function sendSupplyOrder(input, actor) {
   const entries = list.map(line => ({ sku: words(line?.sku), quantity: validQuantity(line?.quantity, words(line?.sku) || 'Item') }));
   if (new Set(entries.map(entry => supplySku(entry.sku))).size !== entries.length) throw new CatalogError('Item repetido no pedido.');
   const catalog = materials.length ? await withConnection(client => readMaterialCatalog(client, materials)) : new Map();
-  return change({ requestId: input.requestId, lines: entries, ...(materials.length ? { materials } : {}) }, actor, 'SUP_ENVIAR', ({ program, orders, at }) => {
+  return changeOrders({ requestId: input.requestId, lines: entries, ...(materials.length ? { materials } : {}) }, actor, 'SUP_ENVIAR', ({ program, orders, at }) => {
     const wanted = new Set([...entries, ...materials].map(entry => supplySku(entry.sku)));
     refuseIfOpenedAfter(input.seenAt, [...orders.lines, ...orders.history.filter(entry => entry.whole_kit)].filter(line => wanted.has(supplySku(line.kit || line.sku))).map(line => ({ number: line.order, sku: line.sku, quantity: line.ordered, by: line.by, at: line.at })));
     const order = buildSupplyOrder({ program, orders, entries, materials, catalog, at });
@@ -365,7 +368,7 @@ export async function sendSupplyOrder(input, actor) {
   });
 }
 
-const findLine = (orders, id, pending) => {
+export const findLine = (orders, id, pending) => {
   const line = orders.lines.find(item => item.id === id);
   if (!line) throw new CatalogError('Este pedido já foi concluído ou cancelado. Recarregue a tela.', 'SUPPLY_LINE_GONE', 409);
   if (line.pending !== pending) throw new CatalogError('A quantidade pendente mudou. Recarregue a tela.', 'SUPPLY_LINE_STALE', 409);
@@ -379,9 +382,13 @@ function releaseSurplus(orders, program, line) {
   if (released.length) orders.history[0].released = released;
   return released;
 }
+// O que a compra guardou na linha segue para o histórico. A quantidade pedida é a base das contas do kit.
+const purchaseOf = line => ({ ...(line.requested === undefined ? {} : { requested: line.requested }), ...(line.purchase ? { purchase: line.purchase } : {}) });
 function settleLine(orders, program, line, quantity, at, actor, inTiny) {
+  const gap = line.arrived ? round(quantity - line.arrived.quantity) : 0;
   const left = Math.max(0, round(line.pending - quantity));
-  orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left, ...(line.stock_used ? { stock_used: line.stock_used } : {}), ...(inTiny ? { in_tiny: true } : {}) }, ...orders.history];
+  orders.history = [{ type: 'recebido', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity, left, ...purchaseOf(line), ...(line.arrived ? { arrived: line.arrived } : {}), ...(gap ? { difference: { id: randomUUID(), quantity: gap } } : {}), ...(line.stock_used ? { stock_used: line.stock_used } : {}), ...(inTiny ? { in_tiny: true } : {}) }, ...orders.history];
+  delete line.arrived;
   if (left) line.pending = left; else orders.lines = orders.lines.filter(item => item !== line);
   releaseSurplus(orders, program, line);
   return left;
@@ -389,12 +396,15 @@ function settleLine(orders, program, line, quantity, at, actor, inTiny) {
 // Material de consumo contado no sistema (consumo-stock.js): a entrada soma no estoque daqui e a peça montada baixa os componentes.
 // Nos demais, o recebimento não mexe no físico, que vem do Tiny no Atualizar PCP; até lá conta no estoque livre (awaitingTiny), salvo se já lançado no Tiny. Menos que o pendente mantém o restante em aberto; mais encerra.
 // A entrada é do item: baixa as OPs em aberto dele, da mais antiga para a mais nova. O que passar do total fica na última.
-export async function receiveSupplyItem(input, actor) {
+// place: quem confere em outro endereço só dá entrada no que é conferido lá.
+export async function receiveSupplyItem(input, actor, { place = null } = {}) {
   const quantity = validAmount(input?.quantity, 'Recebido'), wanted = Array.isArray(input?.lines) ? input.lines.map(line => ({ id: String(line?.id ?? ''), pending: line?.pending })) : [];
   if (!wanted.length || wanted.length > 200 || new Set(wanted.map(line => line.id)).size !== wanted.length) throw new CatalogError('Escolha o que está recebendo.');
   const inTiny = input?.inTiny === true;
-  return change({ requestId: input.requestId, lines: wanted, quantity, ...(inTiny ? { inTiny } : {}) }, actor, 'SUP_RECEBER', ({ program, orders, at }) => {
+  return changeOrders({ requestId: input.requestId, lines: wanted, quantity, ...(inTiny ? { inTiny } : {}) }, actor, 'SUP_RECEBER', ({ program, orders, at }) => {
     const lines = wanted.map(({ id, pending }) => findLine(orders, id, pending)).sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')));
+    if (place && lines.some(line => supplyPlace(line, orders) !== place)) throw new CatalogError('Este item não é conferido por você. Atualize a tela.', 'OPERATOR_FORBIDDEN', 403);
+    if (lines.length > 1 && lines.some(line => line.arrived)) throw new CatalogError('Confira um pedido por vez: há itens que já chegaram.', 'SUPPLY_CHECK_ONE', 409);
     if (lines.some(line => supplySku(line.sku) !== supplySku(lines[0].sku) || line.kit !== lines[0].kit)) throw new CatalogError('A entrada junta só OPs do mesmo item.');
     if (lines.some(line => isPieceUnit(line.unit))) validQuantity(quantity, 'Recebido');
     let rest = quantity, left = 0;
@@ -417,9 +427,10 @@ export async function receiveSupplyItem(input, actor) {
   });
 }
 export async function cancelSupplyLine(id, input, actor) {
-  return change({ requestId: input?.requestId, id, pending: input?.pending }, actor, 'SUP_CANCELAR', ({ program, orders, at }) => {
+  return changeOrders({ requestId: input?.requestId, id, pending: input?.pending }, actor, 'SUP_CANCELAR', ({ program, orders, at }) => {
     const line = findLine(orders, id, input.pending);
-    orders.history = [{ type: 'cancelado', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity: 0, left: 0, ...(line.kit ? { stock_used: line.stock_used ?? 0, released: [] } : {}) }, ...orders.history];
+    if (line.arrived) throw new CatalogError('Este item já chegou e falta conferir. Dê a entrada ou desfaça a chegada antes de cancelar.', 'SUPPLY_ARRIVED', 409);
+    orders.history = [{ type: 'cancelado', day: today(at), due: line.due, ordered: line.ordered, unit: line.unit, origin: line.origin, at, by: actor, order: line.order, sku: line.sku, description: line.description, responsible: line.responsible, kit: line.kit, date: line.date, pending: line.pending, quantity: 0, left: 0, ...purchaseOf(line), ...(line.kit ? { stock_used: line.stock_used ?? 0, released: [] } : {}) }, ...orders.history];
     orders.lines = orders.lines.filter(item => item !== line);
     return { sku: line.sku, cancelled: line.pending, released: releaseSurplus(orders, program, line) };
   });
@@ -428,12 +439,12 @@ export async function cancelSupplyLine(id, input, actor) {
 export async function saveSupplyDue(id, input, actor) {
   const due = input?.due || null;
   if (due !== null && (!/^20\d{2}-\d{2}-\d{2}$/.test(due) || Number.isNaN(Date.parse(due)) || new Date(due).toISOString().slice(0, 10) !== due)) throw new CatalogError('Data de previsão inválida.');
-  return change({ requestId: input?.requestId, id, pending: input?.pending, due }, actor, 'SUP_PREVISAO', ({ orders }) => { findLine(orders, id, input.pending).due = due; return { due }; });
+  return changeOrders({ requestId: input?.requestId, id, pending: input?.pending, due }, actor, 'SUP_PREVISAO', ({ orders }) => { findLine(orders, id, input.pending).due = due; return { due }; });
 }
 export async function saveSupplySecondary(input, actor) {
   const entries = Object.entries(input?.stock ?? {}).map(([sku, value]) => [supplySku(sku), value]);
   if (!entries.length || entries.some(([, value]) => !Number.isSafeInteger(value) || value < 0 || value > MAX_QUANTITY)) throw new CatalogError('Informe quantidades inteiras, a partir de zero.');
-  return change({ requestId: input.requestId, stock: Object.fromEntries(entries) }, actor, 'SUP_JUNTAS', ({ program, orders }) => {
+  return changeOrders({ requestId: input.requestId, stock: Object.fromEntries(entries) }, actor, 'SUP_JUNTAS', ({ program, orders }) => {
     const parts = new Set(Object.values(program?.kits ?? {}).flat().map(part => supplySku(part.sku)));
     if (entries.some(([sku]) => !parts.has(sku))) throw new CatalogError('Peça fora dos kits de juntas.');
     orders.secondary = { ...orders.secondary, ...Object.fromEntries(entries) };

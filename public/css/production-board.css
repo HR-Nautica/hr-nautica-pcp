@@ -487,3 +487,11 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 #modal-body .sp-confirm .stock-number, .co-control small { white-space: nowrap; }
 #modal-body .sp-confirm .stock-number small { display: block; white-space: nowrap; }
 #modal-body .sp-confirm .stock-number strong { display: inline; }
+.sp-buy { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.sp-buy .sp-buy-wide { grid-column: 1 / -1; }
+@media (max-width: 520px) { .sp-buy { grid-template-columns: 1fr; } }
+#modal-body label[hidden] { display: none; }
+.app .sp-table .sp-item small.sp-arrived, .sp-table .sp-item small.sp-arrived b { color: #fbbf24; }
+.sp-table .stock-number .lg-link { padding: 0; min-height: 0; font-size: 12px; }
+.sp-table .sp-links { display: flex; gap: 8px; margin-top: 4px; }
+.sp-table .sp-links .lg-link { padding: 0; min-height: 0; margin: 0; font-size: 12px; }

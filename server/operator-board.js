@@ -9,7 +9,7 @@ import { executeHeliceOrder } from './helice-order-execution.js';
 import { OPERATOR_PROFILES } from './operator-access.js';
 import { countUncounted, listUncounted } from './consumo-stock.js';
 import { readSupplies } from './supply-analysis.js';
-import { splitSupplyLines, supplySku } from './supply-program.js';
+import { receiveSupplyItem, splitSupplyLines, supplyPlace, supplySku } from './supply-program.js';
 
 // Tela da operação: todos os lotes das etapas do perfil, urgentes ou não (decisão do responsável em 23/12/2026). Estoque, venda, cobertura e demais etapas não saem do servidor.
 // Urgente: a hélice cobre menos de 1 mês com o que já está pronto ou mais adiantado (mesmo prazo do "Gerar OP urgente").
@@ -94,17 +94,18 @@ export function buildOperatorBoard({ profile: key, stages, versions, orders = []
 
 // Entradas Previstas de quem faz: um item por linha, com os pedidos em aberto. Só consulta; estoque, venda e média não saem do servidor.
 // Mesma divisão das Entradas Previstas: urgente para 1 mês de estoque, os meses de estoque, pré-pronto e o que não precisa agora. Urgentes primeiro; depois, a prioridade da Necessidade PCP.
-export function buildOperatorSupplies({ profile: key, lines, rows, program, receipts }) {
-  const works = OPERATOR_PROFILES[key].supplies;
+export function buildOperatorSupplies({ profile: key, lines, rows, program, receipts, places }) {
+  const { supplies: works, receives } = OPERATOR_PROFILES[key];
   if (!works) return null;
   const bySku = new Map(rows.map(row => [supplySku(row.sku), row])), items = new Map(), splits = splitSupplyLines(lines, rows, program, receipts), add = (a, b) => Math.round((a + b) * 1000) / 1000;
   for (const line of lines) {
-    if (!works(line.responsible ?? '')) continue;
+    const mine = Boolean(receives) && supplyPlace(line, { places }) === receives;
+    if (!mine && !works(line.responsible ?? '')) continue;
     const sku = supplySku(line.sku), row = bySku.get(sku), split = splits.get(line);
     const item = items.get(sku) ?? { sku: line.sku, description: line.description, unit: line.unit, responsible: line.responsible, urgent: 0, stock: 0, ready: 0, extra: 0, planned: false, rank: row?.rank ?? Infinity, pending: 0, orders: [] };
     item.pending = add(item.pending, line.pending);
     if (split) { item.planned = true; for (const part of ['urgent', 'stock', 'ready', 'extra']) item[part] = add(item[part], split[part]); }
-    item.orders.push({ number: line.order, date: line.date, due: line.due, ordered: line.ordered, pending: line.pending });
+    item.orders.push({ number: line.order, date: line.date, due: line.due, ordered: line.ordered, pending: line.pending, ...(mine ? { id: line.id } : {}) });
     items.set(sku, item);
   }
   return [...items.values()].sort((a, b) => (b.urgent > 0) - (a.urgent > 0) || (a.rank === b.rank ? 0 : a.rank - b.rank) || a.description.localeCompare(b.description, 'pt-BR'))
@@ -118,7 +119,7 @@ function profileOf(key) {
 
 export async function getOperatorBoard(key) {
   const profile = profileOf(key);
-  const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows, receipts } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, program, receipts }); }) : null;
+  const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows, receipts } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, program, receipts, places: orders.places }); }) : null;
   const counts = profile.counts ? await withConnection(listUncounted) : null;
   if (!profile.stages.length) return { ...buildOperatorBoard({ profile: key, stages: [], versions: new Map() }), supplies, counts, generatedAt: new Date().toISOString() };
   // Versões lidas antes do quadro: se a OP mudar no meio, o registro é recusado e a tela recarrega.
@@ -131,6 +132,14 @@ export async function getOperatorBoard(key) {
 export async function saveOperatorCounts(key, input, actor) {
   if (!profileOf(key).counts) throw new CatalogError('A contagem não faz parte da sua operação.', 'OPERATOR_FORBIDDEN', 403);
   return countUncounted(input, actor);
+}
+
+// Entrada do que é conferido onde a conta trabalha (Sheila): a contagem dela já é a conferência e soma no estoque. O saldo não volta na resposta.
+export async function receiveOperatorSupply(key, orderId, input, actor) {
+  const { receives } = profileOf(key);
+  if (!receives) throw new CatalogError('A entrada não faz parte da sua operação.', 'OPERATOR_FORBIDDEN', 403);
+  const { quantity, left, idempotent } = await receiveSupplyItem({ requestId: input?.requestId, quantity: input?.quantity, lines: [{ id: orderId, pending: input?.pending }] }, actor, { place: receives });
+  return { quantity, left, idempotent };
 }
 
 // Registro da própria etapa. O operador não pode passar do limite de envio (sem motivo) nem mexer em lote de outra etapa.

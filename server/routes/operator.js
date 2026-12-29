@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { CatalogError } from '../product-catalog.js';
 import { createOperator, listOperators, requireAdmin, resetOperatorPassword, setOperatorEnabled } from '../operator-access.js';
-import { executeOperatorAction, getOperatorBoard, saveOperatorCounts } from '../operator-board.js';
+import { executeOperatorAction, getOperatorBoard, receiveOperatorSupply, saveOperatorCounts } from '../operator-board.js';
 
 const actor = req => String(req.auth?.username || '').slice(0, 100);
 const run = action => async (req, res, next) => {
@@ -20,6 +20,11 @@ operatorRouter.post('/orders/:id/execution', run(req => {
 operatorRouter.put('/counts', run(req => {
   if (req.auth?.role !== 'operator') throw new CatalogError('Conte pela tela Materiais de consumo.', 'OPERATOR_FORBIDDEN', 403);
   return saveOperatorCounts(req.auth.profile, req.body, actor(req));
+}));
+
+operatorRouter.post('/supplies/:id/receive', run(req => {
+  if (req.auth?.role !== 'operator') throw new CatalogError('Dê a entrada pela tela Entradas Previstas.', 'OPERATOR_FORBIDDEN', 403);
+  return receiveOperatorSupply(req.auth.profile, req.params.id, req.body, actor(req));
 }));
 
 export const usersRouter = Router();
