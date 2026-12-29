@@ -22,22 +22,24 @@ export async function readLots(client) {
 }
 
 // quantity null apaga o informado e volta ao padrão do grupo; zero é "sem lote mínimo".
+// Usada também na compra pelo volume mínimo (supply-purchase.js): a unidade é a do pedido.
+export async function writeLot(client, { sku: wanted, id = null, quantity, unit = null }, actor) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('compra-lotes-v1'))");
+  const items = (await client.query("SELECT id,primary_sku,description,item_type,unit FROM public.master_items WHERE status='active' AND ($1::uuid IS NULL OR id=$1)", [id])).rows, item = id ? items[0] : items.find(row => supplySku(row.primary_sku) === supplySku(wanted));
+  if (!item || HELICE_LINE_TYPES.includes(item.item_type)) throw new CatalogError('Material não encontrado.', 'LOT_ITEM_INVALID', 404);
+  const sku = supplySku(item.primary_sku), tube = consumableGroup(item) === 'tubo';
+  unit ??= (await controlUnits(client))[sku] ?? (tube ? 'M' : (await tinyUnits(client))[sku] ?? item.unit);
+  const state = await readState(client), previous = state.items[item.id] ?? null;
+  if (quantity === null) delete state.items[item.id];
+  else state.items[item.id] = { quantity, unit, by: actor, at: new Date().toISOString() };
+  const { version } = (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [LOTS_KEY, JSON.stringify(state)])).rows[0];
+  await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [LOTS_KEY, 'COMPRA_LOTE', version, JSON.stringify({ product_id: item.id, sku, quantity, unit, previous }), actor]);
+  return { sku: item.primary_sku, quantity, unit };
+}
 export async function saveLot(input, actor) {
   const { productId, quantity } = input ?? {};
   if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.');
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(String(productId))) throw new CatalogError('Item inválido.');
   if (quantity !== null && (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0 || quantity > 1e6)) throw new CatalogError('Lote mínimo: informe um número a partir de zero.');
-  return transaction(async client => {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('compra-lotes-v1'))");
-    const item = (await client.query("SELECT id,primary_sku,description,item_type,unit FROM public.master_items WHERE id=$1 AND status='active'", [productId])).rows[0];
-    if (!item || HELICE_LINE_TYPES.includes(item.item_type)) throw new CatalogError('Material não encontrado.', 'LOT_ITEM_INVALID', 404);
-    const sku = supplySku(item.primary_sku), tube = consumableGroup(item) === 'tubo';
-    const unit = (await controlUnits(client))[sku] ?? (tube ? 'M' : (await tinyUnits(client))[sku] ?? item.unit);
-    const state = await readState(client), previous = state.items[item.id] ?? null;
-    if (quantity === null) delete state.items[item.id];
-    else state.items[item.id] = { quantity, unit, by: actor, at: new Date().toISOString() };
-    const { version } = (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [LOTS_KEY, JSON.stringify(state)])).rows[0];
-    await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [LOTS_KEY, 'COMPRA_LOTE', version, JSON.stringify({ product_id: item.id, sku, quantity, unit, previous }), actor]);
-    return { sku: item.primary_sku, quantity, unit };
-  });
+  return transaction(client => writeLot(client, { id: productId, quantity }, actor));
 }

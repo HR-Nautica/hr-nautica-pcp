@@ -1169,6 +1169,18 @@ test('usuário da operação: entra, vê e registra só a própria etapa; o rest
     const repeated=await tally(sheila,'HR MP 001',1);assert.equal(repeated.status,409);assert.match(repeated.data.error,/já foi contado/);
     assert.equal((await sheila('/api/catalog/analysis/suprimentos/consumo/zero','POST',{expected:1})).status,403);
     const oring=(await getConsumo()).items.find(item=>item.sku==='HR MP 001');assert.deepEqual([oring.stock,oring.counted_by],[70,'sheila']);
+    // Item comprado que é conferido na Sheila: ela dá a entrada, que já soma no estoque. O resto da OC não é dela, e o saldo não aparece.
+    await sendSupplyOrder({requestId:'b1'.repeat(16),lines:[],materials:[{sku:'HR MP 001',quantity:10},{sku:'HR MP 002',quantity:5}]},'gestor');
+    const bought=async sku=>(await getSupplyOrders()).lines.find(item=>item.sku===sku),mine=await bought('HR MP 001'),other=await bought('HR MP 002');
+    assert.deepEqual([mine.place,await seen(sheila)],['fabrica',[['OPS 1',50]]]);
+    await saveSupplyPurchase(mine.id,{requestId:'b2'.repeat(16),pending:10,quantity:10,value:null,supplier:'',reason:null,place:'sheila'},'gestor');
+    const arriving=(await sheila('/api/operator/board')).data.supplies;
+    assert.deepEqual(arriving.map(item=>[item.sku,item.orders[0].id??null]).sort(),[['HR MP 001',mine.id],['OPS 1',null]]);
+    const entry={requestId:'b3'.repeat(16),pending:10,quantity:8},enterStock=(call,id,body=entry)=>call('/api/operator/supplies/'+id+'/receive','POST',body);
+    assert.deepEqual([(await enterStock(danilo,mine.id)).status,(await enterStock(sheila,other.id,{...entry,pending:5,quantity:5})).status,(await enterStock(sheila,mine.id,{...entry,pending:9})).status],[403,403,409]);
+    assert.deepEqual([(await enterStock(sheila,mine.id)).data,(await enterStock(sheila,mine.id)).data],[{ok:true,quantity:8,left:2,idempotent:false},{ok:true,quantity:8,left:2,idempotent:true}]);
+    assert.deepEqual([(await getConsumo()).items.find(item=>item.sku==='HR MP 001').stock,(await bought('HR MP 001')).pending],[78,2]);
+    assert.equal((await sheila('/api/catalog/analysis/suprimentos/orders/'+mine.id+'/purchase')).status,403);
     const report=(id,version,request,approved,extra={})=>({path:'/api/operator/orders/'+id+'/execution',body:{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...extra}});
     const post=(call,{path,body})=>call(path,'POST',body);
     assert.equal((await post(danilo,report(order.id,1,'ac',100))).status,403);
@@ -1312,6 +1324,7 @@ test('suprimentos: lista só os produtos ativos fora da linha de hélices',async
 });
 
 import { getSupplyOrders, getSupplyReceipts } from '../../server/supply-analysis.js';
+import { getSupplyPurchase, saveSupplyArrival, saveSupplyPurchase, solveSupplyDifference } from '../../server/supply-purchase.js';
 import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
 import { randomBytes } from 'node:crypto';
@@ -1981,4 +1994,52 @@ test('compra de material: média de venda × lista de materiais, caixa das héli
   // O que já está em pedido conta: não sugere de novo.
   assert.deepEqual([(await view('HR MP 105'))[2],(await view('HR CLA 11'))[2],(await view('HR CXA 002'))[2]],[0,0,0]);
   assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='COMPRA_LOTE'")).rows[0].n,3);
+});
+test('OC: compra muda a quantidade, chegada espera a conferência e a diferença fica registrada',async()=>{
+  const {id,make,item,count}=consumoKit();
+  await make('CON 1','CONECTOR');await make('HR MP 101','ANEL - MP');await make('HR MP 102','CAPA - MP');
+  await syncTinyStock(stockWorkbook([['CON 1',0],['HR MP 101',0],['HR MP 102',0]]),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['CON 1',0]]),requestId:'a'.repeat(32)});
+  const file=supplySheet({items:[['CON 1','CONECTOR','SHEILA']]}),who={actor:'pcp',fileName:'s.xlsx'};
+  await importSupplySheet(file,{...who,preview:false,expectedPlan:(await importSupplySheet(file,who)).planToken});
+  await count([['HR MP 101',20],['HR MP 102',0]],'');
+  await sendSupplyOrder({requestId:id(),lines:[{sku:'CON 1',quantity:5}],materials:[{sku:'HR MP 101',quantity:137},{sku:'HR MP 102',quantity:50}]},'pcp');
+  const line=async sku=>(await getSupplyOrders()).lines.find(entry=>entry.sku===sku),buy=async(sku,extra)=>{const target=await line(sku);return saveSupplyPurchase(target.id,{requestId:id(),pending:target.pending,quantity:target.ordered,value:null,supplier:'Metal Sul',reason:null,place:'fabrica',...extra},'alberto');};
+  const arrive=async(sku,quantity,receivedBy='Eliana')=>{const target=await line(sku);return saveSupplyArrival(target.id,{requestId:id(),pending:target.pending,quantity,receivedBy},'pcp');};
+  await assert.rejects(buy('HR MP 101',{quantity:500}),/motivo/);
+  await assert.rejects(buy('HR MP 101',{quantity:500,supplier:'',reason:'minimo'}),/fornecedor/);
+  await assert.rejects(buy('HR MP 101',{quantity:1.5,reason:'outro'}),/inteira/);
+  await assert.rejects(buy('CON 1',{}),/só para OC/);
+  assert.equal((await buy('HR MP 101',{quantity:500,value:250,reason:'minimo',saveLot:true})).lot,500);
+  let row=await item('HR MP 101');
+  assert.deepEqual([row.stock,row.on_order,row.lot],[20,500,500]);
+  const context=await getSupplyPurchase((await line('HR MP 102')).id);
+  assert.deepEqual([context.supplier,context.suppliers.includes('Metal Sul'),context.left],['Metal Sul',true,0]);
+  // Comprado a menos: a diferença deixa de contar como em pedido.
+  await buy('HR MP 102',{quantity:30,reason:'negociacao'});
+  assert.equal((await item('HR MP 102')).on_order,30);
+  // Chegou não mexe no estoque nem no em pedido; só a conferência soma.
+  await arrive('HR MP 101',480);
+  row=await item('HR MP 101');
+  assert.deepEqual([row.stock,row.on_order,(await line('HR MP 101')).arrived.by],[20,500,'Eliana']);
+  await assert.rejects(cancelSupplyLine((await line('HR MP 101')).id,{requestId:id(),pending:500},'pcp'),{code:'SUPPLY_ARRIVED'});
+  const target=await line('HR MP 101'),receipt={requestId:id(),pending:500,quantity:470};
+  assert.equal((await receiveSupplyLine(target.id,receipt,'sheila')).left,30);
+  assert.equal((await receiveSupplyLine(target.id,receipt,'sheila')).idempotent,true);
+  row=await item('HR MP 101');
+  assert.deepEqual([row.stock,row.on_order,(await line('HR MP 101')).arrived],[490,30,undefined]);
+  const [entry]=(await getSupplyReceipts()).entries;
+  assert.deepEqual([entry.requested,entry.ordered,entry.arrived.quantity,entry.quantity,entry.difference.quantity,entry.purchase.supplier],[137,500,480,470,-10,'Metal Sul']);
+  await assert.rejects(solveSupplyDifference(entry.difference.id,{requestId:id(),notes:''},'alberto'),/resolvida/);
+  await solveSupplyDifference(entry.difference.id,{requestId:id(),notes:'fornecedor vai repor'},'alberto');
+  await assert.rejects(solveSupplyDifference(entry.difference.id,{requestId:id(),notes:'de novo'},'alberto'),{code:'SUPPLY_DIFFERENCE_GONE'});
+  await assert.rejects(buy('HR MP 101',{quantity:470,reason:'outro'}),/Já entraram 470/);
+  // Desfazer a chegada; conferido na Sheila não passa por essa etapa, e o lugar fica para a próxima OC.
+  await arrive('HR MP 102',30);await arrive('HR MP 102',0);
+  assert.equal((await line('HR MP 102')).arrived,undefined);
+  await buy('HR MP 102',{quantity:30,reason:'negociacao',place:'sheila'});
+  await assert.rejects(arrive('HR MP 102',30),/fora da fábrica/);
+  await cancelSupplyLine((await line('HR MP 102')).id,{requestId:id(),pending:30},'pcp');
+  await sendSupplyOrder({requestId:id(),lines:[],materials:[{sku:'HR MP 102',quantity:9}]},'pcp');
+  assert.equal((await line('HR MP 102')).place,'sheila');
+  assert.deepEqual((await admin.query("SELECT DISTINCT action FROM audit_log WHERE action IN ('SUP_COMPRA','SUP_CHEGADA','SUP_DIFERENCA') ORDER BY action")).rows.map(entry=>entry.action),['SUP_CHEGADA','SUP_COMPRA','SUP_DIFERENCA']);
 });

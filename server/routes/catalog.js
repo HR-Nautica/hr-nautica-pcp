@@ -9,6 +9,7 @@ import { adjustLataoStock } from '../latao-stock.js';
 import { releaseConsumo, saveConsumoCount, zeroConsumo } from '../consumo-stock.js';
 import { getConsumo } from '../consumo-view.js';
 import { saveLot } from '../purchase-lots.js';
+import { getSupplyPurchase, saveSupplyArrival, saveSupplyPurchase, solveSupplyDifference } from '../supply-purchase.js';
 import { getSupplyMaterials, saveBomConsumption } from '../supply-materials.js';
 import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply-analysis.js';
 import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
@@ -138,11 +139,14 @@ for (const [method, path, action] of [['put', 'materials/consumption', saveBomCo
     try { res.json({ ok: true, ...await action(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
-for (const [path, action] of [['cancel', cancelSupplyLine], ['due', saveSupplyDue]]) {
+for (const [path, action] of [['cancel', cancelSupplyLine], ['due', saveSupplyDue], ['purchase', saveSupplyPurchase], ['arrival', saveSupplyArrival], ['difference', solveSupplyDifference]]) {
   router.post('/analysis/suprimentos/orders/:id/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });
 }
+router.get('/analysis/suprimentos/orders/:id/purchase', async (req, res, next) => {
+  try { res.json({ ok: true, ...await getSupplyPurchase(req.params.id) }); } catch (error) { reply(error, res, next); }
+});
 router.get('/analysis/brutos', async (_req, res, next) => {
   try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getBrutoAnalysis() }); } catch (error) { reply(error, res, next); }
 });

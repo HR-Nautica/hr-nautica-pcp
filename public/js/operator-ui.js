@@ -62,13 +62,13 @@ window.OperatorView = (() => {
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
   const amount = (value, unit) => `${Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}${unit && !/^(pç|pc|un)$/i.test(unit) ? ' ' + esc(unit.toLowerCase()) : ''}`;
   const figure = (value, label, unit, tone = '') => value ? `<span class="ov-figure${tone}"><strong>${amount(value, unit)}</strong><small>${label}</small></span>` : '';
-  function suppliesMarkup(items, name) {
-    const now = today(), who = item => name === 'Sheila' && item.responsible !== 'SHEILA' ? '<small>Danilo e Montagem</small>' : '';
+  function suppliesMarkup(items, name, readOnly) {
+    const now = today(), who = item => name === 'Sheila' && item.responsible === 'DANILO E MONTAGEM' ? '<small>Danilo e Montagem</small>' : '';
     return `<section class="ov-section" aria-labelledby="ov-supplies"><header><h2 id="ov-supplies">Ordens de suprimentos</h2><p>${items.length ? `${pieces(items.length)} ${items.length === 1 ? 'item' : 'itens'}` : 'Nenhuma ordem em aberto'}</p></header>
       ${items.length ? `<ol class="ov-list" aria-label="Itens a entregar, por prioridade">${items.map(item => `<li class="ov-card ov-card--item ov-card--${item.urgent ? 'urgent' : 'normal'}"><span class="ov-rank" aria-label="Prioridade ${item.priority}">${item.priority}</span>
         <div class="ov-item"><strong>${esc(item.description)}</strong>${item.urgent ? '<span class="ov-tag">Urgente</span>' : ''}<span>${esc(item.sku)}</span>${who(item)}</div>
         <div class="ov-figures">${item.planned ? figure(item.urgent, 'urgente', item.unit, ' ov-figure--urgent') + figure(item.stock, 'para o estoque', item.unit) + figure(item.ready, 'deixar pré-pronto', item.unit) + figure(item.extra, 'não precisa agora', item.unit, ' ov-figure--extra') : figure(item.pending, 'a entregar', item.unit)}</div>
-        <ul class="ov-lots">${item.orders.map(order => `<li><div>${item.planned || item.orders.length > 1 || order.pending !== order.ordered ? `<b>${amount(order.pending, item.unit)}</b> ${order.pending !== order.ordered ? `de ${amount(order.ordered, item.unit)} pedidas` : 'pedidas'} · ` : ''}${order.number ? (/^O[PC]S-/.test(order.number) ? '' : 'Pedido ') + esc(order.number) : 'Pedido sem número'}${order.date ? ' de ' + day(order.date) : ''}${order.due ? order.due < now ? ` · <span class="ov-now">atrasado, previsto ${day(order.due)}</span>` : ' · entregar até ' + day(order.due) : ''}</div></li>`).join('')}</ul></li>`).join('')}</ol>` : ''}</section>`;
+        <ul class="ov-lots">${item.orders.map(order => `<li><div>${item.planned || item.orders.length > 1 || order.pending !== order.ordered ? `<b>${amount(order.pending, item.unit)}</b> ${order.pending !== order.ordered ? `de ${amount(order.ordered, item.unit)} pedidas` : 'pedidas'} · ` : ''}${order.number ? (/^O[PC]S-/.test(order.number) ? '' : 'Pedido ') + esc(order.number) : 'Pedido sem número'}${order.date ? ' de ' + day(order.date) : ''}${order.due ? order.due < now ? ` · <span class="ov-now">atrasado, previsto ${day(order.due)}</span>` : ' · entregar até ' + day(order.due) : ''}</div>${order.id && !readOnly ? `<button type="button" class="secondary" data-ov-receive="${esc(order.id)}">Dar entrada</button>` : ''}</li>`).join('')}</ul></li>`).join('')}</ol>` : ''}</section>`;
   }
 
   // Contagem de materiais (Sheila): o que foi digitado fica guardado na aba até salvar, mesmo se a tela recarregar.
@@ -114,9 +114,57 @@ window.OperatorView = (() => {
         <p>${section.lots ? `${pieces(section.lots)} ${section.lots === 1 ? 'lote' : 'lotes'} · ${pieces(section.pieces)} peças` : 'Nenhum lote'}</p></header>
         ${section.cards.length ? `<ol class="ov-list">${section.cards.map(card => cardMarkup(card, readOnly)).join('')}</ol>` : ''}</section>`).join('')}
       ${data.counts ? countsMarkup(data.counts, readOnly) : ''}
-      ${data.supplies ? suppliesMarkup(data.supplies, data.profile.label) : ''}
+      ${data.supplies ? suppliesMarkup(data.supplies, data.profile.label, readOnly) : ''}
       ${data.sent.length ? `<section class="ov-section" aria-labelledby="ov-sent"><header><h2 id="ov-sent">Aguardando a HR confirmar o recebimento</h2><p>${pieces(data.sent.reduce((sum, item) => sum + item.pieces, 0))} peças</p></header>
         <ul class="ov-raws ov-sent">${data.sent.map(item => `<li><span><strong>${esc(item.sku)}</strong><small>${esc(item.number)}</small></span><span>${pieces(item.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}`;
+  }
+
+  // Entrada do que é conferido por quem está nesta tela (Sheila): a contagem já soma no estoque.
+  function openReceive(item, order, done) {
+    document.querySelector('.ov-dialog')?.remove();
+    const whole = !item.unit || /^(pç|pc|un|pçs|pcs|und|unid)$/i.test(item.unit), dialog = document.createElement('dialog');
+    dialog.className = 'ov-dialog';
+    dialog.setAttribute('aria-labelledby', 'ov-dialog-title');
+    dialog.innerHTML = `<form method="dialog"><small>${esc(order.number ?? 'Pedido sem número')} · ${esc(item.sku)}</small><h2 id="ov-dialog-title">Dar entrada</h2><p>${esc(item.description)} · faltam ${amount(order.pending, item.unit)}</p>
+      <label>Quantidade contada<input type="number" name="quantity" inputmode="decimal" min="0" step="${whole ? 1 : 'any'}" value="${order.pending}" required></label>
+      <p class="ov-status" role="status"></p>
+      <div class="ov-actions"><button type="button" class="secondary" data-ov-cancel>Cancelar</button><button type="submit">Confirmar</button></div></form>`;
+    document.body.append(dialog);
+    const form = dialog.querySelector('form'), submit = form.querySelector('[type="submit"]'), status = form.querySelector('.ov-status'), input = form.elements.namedItem('quantity');
+    let draft = null, busy = false;
+    const update = () => {
+      const quantity = input.valueAsNumber, valid = quantity > 0 && (!whole || Number.isSafeInteger(quantity)), left = Math.round((order.pending - quantity) * 1000) / 1000;
+      status.textContent = !valid ? 'Informe a quantidade contada.' : left > 0 ? `Ficam ${amount(left, item.unit)} para chegar.` : left < 0 ? `${amount(-left, item.unit)} a mais que o pedido.` : 'Encerra este pedido.';
+      submit.disabled = !valid;
+    };
+    form.oninput = update;
+    update();
+    dialog.querySelector('[data-ov-cancel]').onclick = () => { if (!busy) dialog.close(); };
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (busy || submit.disabled) return;
+      // A mesma identificação é reenviada se a rede cair: o servidor não registra duas vezes.
+      draft ??= { requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''), pending: order.pending, quantity: input.valueAsNumber };
+      busy = submit.disabled = input.disabled = true;
+      status.textContent = 'Registrando…';
+      try {
+        await call(`/api/operator/supplies/${order.id}/receive`, { method: 'POST', body: JSON.stringify(draft) });
+        busy = false;
+        dialog.close();
+        await done('Entrada registrada.');
+      } catch (error) {
+        busy = false;
+        status.textContent = error.message;
+        if (!error.status || error.status >= 500) { submit.textContent = 'Tentar novamente'; submit.disabled = false; return; }
+        if (error.status === 409 || error.status === 403) { submit.hidden = true; dialog.querySelector('[data-ov-cancel]').textContent = 'Fechar e atualizar'; dialog.onclose = () => { dialog.remove(); done(); }; return; }
+        draft = null;
+        submit.disabled = input.disabled = false;
+      }
+    };
+    dialog.showModal();
+    input.select();
   }
 
   function openReport(card, section, done) {
@@ -199,6 +247,8 @@ window.OperatorView = (() => {
         el('content').innerHTML = `<div class="ov">${markup(data, false)}</div>`;
         const cards = new Map(data.sections.flatMap(section => section.cards.map(card => [card.id, { card, section }])));
         el('content').querySelectorAll('[data-ov-report]').forEach(button => { button.onclick = () => { const { card, section } = cards.get(button.dataset.ovReport); openReport(card, section, load); }; });
+        const arriving = new Map((data.supplies ?? []).flatMap(item => item.orders.filter(order => order.id).map(order => [order.id, { item, order }])));
+        el('content').querySelectorAll('[data-ov-receive]').forEach(button => { button.onclick = () => { const { item, order } = arriving.get(button.dataset.ovReceive); openReceive(item, order, load); }; });
         if (data.counts) bindCounts(el('content'), data.counts, load);
         if (message) say(message);
       } catch (error) {

@@ -84,3 +84,14 @@ test('pedido: numeração por ano e kit aberto em peças, usando antes o estoque
   assert.deepEqual([next.lines.map(line => line.order), next.ops, next.oc, next.numbers], [['OPS-000042', 'OCS-000008', 'OPS-000043', 'OCS-000008'], ['OPS-000042', 'OPS-000043'], 'OCS-000008', { op: 43, oc: 8 }]);
   assert.throws(() => buildSupplyOrder({ program, orders: { sequence: program.sequence, secondary: {} }, entries: [{ sku: 'X', quantity: 1 }], at }), /fora da programação/);
 });
+
+test('kit: comprar mais de uma peça não aumenta os kits do pedido; comprar menos reduz os que fecham', () => {
+  const kits = { 'KIT 1': [{ sku: 'A', per_kit: 1 }, { sku: 'B', per_kit: 1 }] }, part = (sku, extra) => ({ sku, kit: 'KIT 1', order: 'OCS-1', ordered: 100, pending: 100, stock_used: 0, ...extra });
+  const [more] = kitOrders({ lines: [part('A', { requested: 100, ordered: 150, pending: 150 }), part('B')], kits });
+  assert.deepEqual([more.quantity, more.possible], [100, 100]);
+  // A peça B já entrou inteira: a compra maior da A não pode criar B que não existe.
+  const got = { type: 'recebido', sku: 'B', kit: 'KIT 1', order: 'OCS-1', ordered: 100, pending: 100, quantity: 100, left: 0, at: '2026-12-29T12:00:00Z' };
+  assert.deepEqual([kitOrders({ lines: [part('A', { requested: 100, ordered: 150, pending: 150 })], history: [got], kits })[0].possible], [100]);
+  const [less] = kitOrders({ lines: [part('A', { requested: 100, ordered: 60, pending: 60 }), part('B')], kits });
+  assert.deepEqual([less.quantity, less.possible], [100, 60]);
+});

@@ -226,29 +226,31 @@ async function renderSupplyOrders() {
   }
   const groups = supplyGroups(lines), pieces = (group, key) => group.split ? group.split[key] : 0;
   $('content').innerHTML = '<section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="sp-search" type="search" placeholder="Item, SKU ou número" autocomplete="off"></label>'
-    + '<label>Lista de<select id="sp-who">' + supplyOptions('Todos', lists.map(([name]) => [name, name])) + '</select></label><label>Tipo<select id="sp-origin">' + supplyOptions('Todos', Object.entries(supplyOrderTypes)) + '</select></label><label>Mostrar<select id="sp-step">' + supplyOptions('Tudo', Object.entries(supplySteps).map(([key, name]) => [key, name + ' (' + groups.filter(group => pieces(group, key) > 0).length + ')'])) + '</select></label><span class="ba-count" id="sp-count" role="status" aria-live="polite"></span></div></section>'
+    + '<label>Lista de<select id="sp-who">' + supplyOptions('Todos', lists.map(([name]) => [name, name])) + '</select></label><label>Tipo<select id="sp-origin">' + supplyOptions('Todos', Object.entries(supplyOrderTypes)) + '</select></label><label>Mostrar<select id="sp-step">' + supplyOptions('Tudo', Object.entries(supplySteps).map(([key, name]) => [key, name + ' (' + groups.filter(group => pieces(group, key) > 0).length + ')']).concat(Object.entries(supplyStages).map(([key, [name, test]]) => [key, name + ' (' + groups.filter(group => group.lines.some(test)).length + ')']))) + '</select></label><span class="ba-count" id="sp-count" role="status" aria-live="polite"></span></div></section>'
     + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Itens de suprimentos em aberto" tabindex="0"><table class="ba-table"><thead id="sp-head"></thead><tbody id="sp-rows"></tbody></table></div>';
   const open = new Set(), filtered = () => {
     const words = supplyWords($('sp-search').value), list = lists.find(([name]) => name === $('sp-who').value), origin = $('sp-origin').value, step = $('sp-step').value;
-    return groups.filter(group => (!step || pieces(group, step) > 0) && (!list || list[1](group.responsible)) && (!origin || group.origin === origin) && supplyMatch({ sku: group.sku + ' ' + group.lines.map(line => line.order ?? '').join(' '), description: group.description }, words));
+    return groups.filter(group => (!step || (supplyStages[step] ? group.lines.some(supplyStages[step][1]) : pieces(group, step) > 0)) && (!list || list[1](group.responsible)) && (!origin || group.origin === origin) && supplyMatch({ sku: group.sku + ' ' + group.lines.map(line => line.order ?? '').join(' '), description: group.description }, words));
   };
   const cell = content => '<td class="stock-number">' + content + '</td>', age = line => line.date ? supplyDay(line.date) + '</small><small>há ' + days(line) + (days(line) === 1 ? ' dia' : ' dias') : 'Sem data';
-  const amounts = item => cell('<strong>' + supplyNumber(item.pending) + '</strong> ' + escapeHtml(item.unit ?? '') + (item.pending !== item.ordered ? '<small>de ' + supplyNumber(item.ordered) + '</small>' : '')) + '<td class="sp-steps">' + supplyStepsMarkup(item.split) + '</td>';
+  const amounts = item => cell('<strong>' + supplyNumber(item.pending) + '</strong> ' + escapeHtml(item.unit ?? '') + (item.pending !== item.ordered ? '<small>de ' + supplyNumber(item.ordered) + '</small>' : '') + (item.lines?.length > 1 ? '' : supplyAsked(item))) + '<td class="sp-steps">' + supplyStepsMarkup(item.split) + '</td>';
   // Uma OP: previsão e cancelamento são dela.
   const lineCells = line => '<td>' + escapeHtml(line.order ?? 'Sem número') + '<small>' + age(line) + '</small></td><td><input class="sp-due' + (line.due && line.due < supplyToday() ? ' sp-late' : '') + '" type="date" data-due="' + line.id + '" value="' + (line.due ?? '') + '" aria-label="Previsão de entrega de ' + escapeHtml(line.description) + '"></td>' + amounts(line)
-    + '<td class="row-actions"><button class="secondary" data-receive="' + line.id + '">Dar entrada</button><button class="lg-link" data-cancel="' + line.id + '" aria-label="Cancelar ' + escapeHtml(line.description) + '">Cancelar</button></td>';
+    + '<td class="row-actions"><button class="' + (line.arrived ? '' : 'secondary') + '" data-receive="' + line.id + '">' + (line.arrived ? 'Conferir' : 'Dar entrada') + '</button><span class="sp-links">' + (supplyBuys(line) ? '<button class="lg-link" data-buy="' + line.id + '">Compra</button>' + (line.place === 'fabrica' ? '<button class="lg-link" data-arrive="' + line.id + '">Chegou</button>' : '') : '') + '<button class="lg-link" data-cancel="' + line.id + '" aria-label="Cancelar ' + escapeHtml(line.description) + '">Cancelar</button></span></td>';
   const groupMarkup = group => {
-    const single = group.lines.length === 1, shown = open.has(group.key), due = group.lines.map(line => line.due).filter(Boolean).sort()[0];
-    const head = '<tr><td>' + (group.priority ?? '—') + '</td><td class="sp-item"><strong>' + escapeHtml(group.description) + '</strong><small>' + escapeHtml(group.sku) + supplyKitText(group) + '</small></td><td class="sp-who">' + escapeHtml(supplyWho(group.responsible)) + '<small>' + supplyTag(group.origin) + '</small></td>';
+    const single = group.lines.length === 1, shown = open.has(group.key), due = group.lines.map(line => line.due).filter(Boolean).sort()[0], waiting = group.lines.find(line => line.arrived);
+    const head = '<tr><td>' + (group.priority ?? '—') + '</td><td class="sp-item"><strong>' + escapeHtml(group.description) + '</strong><small>' + escapeHtml(group.sku) + supplyKitText(group) + '</small>' + (single ? supplyLineText(group.lines[0]) : '') + '</td><td class="sp-who">' + escapeHtml(supplyWho(group.responsible)) + '<small>' + supplyTag(group.origin) + '</small></td>';
     if (single) return head + lineCells(group.lines[0]) + '</tr>';
     return head + '<td class="sp-ops">' + group.lines.map(line => '<span>' + escapeHtml(line.order ?? 'Sem número') + ' <b>' + supplyNumber(line.pending) + '</b></span>').join('') + '</td><td>' + (due ? '<span class="' + (due < supplyToday() ? 'sp-bad' : '') + '">' + supplyDay(due) + '</span>' : '—') + '</td>' + amounts(group)
-      + '<td class="row-actions"><button class="secondary" data-group="' + escapeHtml(group.key) + '">Dar entrada</button><button class="lg-link" data-open="' + escapeHtml(group.key) + '" aria-expanded="' + shown + '">' + (shown ? 'Fechar' : 'Ver OPs') + '</button></td></tr>'
-      + (shown ? group.lines.map(line => '<tr class="sp-sub"><td></td><td colspan="2"></td>' + lineCells(line) + '</tr>').join('') : '');
+      + '<td class="row-actions">' + (waiting ? '<button data-receive="' + waiting.id + '">Conferir</button>' : '<button class="secondary" data-group="' + escapeHtml(group.key) + '">Dar entrada</button>') + '<button class="lg-link" data-open="' + escapeHtml(group.key) + '" aria-expanded="' + shown + '">' + (shown ? 'Fechar' : 'Ver OPs') + '</button></td></tr>'
+      + (shown ? group.lines.map(line => '<tr class="sp-sub"><td></td><td colspan="2" class="sp-item">' + supplyLineText(line) + '</td>' + lineCells(line) + '</tr>').join('') : '');
   };
+  // O que chegou e espera a conferência fica no topo em qualquer ordenação.
+  const arrivedFirst = list => [...list.filter(group => group.lines.some(line => line.arrived)), ...list.filter(group => !group.lines.some(line => line.arrived))];
   const paint = () => {
     const found = filtered();
     $('sp-count').textContent = supplyNumber(found.length) + ' de ' + supplyNumber(groups.length);
-    $('sp-rows').innerHTML = sorted(found).map(groupMarkup).join('') || '<tr><td colspan="8"><div class="compact-empty"><strong>Nenhum item para os filtros escolhidos.</strong></div></td></tr>';
+    $('sp-rows').innerHTML = arrivedFirst(sorted(found)).map(groupMarkup).join('') || '<tr><td colspan="8"><div class="compact-empty"><strong>Nenhum item para os filtros escolhidos.</strong></div></td></tr>';
   };
   const sorted = supplySort('orders', [
     { label: 'Prio', first: 'asc', get: group => group.priority, title: 'Posição do item na Necessidade PCP: 1 é o mais urgente.' },
@@ -266,13 +268,16 @@ async function renderSupplyOrders() {
     catch (error) { input.value = line.due ?? ''; notify(error.message, true); }
   };
   $('sp-rows').onclick = event => {
-    const { receive, cancel, group: key, open: toggle } = event.target.closest('button')?.dataset ?? {};
+    const { receive, cancel, buy, arrive, group: key, open: toggle } = event.target.closest('button')?.dataset ?? {};
     if (toggle) { if (!open.delete(toggle)) open.add(toggle); paint(); return $('sp-rows').querySelector('[data-open="' + CSS.escape(toggle) + '"]')?.focus(); }
+    if (buy) return openSupplyPurchase(lines.find(item => item.id === buy));
+    if (arrive) return openSupplyArrival(lines.find(item => item.id === arrive));
     const line = lines.find(item => item.id === (receive ?? cancel)), item = line ? { ...line, lines: [line] } : groups.find(group => group.key === key);
     if (!item) return;
     const requestId = buRequestId(), about = '<p><strong>' + escapeHtml(item.description) + '</strong><br>' + escapeHtml(item.lines.length > 1 ? item.lines.length + ' pedidos em aberto · ' : item.lines[0].order ? supplyOrderText(item.lines[0].order) + ' · ' : '') + 'faltam ' + supplyNumber(item.pending) + '</p>';
     if (cancel) return supplyModal('Cancelar o que falta deste item?', about + '<p>' + (line.kit ? 'Sem esta peça, o pedido fecha menos kits: o que faltar volta para a sugestão do kit, e as peças já recebidas que sobrarem voltam para o estoque de juntas. Se o kit não vem mais, cancele também as outras peças.' : 'O item sai dos pedidos em aberto e volta a contar na sugestão.') + '</p>', async () => { const { released = [] } = await request(SUPPLY_API + '/orders/' + line.id + '/cancel', { method: 'POST', body: JSON.stringify({ requestId, pending: line.pending }) }); return 'Item cancelado.' + (released.length ? ' Voltou ao estoque de juntas: ' + released.map(part => supplyNumber(part.quantity) + ' × ' + part.sku).join(', ') : ''); });
-    supplyModal('Dar entrada', about + '<label>Quantidade recebida<input id="sp-got" type="number" min="0.001" step="' + (supplyIsPiece(item.unit) ? 1 : 0.001) + '" inputmode="decimal" value="' + item.pending + '" required></label><p class="order-suggestion" id="sp-left" role="status"></p>' + (item.lines[0].controlled ? '<p>Entra no estoque do sistema.</p>' : '<label class="check"><input id="sp-in-tiny" type="checkbox"> <span>O estoque desta tela já inclui estas peças (lançadas no Tiny antes do último Atualizar PCP)</span></label>'), async () => {
+    const arrived = item.lines[0].arrived;
+    supplyModal(arrived ? 'Conferir e dar entrada' : 'Dar entrada', about + (arrived ? '<p>Chegaram <strong>' + supplyAmount(arrived.quantity) + '</strong>, segundo ' + escapeHtml(arrived.by) + ' em ' + supplyMoment(arrived.at) + '.</p>' : '') + '<label>' + (arrived ? 'Quantidade conferida' : 'Quantidade recebida') + '<input id="sp-got" type="number" min="0.001" step="' + (supplyIsPiece(item.unit) ? 1 : 0.001) + '" inputmode="decimal" value="' + (arrived?.quantity ?? item.pending) + '" required></label><p class="order-suggestion" id="sp-left" role="status"></p>' + (item.lines[0].controlled ? '<p>Entra no estoque do sistema.</p>' : '<label class="check"><input id="sp-in-tiny" type="checkbox"> <span>O estoque desta tela já inclui estas peças (lançadas no Tiny antes do último Atualizar PCP)</span></label>'), async () => {
       const quantity = $('sp-got').valueAsNumber;
       if (!(quantity > 0) || supplyIsPiece(item.unit) && !Number.isSafeInteger(quantity)) throw new Error('Informe uma quantidade ' + (supplyIsPiece(item.unit) ? 'inteira.' : 'maior que zero.'));
       const result = await request(SUPPLY_API + '/orders/receive', { method: 'POST', body: JSON.stringify({ requestId, quantity, lines: item.lines.map(({ id, pending }) => ({ id, pending })), inTiny: $('sp-in-tiny')?.checked ?? false }) });
@@ -281,8 +286,8 @@ async function renderSupplyOrders() {
     // A entrada baixa primeiro o pedido mais antigo, a mesma ordem do servidor.
     const left = () => {
       let rest = $('sp-got').valueAsNumber || 0;
-      const difference = item.pending - rest, taken = item.lines.length < 2 ? [] : item.lines.map((entry, index) => { const take = index === item.lines.length - 1 ? rest : Math.min(entry.pending, rest); rest -= take; return take > 0 ? (entry.order ?? 'Sem número') + ': ' + supplyNumber(take) : ''; }).filter(Boolean);
-      $('sp-left').textContent = (taken.length ? taken.join(' · ') + '. ' : '') + (difference > 0 ? 'Ficam ' + supplyNumber(difference) + ' em aberto.' : difference < 0 ? supplyNumber(-difference) + ' a mais que o pedido.' : item.lines.length > 1 ? 'Encerra todos os pedidos do item.' : 'Encerra este item do pedido.');
+      const gap = arrived ? Math.round((rest - arrived.quantity) * 1000) / 1000 : 0, difference = Math.round((item.pending - rest) * 1000) / 1000, taken = item.lines.length < 2 ? [] : item.lines.map((entry, index) => { const take = index === item.lines.length - 1 ? rest : Math.min(entry.pending, rest); rest -= take; return take > 0 ? (entry.order ?? 'Sem número') + ': ' + supplyNumber(take) : ''; }).filter(Boolean);
+      $('sp-left').textContent = (taken.length ? taken.join(' · ') + '. ' : '') + (difference > 0 ? 'Ficam ' + supplyNumber(difference) + ' em aberto.' : difference < 0 ? supplyNumber(-difference) + ' a mais que o pedido.' : item.lines.length > 1 ? 'Encerra todos os pedidos do item.' : 'Encerra este item do pedido.') + (gap ? ' ' + supplyAmount(Math.abs(gap)) + (gap < 0 ? ' a menos' : ' a mais') + ' que o informado na chegada: a diferença fica em Entradas OK.' : '');
     };
     $('sp-got').oninput = left; left(); $('sp-got').select();
   };

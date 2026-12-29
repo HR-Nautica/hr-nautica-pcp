@@ -4,11 +4,12 @@ import { CatalogError } from './product-catalog.js';
 
 // Acesso restrito à própria operação (pedido do responsável em 23/12/2026). O perfil define o que a conta vê e registra.
 // `stages`: o que a conta vê e registra; `follow`: o que só acompanha depois de registrar.
+// `receives`: itens comprados que são conferidos onde a conta trabalha; ela dá a entrada (29/12/2026).
 // `supplies`: de quem são as ordens de suprimentos que a conta consulta, com a divisão dos PDFs da planilha (23/12/2026).
 export const OPERATOR_PROFILES = Object.freeze({
   codan: Object.freeze({ label: 'CODAN', summary: 'Hélices: Estoque bruto, usinagem e envio para a pintura', kind: 'helice', stages: Object.freeze([5, 4, 3]) }),
   danilo: Object.freeze({ label: 'Danilo', summary: 'Buchas em vulcanização e ordens de suprimentos', kind: 'bucha', stages: Object.freeze(['vulcanizacao']), follow: 'recebimento', supplies: who => who.startsWith('DANILO') }),
-  sheila: Object.freeze({ label: 'Sheila', summary: 'Ordens de suprimentos e contagem de materiais', kind: 'suprimento', stages: Object.freeze([]), counts: true, supplies: who => who === 'SHEILA' || who === 'DANILO E MONTAGEM' })
+  sheila: Object.freeze({ label: 'Sheila', summary: 'Ordens de suprimentos, entrada do que chega e contagem de materiais', kind: 'suprimento', stages: Object.freeze([]), counts: true, receives: 'sheila', supplies: who => who === 'SHEILA' || who === 'DANILO E MONTAGEM' })
 });
 // A conta fica em auth_users sempre com active=false: sem um registro de acesso válido aqui, ninguém entra com ela.
 // Assim a falta do registro (ou uma versão antiga do sistema) nega o acesso, em vez de liberar tudo.
