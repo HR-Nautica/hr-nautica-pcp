@@ -49,7 +49,7 @@ export function buildSupplyRows(items, { program = null, lines = [], averages = 
     const sale_reserve = entry ? round(months.total * monthly) : 0, free = physical === null || sold === null ? null : round(physical + awaiting - sold);
     // Disponível para montagem: físico (negativo conta como zero) − vendido + em pedido − reserva da venda avulsa.
     const available = round(Math.max(0, (physical ?? 0) + awaiting) - (sold ?? 0) + on_order - sale_reserve);
-    return { item, key, entry, id: item.id, free, available, sale_reserve, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, awaiting, on_order, monthly, controlled: Boolean(item.controlled), origin: entry ? supplyOrigin(entry) : null };
+    return { item, key, entry, id: item.id, free, available, sale_reserve, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, awaiting, on_order, monthly, controlled: Boolean(item.controlled), uncounted: Boolean(item.uncounted), origin: entry ? supplyOrigin(entry) : null };
   });
   const urgentOf = splitSupplyLines(lines, base, program, { history, positions });
   const used = usedByOrders(openDemand(lines, base, graph), graph, base, units), usedUrgent = usedByOrders(openDemand(lines, base, graph, line => urgentOf.get(line)?.urgent ?? 0), graph, base, units);

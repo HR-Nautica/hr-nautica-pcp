@@ -71,6 +71,41 @@ window.OperatorView = (() => {
         <ul class="ov-lots">${item.orders.map(order => `<li><div>${item.planned || item.orders.length > 1 || order.pending !== order.ordered ? `<b>${amount(order.pending, item.unit)}</b> ${order.pending !== order.ordered ? `de ${amount(order.ordered, item.unit)} pedidas` : 'pedidas'} · ` : ''}${order.number ? (/^O[PC]S-/.test(order.number) ? '' : 'Pedido ') + esc(order.number) : 'Pedido sem número'}${order.date ? ' de ' + day(order.date) : ''}${order.due ? order.due < now ? ` · <span class="ov-now">atrasado, previsto ${day(order.due)}</span>` : ' · entregar até ' + day(order.due) : ''}</div></li>`).join('')}</ul></li>`).join('')}</ol>` : ''}</section>`;
   }
 
+  // Contagem de materiais (Sheila): o que foi digitado fica guardado na aba até salvar, mesmo se a tela recarregar.
+  const DRAFT_KEY = 'hrn_counts', drafts = new Map((() => { try { return JSON.parse(sessionStorage.getItem(DRAFT_KEY)) ?? []; } catch { return []; } })());
+  const keepDrafts = () => { try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify([...drafts])); } catch { /* sem armazenamento: vale só nesta página */ } };
+  let countsOpen = false;
+  const fold = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  function countsMarkup(items, readOnly) {
+    if (!items.length) return '';
+    return `<details class="ov-counts"${countsOpen ? ' open' : ''}><summary><strong>Contagem de materiais</strong><span>${items.length === 1 ? 'falta 1 item' : `faltam ${pieces(items.length)} itens`}</span></summary>
+      ${readOnly ? '' : '<div class="ov-counts-bar"><input type="search" data-ov-find placeholder="Descrição ou código" aria-label="Buscar material" autocomplete="off"><button type="button" data-ov-save disabled>Salvar contagem</button></div><p class="ov-status" role="status"></p>'}
+      <ul>${items.map(item => `<li data-ov-words="${esc(fold(item.sku + ' ' + item.description))}"><div><strong>${esc(item.description)}</strong><small>${esc(item.sku)}</small></div>
+        ${readOnly ? '' : `<label><input type="number" min="0" step="any" inputmode="decimal" data-ov-count="${esc(item.sku)}" value="${esc(drafts.get(item.sku) ?? '')}" aria-label="Quantidade contada de ${esc(item.description)}"> ${esc(/^(pç|pc|un)$/i.test(item.unit) ? 'pç' : item.unit.toLowerCase())}</label>`}</li>`).join('')}</ul></details>`;
+  }
+  function bindCounts(root, items, done) {
+    const box = root.querySelector('.ov-counts');
+    for (const sku of [...drafts.keys()]) if (!items.some(item => item.sku === sku)) drafts.delete(sku);
+    keepDrafts();
+    if (!box) return;
+    const save = box.querySelector('[data-ov-save]'), status = box.querySelector('.ov-status');
+    const label = () => { save.disabled = !drafts.size; save.textContent = 'Salvar contagem' + (drafts.size ? ` (${drafts.size})` : ''); };
+    box.ontoggle = () => { countsOpen = box.open; };
+    box.querySelector('[data-ov-find]').oninput = event => { const words = fold(event.target.value).split(/\s+/).filter(Boolean); box.querySelectorAll('li').forEach(line => { line.hidden = !words.every(word => line.dataset.ovWords.includes(word)); }); };
+    box.querySelectorAll('[data-ov-count]').forEach(input => { input.oninput = () => { if (input.value === '' && !input.validity.badInput) drafts.delete(input.dataset.ovCount); else drafts.set(input.dataset.ovCount, input.value); keepDrafts(); label(); }; });
+    save.onclick = async () => {
+      const list = [...drafts].map(([sku, value]) => ({ sku, quantity: value === '' ? NaN : Number(value) }));
+      if (list.some(item => !(item.quantity >= 0))) { status.textContent = 'Confira as quantidades: zero ou mais.'; return; }
+      save.disabled = true; status.textContent = 'Salvando…';
+      try {
+        const { counted } = await call('/api/operator/counts', { method: 'PUT', body: JSON.stringify({ items: list }) });
+        drafts.clear(); keepDrafts();
+        await done(counted === 1 ? '1 item contado.' : `${pieces(counted)} itens contados.`);
+      } catch (error) { status.textContent = error.message + ' O que você digitou continua aqui.'; save.disabled = false; }
+    };
+    label();
+  }
+
   function markup(data, readOnly) {
     if (data.items) return itemsMarkup(data, readOnly);
     const rubber = data.sections.reduce((sum, section) => sum + section.urgent, 0), late = (data.supplies ?? []).filter(item => item.urgent).length, urgent = rubber || late;
@@ -78,6 +113,7 @@ window.OperatorView = (() => {
       ${data.sections.map(section => `<section class="ov-section" aria-labelledby="ov-${section.stage}"><header><h2 id="ov-${section.stage}">${esc(section.title)}</h2>
         <p>${section.lots ? `${pieces(section.lots)} ${section.lots === 1 ? 'lote' : 'lotes'} · ${pieces(section.pieces)} peças` : 'Nenhum lote'}</p></header>
         ${section.cards.length ? `<ol class="ov-list">${section.cards.map(card => cardMarkup(card, readOnly)).join('')}</ol>` : ''}</section>`).join('')}
+      ${data.counts ? countsMarkup(data.counts, readOnly) : ''}
       ${data.supplies ? suppliesMarkup(data.supplies, data.profile.label) : ''}
       ${data.sent.length ? `<section class="ov-section" aria-labelledby="ov-sent"><header><h2 id="ov-sent">Aguardando a HR confirmar o recebimento</h2><p>${pieces(data.sent.reduce((sum, item) => sum + item.pieces, 0))} peças</p></header>
         <ul class="ov-raws ov-sent">${data.sent.map(item => `<li><span><strong>${esc(item.sku)}</strong><small>${esc(item.number)}</small></span><span>${pieces(item.pieces)} peças</span></li>`).join('')}</ul></section>` : ''}`;
@@ -163,6 +199,7 @@ window.OperatorView = (() => {
         el('content').innerHTML = `<div class="ov">${markup(data, false)}</div>`;
         const cards = new Map(data.sections.flatMap(section => section.cards.map(card => [card.id, { card, section }])));
         el('content').querySelectorAll('[data-ov-report]').forEach(button => { button.onclick = () => { const { card, section } = cards.get(button.dataset.ovReport); openReport(card, section, load); }; });
+        if (data.counts) bindCounts(el('content'), data.counts, load);
         if (message) say(message);
       } catch (error) {
         // Sistema publicado de novo: esta página é da versão anterior e só volta a atualizar recarregada. Nunca com um registro aberto.
@@ -178,7 +215,7 @@ window.OperatorView = (() => {
     el('ov-refresh').onclick = () => load('Atualizado.');
     el('ov-logout').onclick = async () => { try { await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } finally { location.reload(); } };
     // Atualiza sozinho a cada minuto e ao voltar para a tela, nunca com um registro aberto.
-    const quiet = () => { if (!document.hidden && !document.querySelector('.ov-dialog')) load(); };
+    const quiet = () => { if (!document.hidden && !document.querySelector('.ov-dialog') && !drafts.size && !document.activeElement?.closest('.ov-counts')) load(); };
     setInterval(quiet, 60000);
     document.addEventListener('visibilitychange', quiet);
     await load();

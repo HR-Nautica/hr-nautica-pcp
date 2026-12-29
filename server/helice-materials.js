@@ -116,10 +116,18 @@ export function parseHeliceMaterials(buffer) {
   return found.length ? found : null;
 }
 
+const sheetMaterials = async client => {
+  const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [PLANILHA_KEY])).rows[0];
+  return (row ? JSON.parse(row.value).materials : null) ?? [];
+};
+// SKUs de tubo e de caixa que alguma hélice usa.
+export async function heliceMaterialSkus(client) {
+  return new Set([...CATALOG, ...await sheetMaterials(client)].flatMap(([, tube, , box]) => [tube, box]).filter(Boolean).map(normalizeIdentifier));
+}
+
 // Hélice (SKU de hoje) → { tube, mm, box }. SKU trocado depois da planilha é levado ao cadastro atual.
 export async function readHeliceMaterials(client, skus = []) {
-  const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [PLANILHA_KEY])).rows[0];
-  const sheet = (row ? JSON.parse(row.value).materials : null) ?? [], names = await readSkuNames(client, [...skus, ...CATALOG.map(line => line[0]), ...sheet.map(line => line[0])]), found = new Map();
+  const sheet = await sheetMaterials(client), names = await readSkuNames(client, [...skus, ...CATALOG.map(line => line[0]), ...sheet.map(line => line[0])]), found = new Map();
   for (const [sku, tube, mm, box] of [...CATALOG, ...sheet]) {
     const entry = { tube, mm, box };
     found.set(normalizeIdentifier(names.current(sku)), entry);

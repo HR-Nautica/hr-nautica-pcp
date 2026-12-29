@@ -22,7 +22,7 @@ export function buildMaterials({ entries, open, graph, items }) {
     const used = entries.length ? before.needs.get(id) : null, mine = round(need.need - (used?.need ?? 0)), item = items.get(id);
     if (!(mine > 0)) continue;
     rows.push({ id, sku: item?.sku ?? null, description: item?.description ?? null, unit: need.comparable ? item?.unit ?? null : need.unit, stock_unit: item?.unit ?? null, comparable: need.comparable,
-      kind: graph.has(id) && !item?.resale ? 'produzir' : 'comprar', need: mine, reserved: used?.need ?? 0, free: item?.free ?? null, on_order: item?.on_order ?? 0, sale: item?.sale ?? 0, controlled: Boolean(item?.controlled),
+      kind: graph.has(id) && !item?.resale ? 'produzir' : 'comprar', need: mine, reserved: used?.need ?? 0, free: item?.free ?? null, on_order: item?.on_order ?? 0, sale: item?.sale ?? 0, controlled: Boolean(item?.controlled), uncounted: Boolean(item?.uncounted),
       missing: need.comparable ? Math.max(0, round(need.missing - (used?.missing ?? 0))) : null });
   }
   const own = entries.length ? explodeMaterials({ demand, graph, items }).missing : current.missing;
@@ -42,7 +42,7 @@ export async function getSupplyMaterials(input) {
   return withConnection(async client => {
     const { program, orders, rows, units, graph } = await readSupplies(client);
     const items = new Map(rows.map(row => [row.id, { sku: row.sku, description: row.description, unit: units[supplySku(row.sku)] ?? row.unit, free: row.free, on_order: row.on_order, resale: row.origin === 'revenda',
-      available: row.available, sale: row.sale_reserve, controlled: row.controlled }]));
+      available: row.available, sale: row.sale_reserve, controlled: row.controlled, uncounted: row.uncounted }]));
     const other = [...new Set([...graph].flatMap(([parent, edges]) => [parent, ...edges.map(edge => edge.child)]))].filter(id => !items.has(id));
     if (other.length) for (const row of (await client.query('SELECT id,primary_sku,description,unit FROM public.master_items WHERE id=ANY($1::uuid[])', [other])).rows) items.set(row.id, { sku: row.primary_sku, description: row.description, unit: row.unit, free: null, on_order: 0, available: 0 });
     const bySku = new Map(rows.map(row => [supplySku(row.sku), row]));
