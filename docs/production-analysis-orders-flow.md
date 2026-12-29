@@ -88,6 +88,8 @@ Fluxo da planilha: **Necessidade PCP** (o que produzir/comprar, com prioridade) 
 - Material pedido na mesma confirmação sai em uma OC (`OCS`), ou em OP própria (`OPS`) quando o componente tem BOM.
 - Limite atual: as OCs de latão da tela Ordens de Compra (em metros, para buchas) não entram no "Em pedido" dos materiais.
 
+- **Ordenação** (29/12/2026): nas quatro abas e em Gerar OP/OC, clicar no título da coluna ordena; número começa do maior para o menor e o segundo clique inverte. Sem valor fica no fim. A lista impressa sai na ordem da tela.
+
 ## Sem OP duplicada — 27/12/2026
 
 Autorizado pelo responsável a partir da auditoria do PCP (itens 2, 3 e 5).

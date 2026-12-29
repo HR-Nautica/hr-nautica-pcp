@@ -472,6 +472,11 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .modal-error { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 8px; color: #ffb2b8; font-size: 14px; }
 .modal-error[hidden] { display: none; }
 
+/* Títulos que ordenam: compactos, para a tabela caber sem rolagem lateral */
+.sp-table .ba-table th .stock-sort { gap: 1px; }
+.sp-table .stock-sort-arrow { font-size: 10px; }
+.sp-table th .ba-info { width: 15px; margin-left: 0; }
+
 /* Materiais de consumo */
 .co-count { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .sp-table .co-count .po-qty { width: 92px; }

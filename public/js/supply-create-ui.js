@@ -23,14 +23,13 @@ async function renderSupplyCreate(origin, startId = null) {
   $('sc-loading').remove();
   const items = data.rows.filter(row => row.programmed && row.origin === origin), byId = new Map(items.map(row => [row.id, row]));
   const lines = items.filter(row => row.suggested > 0 || row.id === startId), others = new Map(items.filter(row => !lines.includes(row)).map(row => [row.description + ' · ' + row.sku, row]));
-  const head = (label, tip) => '<th class="stock-number"><span class="ba-th">' + label + (tip ? infoIcon(tip, label) : '') + '</span></th>', cell = content => '<td class="stock-number">' + content + '</td>';
+  const cell = content => '<td class="stock-number">' + content + '</td>';
   const rowMarkup = row => '<tr><td>' + row.rank + '</td><td class="sp-item"><strong>' + escapeHtml(row.description) + (row.urgent ? ' <span class="helice-urgent-tag">Urgente</span>' : '') + '</strong><small>' + escapeHtml(row.sku) + ' · ' + escapeHtml(supplyWho(row.responsible)) + (row.kit ? ' · kit de ' + row.kit.length + ' peças' : '') + '</small></td>'
     + cell(row.free < 0 ? '<strong class="sp-bad">' + supplyNumber(row.free) + '</strong>' : supplyNumber(row.free)) + cell(row.on_order ? supplyNumber(row.on_order) : '—') + cell((row.monthly ? supplyNumber(row.monthly) : '—') + supplyUsed(row)) + cell(supplyMonths(row.coverage_incoming)) + cell(row.suggested ? '<strong>' + supplyNumber(row.suggested) + '</strong>' + (row.urgent ? '<small class="sp-bad">' + supplyNumber(Math.min(row.urgent, row.suggested)) + ' urgente</small>' : '') : '—')
     + cell('<input class="po-qty" type="number" min="0" max="1000000" step="1" inputmode="numeric" data-sc="' + escapeHtml(row.id) + '" aria-label="Quantidade da ' + name + ' de ' + escapeHtml(row.description) + '">') + '<td class="po-covers" data-covers="' + escapeHtml(row.id) + '"></td></tr>';
   const months = supplyNumber(data.program?.months);
   panel.innerHTML = '<div class="sync-review-head"><div><h3>Gerar ' + name + infoIcon((made ? 'Cada item preenchido vira uma OP com número próprio.' : 'Todos os itens preenchidos vão na mesma OC.') + ' Item em branco fica de fora. Tudo vai para Entradas Previstas.', 'Como funciona') + '</h3></div>' + (items.some(row => row.suggested) ? '<button type="button" class="secondary" id="sc-fill">Usar todas as sugestões</button>' : '') + '</div>'
-    + (items.length ? '<div class="card table-wrap ba-table-wrap sp-table"><table class="ba-table"><thead><tr><th>Prio</th><th>Item</th>' + head('Livre', 'Estoque físico menos o que já foi vendido. Conta o que já foi recebido e ainda não entrou no Tiny.') + head('Previstas', 'O que falta chegar das OPs e OCs em aberto.') + head('Média mês') + head('Cobertura', 'Em meses, contando o que já está em aberto e o que as OPs vão usar.')
-      + head('Sugestão', months + ' meses × média + o que as OPs em aberto vão usar − livre − previstas, arredondado para cima: ' + supplyNumber(data.program?.stock) + ' no estoque e ' + supplyNumber(data.program?.production) + ' em produção. Urgente é a parte que falta para 1 mês de estoque.') + head('Quantidade') + '<th>Depois da ' + name + '</th></tr></thead><tbody id="sc-rows">' + (lines.map(rowMarkup).join('') || '<tr id="sc-none"><td colspan="9">Nenhuma sugestão agora. Você pode incluir um item abaixo.</td></tr>') + '</tbody></table></div>'
+    + (items.length ? '<div class="card table-wrap ba-table-wrap sp-table"><table class="ba-table"><thead id="sp-head"></thead><tbody id="sc-rows">' + (lines.map(rowMarkup).join('') || '<tr id="sc-none"><td colspan="9">Nenhuma sugestão agora. Você pode incluir um item abaixo.</td></tr>') + '</tbody></table></div>'
       + (others.size ? '<div class="po-add sc-add"><label>Incluir outro item (sem sugestão)<input id="sc-add" type="search" list="sc-others" placeholder="Descrição ou SKU" autocomplete="off"></label><datalist id="sc-others">' + [...others.keys()].map(text => '<option value="' + escapeHtml(text) + '"></option>').join('') + '</datalist></div>' : '')
       + '<div class="sync-actions po-create-actions"><span id="po-create-status" role="alert"></span><strong id="sc-total" role="status" aria-live="polite"></strong><button type="button" class="secondary" id="sc-cancel">Cancelar</button><button type="button" id="sc-confirm" disabled>Gerar ' + name + '</button></div>'
       : '<p class="card op-panel">Nenhum item ' + (made ? 'produzido' : 'de revenda') + ' na programação. Envie a planilha de suprimentos na Necessidade PCP.</p>');
@@ -51,6 +50,15 @@ async function renderSupplyCreate(origin, startId = null) {
     confirmButton.disabled = wrong || !filled.length;
   };
   rows.oninput = update;
+  // Ordenar só troca as linhas de lugar: o que já foi digitado continua.
+  const arrange = () => rows.append(...sorted(inputs().map(input => byId.get(input.dataset.sc))).map(row => rows.querySelector('[data-sc="' + CSS.escape(row.id) + '"]').closest('tr')));
+  const sorted = supplySort('create', [
+    { label: 'Prio', first: 'asc', get: row => row.rank }, { label: 'Item', text: true, get: row => row.description }, { label: 'Livre', get: row => row.free, tip: 'Estoque físico menos o que já foi vendido. Conta o que já foi recebido e ainda não entrou no Tiny.' },
+    { label: 'Previstas', get: row => row.on_order || null, tip: 'O que falta chegar das OPs e OCs em aberto.' }, { label: 'Média mês', get: row => row.monthly || null }, { label: 'Cobertura', get: row => row.coverage_incoming, tip: 'Em meses, contando o que já está em aberto e o que as OPs vão usar.' },
+    { label: 'Sugestão', get: row => row.suggested || null, tip: months + ' meses × média + o que as OPs em aberto vão usar − livre − previstas, arredondado para cima: ' + supplyNumber(data.program?.stock) + ' no estoque e ' + supplyNumber(data.program?.production) + ' em produção. Urgente é a parte que falta para 1 mês de estoque.' },
+    { label: 'Quantidade' }, { label: 'Depois da ' + name, text: true }
+  ], arrange);
+  arrange();
   // Enter passa para o próximo item; gerar só pelo botão.
   rows.onkeydown = event => {
     if (event.key !== 'Enter' || !event.target.matches('[data-sc]')) return;
