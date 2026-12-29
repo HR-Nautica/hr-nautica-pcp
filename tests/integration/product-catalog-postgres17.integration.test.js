@@ -1155,6 +1155,20 @@ test('usuário da operação: entra, vê e registra só a própria etapa; o rest
     assert.deepEqual([await seen(sheila),await seen(danilo),await seen(codan)],[[['OPS 1',50]],[['OPD 1',36]],null]);
     for(const path of ['/api/catalog/analysis/suprimentos','/api/catalog/analysis/suprimentos/orders','/api/users'])assert.equal((await sheila(path)).status,403);
     assert.equal((await sheila('/api/operator/orders/'+order.id+'/execution','POST',{action:'report',requestId:'f'.repeat(32),version:1,approved:1})).status,403);
+    // Contagem: só a Sheila, só o que foi zerado e ainda não contado, sem ver saldo. Uma vez cada.
+    await createProduct({sku:'HR MP 001',family:'componentes',description:'ORING - MP',unit:'PÇ',itemType:'Componente',status:'active'},'gestor');
+    await createProduct({sku:'HR MP 002',family:'componentes',description:'MOLA - MP',unit:'PÇ',itemType:'Componente',status:'active'},'gestor');
+    await createProduct({sku:'HR TA 005',family:'componentes',description:'TUBO ALUMÍNIO 2 3/4',unit:'KG',itemType:'Componente',status:'active'},'gestor');
+    assert.deepEqual((await sheila('/api/operator/board')).data.counts,[]);
+    await zeroConsumo({expected:2},'gestor');
+    assert.deepEqual((await sheila('/api/operator/board')).data.counts,[{sku:'HR MP 002',description:'MOLA - MP',unit:'PÇ'},{sku:'HR MP 001',description:'ORING - MP',unit:'PÇ'}]);
+    const tally=(call,sku,quantity)=>call('/api/operator/counts','PUT',{items:[{sku,quantity}]});
+    for(const other of [danilo,codan]){assert.equal((await other('/api/operator/board')).data.counts??null,null);assert.equal((await tally(other,'HR MP 001',5)).status,403);}
+    assert.equal((await tally(sheila,'HR TA 005',5)).status,409); // tubo é da hélice: não passa pela Sheila
+    assert.deepEqual((await tally(sheila,'HR MP 001',70)).data,{ok:true,counted:1});
+    const repeated=await tally(sheila,'HR MP 001',1);assert.equal(repeated.status,409);assert.match(repeated.data.error,/já foi contado/);
+    assert.equal((await sheila('/api/catalog/analysis/suprimentos/consumo/zero','POST',{expected:1})).status,403);
+    const oring=(await getConsumo()).items.find(item=>item.sku==='HR MP 001');assert.deepEqual([oring.stock,oring.counted_by],[70,'sheila']);
     const report=(id,version,request,approved,extra={})=>({path:'/api/operator/orders/'+id+'/execution',body:{action:'report',requestId:request.repeat(16),version,approved,scrap:0,waiting:0,location:'',...extra}});
     const post=(call,{path,body})=>call(path,'POST',body);
     assert.equal((await post(danilo,report(order.id,1,'ac',100))).status,403);
@@ -1833,7 +1847,7 @@ test('estorno da bucha: devolve o latão, tira o recebimento e desfaz a entrada 
 });
 
 import { getConsumo } from '../../server/consumo-view.js';
-import { releaseConsumo, saveConsumoCount } from '../../server/consumo-stock.js';
+import { releaseConsumo, saveConsumoCount, zeroConsumo } from '../../server/consumo-stock.js';
 const consumoKit=()=>({id:()=>randomBytes(16).toString('hex'),make:async(sku,description,extra={})=>(await createProduct({sku,family:'componentes',description,unit:'PÇ',itemType:'Componente',status:'active',...extra},'pcp')).id,
   item:async sku=>(await getConsumo()).items.find(entry=>entry.sku===sku),count:async(list,notes='conferido')=>{const {items}=await getConsumo();return saveConsumoCount({notes,items:list.map(([sku,quantity])=>({sku,quantity,version:items.find(entry=>entry.sku===sku)?.version}))},'pcp');}});
 test('consumo: segue o Tiny até a primeira contagem; depois o Atualizar PCP só traz o vendido',async()=>{
@@ -1915,4 +1929,29 @@ test('consumo: tubo sai na CODAN usinagem e caixa na Gravação; o estorno devol
   await count([['HR CXA 002',98]]);
   await assert.rejects(undo(order),{code:'STOCK_COUNTED'});
   assert.deepEqual(await stock(),[27,98]);
+});
+test('consumo: zerar para contagem poupa o que a hélice usa e o que já foi contado',async()=>{
+  const {make,item,count}=consumoKit(),{product}=await orderFixture();
+  await make('HR MP 001','ORING - MP');await make('HR MP 002','MOLA - MP');await make('HR MP 003','ESFERA - MP');const cola=await make('HR MP 004','COLA - MP');
+  await make('HR TA 003','TUBO ALUMÍNIO 3 x 1/16');await make('HR CXA 002','CAIXA PARDA N1',{itemType:'Caixa'});await make('HR CXA 099','CAIXA DO BULBO',{itemType:'Caixa'});await make('HR CLA 11','LATÃO SEXTAVADO 11/16');await make('CON 1','CONECTOR');
+  await addBomLine(product.id,{childProductId:cola,quantity:1,unit:'UN'},'pcp');
+  const all=[['HR MP 001',-4229],['HR MP 002',500],['HR MP 003',80],['HR MP 004',60],['HR TA 003',7],['HR CXA 002',90],['HR CXA 099',30],['HR CLA 11',12],['CON 1',15],['HE',6]];
+  await syncTinyStock(stockWorkbook(all),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'d'.repeat(32)});
+  await count([['HR MP 002',321]],'');
+  const physical=async()=>Object.fromEntries((await admin.query('SELECT i.primary_sku AS sku,s.physical_quantity::float8 AS q FROM master_items i JOIN product_stock_balances s ON s.product_id=i.id')).rows.map(row=>[row.sku,row.q]));
+  const before=await physical();
+  assert.equal((await getConsumo()).zeroable,3);
+  await assert.rejects(zeroConsumo({expected:2},'pcp'),{code:'CONSUMO_STALE'});
+  assert.deepEqual(await physical(),before);
+  assert.deepEqual(await zeroConsumo({expected:3},'pcp'),{zeroed:3});
+  assert.deepEqual(await physical(),{...before,'HR MP 001':0,'HR MP 003':0,'HR CXA 099':0});
+  const view=await getConsumo(),oring=await item('HR MP 001');
+  assert.deepEqual([view.zeroable,view.movements.length,view.movements[0].sku,oring.source,oring.stock,oring.counted_at,oring.missing],[0,2,'3 itens','sistema',0,null,null]);
+  // O saldo anterior de cada item fica na auditoria.
+  const [{payload}]=(await admin.query("SELECT payload FROM audit_log WHERE action='CONSUMO_ZERADO'")).rows;
+  assert.deepEqual((typeof payload==='string'?JSON.parse(payload):payload).map(entry=>[entry.sku,entry.previous]).sort(),[['HR CXA 099',30],['HR MP 001',-4229],['HR MP 003',80]]);
+  // Primeira contagem depois de zerar não pede motivo; o Atualizar PCP não traz o saldo antigo de volta.
+  await count([['HR MP 001',40]],'');
+  await syncTinyStock(stockWorkbook(all),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['HE',16]]),requestId:'e'.repeat(32)});
+  assert.deepEqual([(await physical())['HR MP 001'],(await physical())['HR MP 003'],(await item('HR MP 001')).counted_by],[40,0,'pcp']);
 });

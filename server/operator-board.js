@@ -7,6 +7,7 @@ import { buchaStageOf, waitingSince } from './production-stages.js';
 import { FLOW_RULE, flowPlan } from './stage-flow.js';
 import { executeHeliceOrder } from './helice-order-execution.js';
 import { OPERATOR_PROFILES } from './operator-access.js';
+import { countUncounted, listUncounted } from './consumo-stock.js';
 import { readSupplies } from './supply-analysis.js';
 import { splitSupplyLines, supplySku } from './supply-program.js';
 
@@ -118,11 +119,18 @@ function profileOf(key) {
 export async function getOperatorBoard(key) {
   const profile = profileOf(key);
   const supplies = profile.supplies ? await withConnection(async client => { const { program, orders, rows, receipts } = await readSupplies(client); return buildOperatorSupplies({ profile: key, lines: orders.lines, rows, program, receipts }); }) : null;
-  if (!profile.stages.length) return { ...buildOperatorBoard({ profile: key, stages: [], versions: new Map() }), supplies, generatedAt: new Date().toISOString() };
+  const counts = profile.counts ? await withConnection(listUncounted) : null;
+  if (!profile.stages.length) return { ...buildOperatorBoard({ profile: key, stages: [], versions: new Map() }), supplies, counts, generatedAt: new Date().toISOString() };
   // Versões lidas antes do quadro: se a OP mudar no meio, o registro é recusado e a tela recarrega.
   const orders = await withConnection(client => readHeliceOrders(client)), versions = new Map(orders.map(order => [order.id, order.version]));
   const { stages } = profile.kind === 'bucha' ? await getBuchaBoard() : await getProductionBoard();
   return { ...buildOperatorBoard({ profile: key, stages, versions, orders }), supplies, generatedAt: new Date().toISOString() };
+}
+
+// Contagem de materiais: só o perfil liberado, e só o que está aguardando a primeira contagem.
+export async function saveOperatorCounts(key, input, actor) {
+  if (!profileOf(key).counts) throw new CatalogError('A contagem não faz parte da sua operação.', 'OPERATOR_FORBIDDEN', 403);
+  return countUncounted(input, actor);
 }
 
 // Registro da própria etapa. O operador não pode passar do limite de envio (sem motivo) nem mexer em lote de outra etapa.

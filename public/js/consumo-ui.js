@@ -1,26 +1,26 @@
 "use strict";
 // Suprimentos → Materiais de consumo: saldo no sistema, contagem e histórico. Contas em server/consumo-view.js e consumo-stock.js.
-const CONSUMO_API = SUPPLY_API + '/consumo', consumoTypes = { contagem: 'Contagem', entrada: 'Entrada', baixa: 'Baixa', estorno: 'Estorno' };
+const CONSUMO_API = SUPPLY_API + '/consumo', consumoTypes = { contagem: 'Contagem', entrada: 'Entrada', baixa: 'Baixa', estorno: 'Estorno', zerado: 'Zerado' };
 const consumoUnit = unit => escapeHtml(supplyUnitName(unit) === 'mt' ? 'm' : supplyUnitName(unit));
 
 async function renderConsumo() {
-  const { items, groups, movements } = await request(CONSUMO_API);
+  const { items, groups, movements, zeroable } = await request(CONSUMO_API);
   if (document.querySelector('nav button.active')?.dataset.page !== 'consumo-suprimentos') return;
   installInfoTips();
-  const typed = new Map(), pending = item => item.source === 'tiny' || item.source === 'buchas' && item.stock === null, negative = item => item.stock !== null && item.stock < 0, short = item => item.missing > 0;
+  const typed = new Map(), waiting = item => item.source === 'sistema' && !item.counted_at, pending = item => item.source === 'tiny' || waiting(item) || item.source === 'buchas' && item.stock === null, negative = item => item.stock !== null && item.stock < 0, short = item => item.missing > 0;
   const shown = [['pending', 'Falta contar'], ['done', 'Já contados'], ['negative', 'Estoque negativo'], ['short', 'Falta para as OPs']];
   const stat = (label, count, tip, tone = '') => '<span class="lg-item' + (count ? tone : '') + '">' + label + ' <strong>' + supplyNumber(count) + '</strong>' + infoIcon(tip, label) + '</span>';
   const head = (label, tip) => '<th class="stock-number"><span class="ba-th">' + label + (tip ? infoIcon(tip, label) : '') + '</span></th>';
-  $('page-actions').innerHTML = '<button class="secondary" id="co-log">Histórico</button><button class="secondary" id="co-add">Adicionar item</button><button id="co-save" disabled>Salvar contagem</button>';
+  $('page-actions').innerHTML = (zeroable ? '<button class="secondary" id="co-zero">Zerar para contagem</button>' : '') + '<button class="secondary" id="co-log">Histórico</button><button class="secondary" id="co-add">Adicionar item</button><button id="co-save" disabled>Salvar contagem</button>';
   $('content').innerHTML = '<section class="lg-strip" aria-label="Resumo dos materiais de consumo">' + stat('Itens', items.length, 'Materiais MP, caixas, tubos de alumínio e latão, mais os que você adicionar.')
-    + stat('Falta contar', items.filter(pending).length, 'Até a primeira contagem, o saldo continua vindo do Tiny e o item não tem baixa automática.', ' lg-short')
+    + stat('Falta contar', items.filter(pending).length, 'Até a primeira contagem, o saldo continua vindo do Tiny e o item não tem baixa automática. O que foi zerado também espera a contagem.', ' lg-short')
     + stat('Negativos', items.filter(negative).length, 'Saíram mais do que o estoque registrado. Conte o item para corrigir.', ' lg-short') + stat('Falta para as OPs', items.filter(short).length, 'O estoque e o que está em pedido não cobrem as OPs em aberto.', ' lg-short') + '</section>'
     + '<section class="query-toolbar ba-toolbar sp-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="co-search" type="search" placeholder="Descrição ou SKU" autocomplete="off"></label><label>Grupo<select id="co-group">' + supplyOptions('Todos', Object.entries(groups).filter(([key]) => items.some(item => item.group === key))) + '</select></label><label>Mostrar<select id="co-show">' + supplyOptions('Todos', shown) + '</select></label><span class="ba-count" id="co-count" role="status" aria-live="polite"></span></div></section>'
     + '<div class="card table-wrap ba-table-wrap sp-table" role="region" aria-label="Materiais de consumo" tabindex="0"><table class="ba-table"><thead><tr><th>Item</th>' + head('Estoque', 'Depois da primeira contagem, o saldo é do sistema e o Atualizar PCP não mexe nele. Tubo de alumínio em metros.') + head('OPs vão usar', 'Lista de materiais das OPs de suprimentos em aberto; tubo das hélices até a CODAN usinagem e caixa de toda hélice em aberto.') + head('Em pedido') + head('Falta') + '<th>Controle</th>' + head('Contagem', 'Digite o que foi contado e clique em Salvar contagem. Zero é uma contagem válida.') + '</tr></thead><tbody id="co-rows"></tbody></table></div><button type="button" class="secondary sp-more" id="co-more" hidden>Mostrar mais</button>';
   let limit = SUPPLY_PAGE;
   const bySku = new Map(items.map(item => [item.sku, item]));
   const control = item => item.source === 'buchas' ? '<button type="button" class="lg-link" data-buchas>Análise de Buchas</button>'
-    : item.source === 'tiny' ? '<span class="badge warn">Contar</span>' : 'Sistema<small>' + supplyMoment(item.counted_at) + ' · <button type="button" class="lg-link" data-release="' + escapeHtml(item.id) + '" aria-label="Voltar ' + escapeHtml(item.description) + ' ao Tiny">voltar ao Tiny</button></small>';
+    : item.source === 'tiny' ? '<span class="badge warn">Contar</span>' : (waiting(item) ? '<span class="badge warn">Contar</span><small>zerado · ' : 'Sistema<small>' + supplyMoment(item.counted_at) + ' · ') + '<button type="button" class="lg-link" data-release="' + escapeHtml(item.id) + '" aria-label="Voltar ' + escapeHtml(item.description) + ' ao Tiny">voltar ao Tiny</button></small>';
   const paint = () => {
     const words = supplyWords($('co-search').value), group = $('co-group').value, test = { pending, done: item => !pending(item), negative, short }[$('co-show').value] ?? (() => true);
     const found = items.filter(item => (!group || item.group === group) && test(item) && supplyMatch(item, words)), cell = (content, tone = '') => '<td class="stock-number' + tone + '">' + content + '</td>';
@@ -46,9 +46,9 @@ async function renderConsumo() {
     if (item) supplyModal('Voltar ao controle do Tiny?', '<p><strong>' + escapeHtml(item.description) + '</strong></p><p>O próximo Atualizar PCP troca o saldo pelo do Tiny, e o item deixa de ter baixa automática. O histórico continua aqui.</p>', async () => { await request(CONSUMO_API + '/release', { method: 'POST', body: JSON.stringify({ productId: item.id }) }); return 'Item devolvido ao Tiny.'; }, { label: 'Voltar ao Tiny' });
   };
   $('co-save').onclick = () => {
-    const list = [...typed].map(([sku, quantity]) => ({ sku, quantity, version: bySku.get(sku).version })), again = list.filter(entry => bySku.get(entry.sku).source === 'sistema').length;
+    const list = [...typed].map(([sku, quantity]) => ({ sku, quantity, version: bySku.get(sku).version })), again = list.filter(entry => bySku.get(entry.sku).counted_at).length, first = list.some(entry => bySku.get(entry.sku).source === 'tiny');
     if (list.some(entry => !(entry.quantity >= 0))) return notify('Confira as contagens: informe zero ou mais.', true);
-    supplyModal('Salvar contagem', '<p><strong>' + supplyNumber(list.length) + (list.length === 1 ? ' item' : ' itens') + '</strong> passam a ter o saldo contado agora. ' + (list.length > again ? 'Os contados pela primeira vez deixam de seguir o Tiny.' : '') + '</p><label>' + (again ? 'Motivo do ajuste' : 'Observação (opcional)') + '<input id="co-notes" maxlength="300" autocomplete="off"' + (again ? ' required minlength="3"' : '') + '></label>', async () => {
+    supplyModal('Salvar contagem', '<p><strong>' + supplyNumber(list.length) + (list.length === 1 ? ' item' : ' itens') + '</strong> passam a ter o saldo contado agora. ' + (first ? 'Os contados pela primeira vez deixam de seguir o Tiny.' : '') + '</p><label>' + (again ? 'Motivo do ajuste' : 'Observação (opcional)') + '<input id="co-notes" maxlength="300" autocomplete="off"' + (again ? ' required minlength="3"' : '') + '></label>', async () => {
       if (!$('co-notes').reportValidity()) throw new Error('Informe o motivo do ajuste.');
       const { counted } = await request(CONSUMO_API + '/count', { method: 'PUT', body: JSON.stringify({ notes: $('co-notes').value, items: list }) });
       return counted === 1 ? 'Contagem salva.' : supplyNumber(counted) + ' contagens salvas.';
@@ -61,8 +61,12 @@ async function renderConsumo() {
     await request(CONSUMO_API + '/count', { method: 'PUT', body: JSON.stringify({ items: [{ sku, quantity }] }) });
     return 'Item adicionado.';
   });
+  if ($('co-zero')) $('co-zero').onclick = () => supplyModal('Zerar para contagem', '<p><strong>' + supplyNumber(zeroable) + (zeroable === 1 ? ' material' : ' materiais') + '</strong> ficam com estoque zero até serem contados. O acesso da Sheila passa a mostrar a lista para contar.</p><p>Não mudam: tubo de alumínio, latão, bucha, bruto, o que a hélice usa e o que já foi contado aqui.</p>', async () => {
+    const { zeroed } = await request(CONSUMO_API + '/zero', { method: 'POST', body: JSON.stringify({ expected: zeroable }) });
+    return supplyNumber(zeroed) + (zeroed === 1 ? ' material zerado.' : ' materiais zerados.');
+  }, { label: 'Zerar' });
   $('co-log').onclick = () => {
-    openModal('Histórico', 'MATERIAIS DE CONSUMO', movements.length ? '<p>Últimas ' + supplyNumber(movements.length) + ' movimentações.</p><div class="table-wrap sp-confirm"><table class="ba-table"><thead><tr><th>Quando</th><th>Item</th><th class="stock-number">Quantidade</th><th class="stock-number">Saldo</th></tr></thead><tbody>' + movements.map(entry => '<tr><td>' + supplyMoment(entry.at) + '<small>' + escapeHtml(entry.actor) + '</small></td><td>' + escapeHtml(entry.sku) + '<small>' + consumoTypes[entry.type] + [entry.reference, entry.notes === consumoTypes[entry.type] ? '' : entry.notes].filter(Boolean).map(text => ' · ' + escapeHtml(text)).join('') + '</small></td><td class="stock-number">' + (entry.quantity > 0 ? '+' : '') + supplyAmount(entry.quantity) + ' ' + consumoUnit(entry.unit) + '</td><td class="stock-number">' + supplyAmount(entry.current) + '</td></tr>').join('') + '</tbody></table></div>' : '<p>Nenhuma movimentação ainda.</p>', () => {});
+    openModal('Histórico', 'MATERIAIS DE CONSUMO', movements.length ? '<p>Últimas ' + supplyNumber(movements.length) + ' movimentações.</p><div class="table-wrap sp-confirm"><table class="ba-table"><thead><tr><th>Quando</th><th>Item</th><th class="stock-number">Quantidade</th><th class="stock-number">Saldo</th></tr></thead><tbody>' + movements.map(entry => '<tr><td>' + supplyMoment(entry.at) + '<small>' + escapeHtml(entry.actor) + '</small></td><td>' + escapeHtml(entry.sku) + '<small>' + consumoTypes[entry.type] + [entry.reference, entry.notes === consumoTypes[entry.type] ? '' : entry.notes].filter(Boolean).map(text => ' · ' + escapeHtml(text)).join('') + '</small></td><td class="stock-number">' + (entry.quantity === null ? '—' : (entry.quantity > 0 ? '+' : '') + supplyAmount(entry.quantity) + ' ' + consumoUnit(entry.unit)) + '</td><td class="stock-number">' + supplyAmount(entry.current) + '</td></tr>').join('') + '</tbody></table></div>' : '<p>Nenhuma movimentação ainda.</p>', () => {});
     $('modal-save').classList.add('hidden');
     $('modal').addEventListener('close', () => $('modal-save').classList.remove('hidden'), { once: true });
   };

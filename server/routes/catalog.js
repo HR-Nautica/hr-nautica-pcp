@@ -6,7 +6,7 @@ import { saveCapacity } from '../production-forecast.js';
 import { saveBrutoSettings } from '../bruto-settings.js';
 import { getBuchaAnalysis, importBuchaStart, loadBuchaPlanilha, openBuchaOrder, registerBuchaModels, saveBuchaInventory, saveBuchaSettings } from '../bucha-analysis.js';
 import { adjustLataoStock } from '../latao-stock.js';
-import { releaseConsumo, saveConsumoCount } from '../consumo-stock.js';
+import { releaseConsumo, saveConsumoCount, zeroConsumo } from '../consumo-stock.js';
 import { getConsumo } from '../consumo-view.js';
 import { getSupplyMaterials, saveBomConsumption } from '../supply-materials.js';
 import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply-analysis.js';
@@ -132,7 +132,7 @@ router.get('/analysis/suprimentos/consumo', async (_req, res, next) => {
 router.post('/analysis/suprimentos/materials', async (req, res, next) => {
   try { res.json({ ok: true, seenAt: await captureSeenAt(), ...await getSupplyMaterials(req.body) }); } catch (error) { reply(error, res, next); }
 });
-for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['put', 'consumo/count', saveConsumoCount], ['post', 'consumo/release', releaseConsumo], ['post', 'orders', (input, user) => sendSupplyOrder(requireSeenAt(input), user)], ['post', 'orders/receive', receiveSupplyItem], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
+for (const [method, path, action] of [['put', 'materials/consumption', saveBomConsumption], ['put', 'consumo/count', saveConsumoCount], ['post', 'consumo/release', releaseConsumo], ['post', 'consumo/zero', zeroConsumo], ['post', 'orders', (input, user) => sendSupplyOrder(requireSeenAt(input), user)], ['post', 'orders/receive', receiveSupplyItem], ['put', 'months', saveSupplyMonths], ['put', 'secondary', saveSupplySecondary]]) {
   router[method]('/analysis/suprimentos/' + path, async (req, res, next) => {
     try { res.json({ ok: true, ...await action(req.body, actor(req)) }); } catch (error) { reply(error, res, next); }
   });

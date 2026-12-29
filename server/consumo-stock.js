@@ -3,7 +3,7 @@ import { CatalogError } from './product-catalog.js';
 import { HELICE_LINE_TYPES, supplySku } from './supply-program.js';
 import { BOM_QUERY, buildBomGraph, unitFactor } from './supply-bom.js';
 import { moveLatao, readLataoStock, roundMeters } from './latao-stock.js';
-import { RING_ALLOWANCE_MM, readHeliceMaterials } from './helice-materials.js';
+import { RING_ALLOWANCE_MM, heliceMaterialSkus, readHeliceMaterials } from './helice-materials.js';
 import { HELICE_FIRST_STAGE } from './production-stages.js';
 
 // Materiais de consumo com o saldo no sistema, e não no Tiny (decisão do responsável em 29/12/2026): materiais "MP", caixas, tubos de
@@ -14,7 +14,7 @@ export const CONSUMO_KEY = 'hrn_consumo_v1';
 export const CONSUMO_GROUPS = Object.freeze({ material: 'Material (MP)', caixa: 'Caixa', tubo: 'Tubo de alumínio', latao: 'Latão', outro: 'Outro' });
 const LOCK = "SELECT pg_advisory_xact_lock(hashtext('consumo-stock-v1'))", MASTER = 'LOCK TABLE public.master_items IN SHARE ROW EXCLUSIVE MODE';
 const MAX_MOVEMENTS = 1000;
-const ACTIONS = { contagem: 'CONSUMO_CONTAGEM', entrada: 'CONSUMO_ENTRADA', baixa: 'CONSUMO_BAIXA', estorno: 'CONSUMO_ESTORNO', tiny: 'CONSUMO_TINY' };
+const ACTIONS = { contagem: 'CONSUMO_CONTAGEM', entrada: 'CONSUMO_ENTRADA', baixa: 'CONSUMO_BAIXA', estorno: 'CONSUMO_ESTORNO', zerado: 'CONSUMO_ZERADO', tiny: 'CONSUMO_TINY' };
 export const roundConsumo = value => Math.round(Number(value) * 1e4) / 1e4;
 
 export function consumableGroup({ primary_sku, description, item_type }) {
@@ -55,7 +55,7 @@ export function applyControl(items, control) {
   for (const item of items) {
     const entry = control.items[item.id], brass = control.latao.get(supplySku(item.primary_sku));
     if ((brass?.meters ?? null) !== null) Object.assign(item, { physical_quantity: brass.meters, source_position_at: null, unit: 'M', controlled: true, brass: true });
-    else if (entry) Object.assign(item, { unit: entry.unit, controlled: true });
+    else if (entry) Object.assign(item, { unit: entry.unit, controlled: true, uncounted: !entry.counted_at });
     else continue;
     item.stock_authority = 'erp';
     item.expected_outgoing_quantity ??= 0;
@@ -65,7 +65,7 @@ export function applyControl(items, control) {
 
 // changes: [{ product_id, delta }] ou [{ product_id, set }]. Só movimenta item já controlado; o saldo pode ficar negativo, porque a
 // peça já foi montada, e a contagem mostra a diferença. Sempre dentro de uma transação que já bloqueou o cadastro.
-async function move(client, state, changes, { type, actor, reference = null, notes = '' }) {
+async function move(client, state, changes, { type, actor, reference = null, notes = '', summary = null }) {
   const at = new Date().toISOString(), moved = [];
   for (const change of changes.filter(entry => state.items[entry.product_id]).sort((a, b) => a.product_id.localeCompare(b.product_id))) {
     const { unit } = state.items[change.product_id];
@@ -78,7 +78,8 @@ async function move(client, state, changes, { type, actor, reference = null, not
     moved.push({ type, product_id: change.product_id, sku, unit, quantity: roundConsumo(current - (previous ?? 0)), previous, current, reference, notes, actor, at });
   }
   if (!moved.length) return moved;
-  state.movements = [...moved.toReversed(), ...state.movements];
+  // Zerar centenas de itens ocupa uma linha no histórico; o saldo anterior de cada um fica no audit_log.
+  state.movements = [...(summary ? [{ type, sku: summary, unit: null, quantity: null, previous: null, current: 0, reference, notes, actor, at }] : moved.toReversed()), ...state.movements];
   await saveState(client, state, type, moved, actor);
   return moved;
 }
@@ -116,13 +117,45 @@ export async function saveConsumoCount(input, actor) {
       if (HELICE_LINE_TYPES.includes(product.item_type)) throw new CatalogError(`${product.primary_sku}: hélices, brutos e buchas têm a própria tela de estoque.`);
       if (control.latao.has(sku)) throw new CatalogError(`${product.primary_sku}: conte este latão em Análise → Buchas, em metros.`);
       if (version !== undefined && Number(product.stock_version ?? 0) !== version) throw new CatalogError(`${product.description}: o saldo mudou. Recarregue a tela antes de salvar.`, 'CONSUMO_STALE', 409);
-      if (control.items[product.id] && notes.length < 3) throw new CatalogError('Informe o motivo do ajuste, com pelo menos 3 letras.');
+      if (control.items[product.id]?.counted_at && notes.length < 3) throw new CatalogError('Informe o motivo do ajuste, com pelo menos 3 letras.');
+      if (input.onlyUncounted === true && (!control.items[product.id] || control.items[product.id].counted_at)) throw new CatalogError(`${product.description}: já foi contado. Para corrigir, fale com a HR.`, 'CONSUMO_STALE', 409);
       const unit = control.items[product.id]?.unit ?? (consumableGroup(product) === 'tubo' ? 'M' : units[sku] ?? product.unit ?? 'UN');
       counts.push({ product_id: product.id, sku: product.primary_sku, unit, quantity });
     }
     return { counted: (await applyCounts(client, counts, { actor, notes: notes || 'Contagem' })).length };
   });
 }
+
+// ---------- Zerar para contagem ----------
+// Decisão do responsável em 29/12/2026: o que a hélice usa não muda; os outros materiais ficam com zero até serem contados.
+// Nunca zera o que já foi contado aqui. O item zerado segue como "a contar" (counted_at nulo): a falta dele não é calculada.
+export async function readZeroable(client, control) {
+  const skus = await heliceMaterialSkus(client);
+  const parts = new Set((await client.query("SELECT DISTINCT b.child_product_id AS id FROM public.product_bom_lines b JOIN public.master_items p ON p.id=b.parent_product_id WHERE p.item_type=ANY($1::text[]) AND b.link_status<>'inactive'", [HELICE_LINE_TYPES])).rows.map(row => row.id));
+  return (await client.query(PRODUCTS + " WHERE i.status='active' ORDER BY i.primary_sku")).rows.filter(item => ['material', 'caixa'].includes(consumableGroup(item)) && !control.items[item.id] && !control.latao.has(item.code) && !skus.has(item.code) && !parts.has(item.id));
+}
+export async function zeroConsumo(input, actor) {
+  validActor(actor);
+  return transaction(async client => {
+    await client.query(MASTER);
+    await client.query(LOCK);
+    const items = await readZeroable(client, await readControl(client)), units = await tinyUnits(client);
+    if (!items.length || items.length !== input?.expected) throw new CatalogError('A lista de materiais mudou. Recarregue a tela antes de zerar.', 'CONSUMO_STALE', 409);
+    const state = await readState(client), at = new Date().toISOString();
+    for (const item of items) state.items[item.id] = { sku: item.primary_sku, unit: units[item.code] ?? item.unit ?? 'UN', enabled_at: at, counted_at: null, counted_by: null };
+    await move(client, state, items.map(item => ({ product_id: item.id, set: 0 })), { type: 'zerado', actor, notes: 'Aguardando contagem', summary: `${items.length} ${items.length === 1 ? 'item' : 'itens'}` });
+    return { zeroed: items.length };
+  });
+}
+
+// Contagem pelo acesso da operação (Sheila): só os itens zerados e ainda não contados, sem mostrar saldo.
+export async function listUncounted(client) {
+  const { items } = await readControl(client), waiting = Object.keys(items).filter(id => !items[id].counted_at);
+  if (!waiting.length) return [];
+  return (await client.query("SELECT id,primary_sku AS sku,description FROM public.master_items WHERE id=ANY($1::uuid[]) AND status='active'", [waiting])).rows
+    .map(({ id, sku, description }) => ({ sku, description, unit: items[id].unit })).sort((a, b) => a.description.localeCompare(b.description, 'pt-BR'));
+}
+export const countUncounted = (input, actor) => saveConsumoCount({ items: Array.isArray(input?.items) ? input.items.map(entry => ({ sku: entry?.sku, quantity: entry?.quantity })) : [], notes: 'Contagem', onlyUncounted: true }, actor);
 
 // O item volta a receber o saldo do Tiny no próximo Atualizar PCP. O histórico continua.
 export async function releaseConsumo(input, actor) {
