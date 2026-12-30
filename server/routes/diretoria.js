@@ -17,7 +17,7 @@ diretoriaRouter.get('/', run(getDiretoria));
 diretoriaRouter.get('/access', run(getDiretoriaAccess));
 diretoriaRouter.get('/custos', run(async actor => { await requireOwner(actor); return getCostSheets(); }));
 for (const preview of [true, false]) {
-  diretoriaRouter.post(preview ? '/custos/preview' : '/custos', run(async (actor, req) => { await requireOwner(actor); const { buffer, fileName, expectedPlan } = fileBody(req); return importCostSheet(buffer, { actor, fileName, preview, month: req.body.month, expectedPlan }); }));
+  diretoriaRouter.post(preview ? '/custos/preview' : '/custos', run(async (actor, req) => { await requireOwner(actor); const { buffer, fileName, expectedPlan } = fileBody(req); return importCostSheet(buffer, { actor, fileName, preview, month: req.body.month, aluminum: req.body.aluminum, expectedPlan }); }));
 }
 diretoriaRouter.post('/claim', run(claimDiretoria));
 diretoriaRouter.post('/release', run(releaseDiretoria));

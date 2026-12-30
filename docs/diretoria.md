@@ -28,7 +28,10 @@ Pedido do responsável em 30/12/2026: guardar os custos da planilha que ele usa 
 
 - **Envio**: Diretoria → **Custos** → **Enviar planilha**. O sistema mostra o que muda antes de gravar. O mês vem da data no nome do arquivo e pode ser trocado.
 - **O que é lido**: só as abas `vis>fin.ATUAL` (Valor unitário), `custos+Helices` (Custo) e, se existir, `Visão Financeira do Estoque` (Valor unitário). O arquivo não fica guardado.
-- **Hélice tem dois custos** (regra do responsável): bruta, só o alumínio, na `custos+Helices`; pronta, no estoque, o da `vis>fin.ATUAL`, que já inclui o alumínio, a bucha, a caixa e a pintura. O da bruta aparece na coluna **Só o bruto** e nunca vale para a hélice pronta.
-- **Outros itens**: coquilhas, buchas e o que mais tiver custo na `custos+Helices` usam essa aba, como o Resumo SKU da planilha; o resto usa a `vis>fin.ATUAL`. Item com estoque negativo não aparece nela e usa a `Visão Financeira do Estoque`. As coquilhas só têm custo na `custos+Helices`.
+- **Hélice pronta**, no estoque: o custo da `vis>fin.ATUAL`, que já inclui o alumínio, a bucha, a caixa e a pintura.
+- **Bruto fundido aqui** (coquilhas e INJETADA): alumínio pago por kg × peso. O preço é informado em cada envio e fica guardado com o mês; o peso é o de **Pesos por peça**. O custo da coquilha na planilha não é usado, e coquilha sem peso fica sem custo.
+- **Bruto NR**: comprado pronto; vale o custo da linha da hélice na `custos+Helices`. **Hélice inox** também é comprada pronta e não tem bruto.
+- A coluna **Só o bruto** mostra o custo do bruto de cada hélice, pela ligação do cadastro. Ele nunca vale para a hélice pronta.
+- **Outros itens**: buchas e o que mais tiver custo na `custos+Helices` usam essa aba, como o Resumo SKU da planilha; o resto usa a `vis>fin.ATUAL`. Item com estoque negativo não aparece nela e usa a `Visão Financeira do Estoque`.
 - **Histórico**: cada mês fica em `hrn_custos_balanco_AAAA_MM`; vale o mais recente. Enviar o mesmo mês de novo substitui. Cada envio vai para o `audit_log` (`CUSTO_BALANCO`), sem os valores.
 - Os custos só saem pela API da Diretoria. Nenhuma conta de compra ou produção usa custo.

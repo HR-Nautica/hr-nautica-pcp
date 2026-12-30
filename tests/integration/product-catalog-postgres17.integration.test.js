@@ -2083,7 +2083,8 @@ test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny 
   const count=async()=>(await admin.query("SELECT count(*)::int AS n FROM app_state WHERE key LIKE 'hrn_custos_balanco%'")).rows[0].n;
   const plan=await importCostSheet(file,who);
   assert.deepEqual([plan.month,plan.items,plan.raw,plan.changed,plan.changes[0].before,plan.changes[0].after,plan.without.map(item=>item.sku),plan.unknown.map(item=>item.sku),await count()],['2026-11',2,0,1,10,12,['ZERO'],['FORA'],0]);
-  const save=(buffer,month,expectedPlan)=>importCostSheet(buffer,{...who,preview:false,month,expectedPlan});
+  const save=(buffer,month,expectedPlan,aluminum=10)=>importCostSheet(buffer,{...who,preview:false,month,aluminum,expectedPlan});
+  await assert.rejects(save(file,'2026-11',plan.planToken,null),/alumínio/);
   await assert.rejects(save(file,'2999-01',plan.planToken),/mês/);await assert.rejects(save(file,'2026-11','x'),{code:'COST_SHEET_STALE'});
   assert.deepEqual(await save(file,'2026-11',plan.planToken),{month:'2026-11',items:2});
   await assert.rejects(save(file,'2026-11',plan.planToken),{code:'COST_SHEET_STALE'});
@@ -2094,11 +2095,19 @@ test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny 
   await save(old,'2026-10',(await importCostSheet(old,who)).planToken);
   assert.deepEqual((await view())['CON 1'],[12,'helices',8,10]);
   assert.deepEqual((await getCostSheets()).months.map(item=>[item.month,item.items,item.total]),[['2026-11',2,67],['2026-10',1,8]]);
+  // Coquilha pelo peso; NR pela linha da hélice.
+  for(const [sku,itemType]of[['COQUILHA 22','Hélice bruta'],['NR 22','Hélice bruta'],['H 22','Hélice usinada'],['H NR','Hélice usinada']])await createProduct({sku,family:'helices',description:itemType==='Hélice bruta'?'Bruto '+sku:'HÉLICE '+sku,unit:'UN',itemType,status:'active'},'ana');
+  for(const [parent,child]of[['H 22','COQUILHA 22'],['H NR','NR 22']])await admin.query("INSERT INTO product_bom_lines(parent_product_id,child_product_id,quantity,unit,link_status,source_line_id,source_payload,created_by,updated_by) SELECT p.id,c.id,NULL,NULL,'pending',$3,'{}','ana','ana' FROM master_items p,master_items c WHERE p.primary_sku=$1 AND c.primary_sku=$2",[parent,child,'custo:'+parent]);
+  const third=costSheet({general:[['CON 1','ITEM',1,8],['H 22','HÉLICE H 22',1,90],['H NR','HÉLICE H NR',1,95]],helices:[['H 22','HÉLICE H 22',70],['H NR','HÉLICE H NR',66],['COQUILHA 22','COQUILHA 22',55]]});
+  const next=await importCostSheet(third,who);assert.equal(next.aluminum,10);
+  await save(third,'2026-11',next.planToken,20);
+  const bySku=Object.fromEntries((await getCostSheets()).items.map(item=>[item.sku,[item.cost,item.source,item.raw]]));
+  assert.deepEqual([bySku['COQUILHA 22'],bySku['H 22'],bySku['H NR']],[[60,'aluminio',null],[90,'geral',60],[95,'geral',66]]);
   await claimDiretoria('ana');
   assert.equal((await getDiretoria('ana')).costs.month,'2026-11');
   await requireOwner('ana');await assert.rejects(requireOwner('beto'),{status:403});
   await releaseDiretoria('ana');
-  assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='CUSTO_BALANCO'")).rows[0].n,2);
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='CUSTO_BALANCO'")).rows[0].n,3);
 });
 
 import {config as serverConfig} from '../../server/config.js';
