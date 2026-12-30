@@ -15,9 +15,19 @@ Pedido do responsável: uma aba só do diretor, com faltas e o motivo, giro, acu
 | **Motivo** (regra do responsável) | Venda de 30 dias maior que 2 × a média do mês: **vendeu acima da cobertura**, está ok. Fora disso, **atraso** se o que falta já está em pedido ou em produção, ou **planejamento** se não está. |
 | **Venda de 30 dias** | Pelas planilhas do Atualizar PCP: pedidos novos + o que saiu do estoque, somando de volta as entradas lançadas no Tiny. Entrada que não passou pelo ERP esconde parte da venda. |
 | **Ruptura** | Itens com média de saída e estoque livre zero ou menos ÷ itens com média de saída e saldo conhecido. |
-| **Giro** | Saída de 12 meses ÷ estoque, os dois a custo médio. No total, a saída é só a dos itens de venda; nas famílias, é o consumo de cada uma. |
+| **Giro** | Saída de 12 meses ÷ estoque, os dois pelo custo do item. No total, a saída é só a dos itens de venda; nas famílias, é o consumo de cada uma. |
 | **Acuracidade** | Itens em que a última contagem (até 12 meses) foi igual ao saldo ÷ itens contados. Ficam de fora a primeira contagem, a que vem depois de zerar e o latão das buchas. |
-| **Curva ABC** | Por média do mês × custo médio: A até 80%, B até 95%, C o resto. Itens de venda e insumos têm curvas separadas. |
+| **Curva ABC** | Por média do mês × custo: A até 80%, B até 95%, C o resto. Itens de venda e insumos têm curvas separadas. |
 
-- **Custo médio**: coluna do Tiny, guardada em `hrn_custos_v1` a cada Atualizar PCP. Sem custo, o item não entra em valor, giro nem curva ABC.
+- **Custo**: o da planilha do balanço (abaixo). O que não está nela usa o custo médio do Tiny, guardado em `hrn_custos_v1` a cada Atualizar PCP. Sem custo, o item não entra em valor, giro nem curva ABC.
 - **Contagem de buchas**: a que bate com o saldo também fica registrada (`BUCHA_COUNT_OK`), sem mudar o estoque.
+
+## Custos da planilha do balanço
+
+Pedido do responsável em 30/12/2026: guardar os custos da planilha que ele usa todo mês no balanço patrimonial. Código em `server/cost-sheet.js`.
+
+- **Envio**: Diretoria → **Custos** → **Enviar planilha**. O sistema mostra o que muda antes de gravar. O mês vem da data no nome do arquivo e pode ser trocado.
+- **O que é lido**: só as abas `vis>fin.ATUAL` (Valor unitário) e `custos+Helices` (Custo). O arquivo não fica guardado.
+- **Qual custo vale**: item com custo na `custos+Helices` usa esse custo (decisão do responsável para hélices e buchas); os outros usam a `vis>fin.ATUAL`. As coquilhas só têm custo na `custos+Helices`.
+- **Histórico**: cada mês fica em `hrn_custos_balanco_AAAA_MM`; vale o mais recente. Enviar o mesmo mês de novo substitui. Cada envio vai para o `audit_log` (`CUSTO_BALANCO`), sem os valores.
+- Os custos só saem pela API da Diretoria. Nenhuma conta de compra ou produção usa custo.
