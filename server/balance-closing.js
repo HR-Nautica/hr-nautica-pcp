@@ -1,0 +1,105 @@
+import XLSX from 'xlsx';
+import { transaction, withConnection } from './database.js';
+import { CatalogError } from './product-catalog.js';
+
+// Resumo do estoque por categoria para o balanço patrimonial (pedido do responsável em 30/12/2026): valor, itens e % de cada categoria no início do mês.
+// Um fechamento por mês. A planilha do balanço, quando enviada, é o fechamento do mês dela. Sem ela, o primeiro Atualizar PCP do mês fecha sozinho:
+// estoque do Tiny × valor unitário e categoria da última planilha. Item novo usa o custo médio do Tiny e a categoria da regra abaixo.
+export const CLOSING_PREFIX = 'hrn_custos_fechamento_', POSITION_KEY = 'hrn_custos_posicao_v1', BOOK_KEY = 'hrn_custos_categorias_v1';
+export const CATEGORIES = Object.freeze({ EM: 'Embalagem', IMOBILIZADO: 'Máquinas, moldes e ferramentas', MP: 'Matéria-prima e semiacabado', OK: 'Produto para venda' });
+const round = value => Math.round(value * 100) / 100, keyOf = month => CLOSING_PREFIX + month.replace('-', '_');
+export const monthOf = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(new Date(at)).slice(0, 7);
+
+// Regra tirada da planilha de 01/12/2026: acerta 1.878 dos 1.882 itens. Só vale para item que ainda não tem categoria na planilha.
+export function categoryOf(sku, description) {
+  const text = String(description ?? '').trim().toUpperCase();
+  if (/^HR0{3,}\d+$/.test(sku)) return 'IMOBILIZADO';
+  if (/^(HR|GG) (CXA|CAT)\b/.test(sku)) return 'EM';
+  if (/-\s*MP$/.test(text) || /\bMP\b/.test(sku) || /^(HR BH |B |NR \d|COQUILHA |INJETADA$)/.test(sku) || /^H[ÉE]LICE (BRUTA|COQUILHADA)/.test(text)
+    || /^(ALUM[ÍI]NIO|ANEL ALUM|BARRA DE|LAT[ÃA]O|TUBO ALUM|TUBO REDONDO ALUM)/.test(text)) return 'MP';
+  return 'OK';
+}
+
+// Linhas do fechamento: [sku, descrição, quantidade, valor unitário, valor total, categoria, marca]. marca: 'nova' = categoria pela regra.
+// Estoque zero ou negativo fica fora, como na planilha.
+export function rowsFromStock(stock, book = {}, costs = {}) {
+  return Object.entries(stock).filter(([, [quantity]]) => quantity > 0).map(([sku, [quantity, description]]) => {
+    const known = book[sku], unit = known?.[0] > 0 ? known[0] : costs[sku]?.cost ?? 0;
+    return [sku, description, quantity, unit, round(quantity * unit), known?.[1] ?? categoryOf(sku, description), known?.[1] ? null : 'nova'];
+  });
+}
+export function summarize(rows) {
+  const groups = new Map(Object.keys(CATEGORIES).map(name => [name, { name, value: 0, items: 0 }]));
+  for (const [, , , , value, category] of rows) { const group = groups.get(category) ?? { name: category, value: 0, items: 0 }; group.value += value; group.items++; groups.set(category, group); }
+  const total = rows.reduce((sum, row) => sum + row[4], 0);
+  return { categories: [...groups.values()].map(group => ({ ...group, value: round(group.value), share: total ? group.value / total : 0 })), total: round(total), items: rows.length };
+}
+
+const read = async (client, key) => { const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [key])).rows[0]; return row ? JSON.parse(row.value) : null; };
+const save = async (client, key, value) => (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [key, JSON.stringify(value)])).rows[0].version;
+const LOCK = "SELECT pg_advisory_xact_lock(hashtext('balanco-fechamento-v1'))";
+async function saveClosing(client, month, { rows, at, source, fileName }, actor) {
+  const key = keyOf(month), version = await save(client, key, { month, at, source, file_name: fileName, updated_by: actor, updated_at: new Date().toISOString(), rows });
+  await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [key, 'BALANCO_FECHA', version, JSON.stringify({ month, source, file_name: fileName, items: rows.length }), actor]);
+}
+const costsOf = async client => (await read(client, 'hrn_custos_v1'))?.items ?? {};
+
+// Fecha o mês da última posição do Tiny, se ele ainda não tiver fechamento. Antes da primeira planilha não há valor unitário nem categoria: nada é fechado.
+async function closeMissing(client, actor) {
+  const position = await read(client, POSITION_KEY), book = await read(client, BOOK_KEY);
+  if (!position || !book) return;
+  const month = monthOf(position.at);
+  if (month < book.month || await read(client, keyOf(month))) return;
+  await saveClosing(client, month, { rows: rowsFromStock(position.stock, book.items, await costsOf(client)), at: position.at, source: 'tiny', fileName: position.file_name }, actor);
+}
+
+// Chamado na confirmação da planilha do balanço. book: { SKU: [valor unitário, categoria] }; item que saiu da planilha mantém o último.
+export async function saveSheetClosing(client, month, { rows, book, fileName }, actor) {
+  await client.query(LOCK);
+  const saved = await read(client, BOOK_KEY);
+  // Planilha de mês antigo não troca os valores de uma mais nova.
+  if (!saved || month >= saved.month) await save(client, BOOK_KEY, { month, items: { ...saved?.items, ...book } });
+  await saveClosing(client, month, { rows, at: null, source: 'planilha', fileName }, actor);
+  await closeMissing(client, actor);
+}
+// Chamado a cada Atualizar PCP: guarda a posição do Tiny e fecha o mês, se ele ainda não tiver fechamento. stock: { SKU: [quantidade, descrição] }.
+export async function recordPosition(client, stock, { fileName, at }, actor) {
+  await client.query(LOCK);
+  const last = await read(client, POSITION_KEY);
+  if (last && new Date(last.at) > new Date(at)) return;
+  await save(client, POSITION_KEY, { at, file_name: fileName, stock });
+  await closeMissing(client, actor);
+}
+// Troca o fechamento do mês da última posição do Tiny por ela.
+export const redoClosing = actor => transaction(async client => {
+  await client.query(LOCK);
+  const position = await read(client, POSITION_KEY);
+  if (!position) throw new CatalogError('Envie as planilhas em Atualizar PCP antes de refazer o fechamento.', 'BALANCE_NO_POSITION', 409);
+  const month = monthOf(position.at);
+  await saveClosing(client, month, { rows: rowsFromStock(position.stock, (await read(client, BOOK_KEY))?.items, await costsOf(client)), at: position.at, source: 'tiny', fileName: position.file_name }, actor);
+  return { month };
+});
+
+const view = ({ month, at, source, file_name, updated_at, rows }) => {
+  const item = ([sku, description, quantity, unit, value, category]) => ({ sku, description, quantity, unit, value, category });
+  return { month, at, source, fileName: file_name, updatedAt: updated_at, ...summarize(rows), guessed: rows.filter(row => row[6] === 'nova').map(item), without: rows.filter(row => !(row[3] > 0) && row[5] !== 'IMOBILIZADO').map(item) };
+};
+export const getBalance = () => withConnection(async client => {
+  const closings = (await client.query('SELECT value FROM public.app_state WHERE left(key,length($1))=$1 ORDER BY key DESC', [CLOSING_PREFIX])).rows.map(row => view(JSON.parse(row.value))), position = await read(client, POSITION_KEY);
+  const today = position && summarize(rowsFromStock(position.stock, (await read(client, BOOK_KEY))?.items, await costsOf(client)));
+  return { names: CATEGORIES, closings, position: position && { at: position.at, month: monthOf(position.at), total: today.total } };
+});
+
+export const exportBalance = month => withConnection(async client => {
+  const closing = /^20\d{2}-\d{2}$/.test(String(month)) ? await read(client, keyOf(month)) : null;
+  if (!closing) throw new CatalogError('Este mês ainda não tem fechamento.', 'BALANCE_NOT_FOUND', 404);
+  const { categories, total, items } = summarize(closing.rows), book = XLSX.utils.book_new(), money = '#,##0.00', percent = '0.0%';
+  const top = XLSX.utils.aoa_to_sheet([['Categoria', 'Valor total (R$)', 'Qtd. itens (SKUs)', '% do total'], ...categories.map(row => [row.name, row.value, row.items, row.share]), [], ['TOTAL', total, items, total ? 1 : 0]]);
+  for (const [cell, value] of Object.entries(top)) if (value?.t === 'n') { if (cell[0] === 'B') value.z = money; if (cell[0] === 'D') value.z = percent; }
+  top['!cols'] = [16, 18, 18, 12].map(wch => ({ wch }));
+  // Texto vindo de cadastro entra sempre como texto, nunca como fórmula.
+  const list = XLSX.utils.aoa_to_sheet([['Código (SKU)', 'Produto', 'Quantidade', 'Valor unitário', 'Valor total', 'Categoria'], ...closing.rows.map(row => row.slice(0, 6))]);
+  list['!cols'] = [20, 60, 12, 14, 16, 14].map(wch => ({ wch }));
+  XLSX.utils.book_append_sheet(book, top, 'Resumo'); XLSX.utils.book_append_sheet(book, list, 'Itens');
+  return { fileName: `Balanco_estoque_${month}.xlsx`, buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true }) };
+});

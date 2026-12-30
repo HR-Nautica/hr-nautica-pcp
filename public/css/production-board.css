@@ -518,6 +518,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .dr-sheet { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; padding: 12px 14px; }
 .dr-sheet > div { display: grid; gap: 2px; flex: 1 1 260px; min-width: 0; }
 .dr-sheet small { color: var(--muted); overflow-wrap: anywhere; }
+.dr-sheet > .dr-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; flex: 0 1 auto; }
+@media (max-width: 700px) { .dr-table td:not(.sp-item):not(.stock-number) small { max-width: 116px; white-space: normal; } }
+.dr-checks { display: grid; gap: 8px; margin-top: 12px; }
 .dr-months { margin-bottom: 12px; }
 #dr-preview .sync-group + .sync-group { margin-top: 8px; }
 .dr-month { display: grid; gap: 4px; max-width: 220px; margin: 12px 0 4px; }

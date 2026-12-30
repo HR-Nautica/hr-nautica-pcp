@@ -35,3 +35,13 @@ Pedido do responsável em 30/12/2026: guardar os custos da planilha que ele usa 
 - **Outros itens**: buchas e o que mais tiver custo na `custos+Helices` usam essa aba, como o Resumo SKU da planilha; o resto usa a `vis>fin.ATUAL`. Item com estoque negativo não aparece nela e usa a `Visão Financeira do Estoque`.
 - **Histórico**: cada mês fica em `hrn_custos_balanco_AAAA_MM`; vale o mais recente. Enviar o mesmo mês de novo substitui. Cada envio vai para o `audit_log` (`CUSTO_BALANCO`), sem os valores.
 - Os custos só saem pela API da Diretoria. Nenhuma conta de compra ou produção usa custo.
+
+## Estoque por categoria para o balanço
+
+Diretoria → **Balanço** mostra, por mês, o valor, a quantidade de itens e o % de cada categoria (EM, IMOBILIZADO, MP e OK), com a variação sobre o mês anterior. **Baixar Excel** traz o resumo e a lista de itens.
+
+- **Planilha do balanço enviada em Custos**: é o fechamento do mês dela, com o valor total e a categoria que estão na planilha.
+- **Sem a planilha do mês**: o primeiro **Atualizar PCP** do mês fecha sozinho, com o estoque do Tiny × valor unitário e categoria da última planilha. Os envios seguintes não mudam o mês fechado; **Refazer** troca pela última posição do Tiny.
+- Item com estoque zero ou negativo não entra. Item novo usa o custo médio do Tiny e a categoria pela regra (`categoryOf`), e aparece para conferência. Item sem custo soma zero e também aparece.
+- Os valores unitários são os da planilha, inclusive para as coquilhas: a regra do alumínio × peso não vale aqui.
+- Código: `server/balance-closing.js`. Chaves privadas `hrn_custos_fechamento_AAAA_MM`, `hrn_custos_posicao_v1` e `hrn_custos_categorias_v1`.

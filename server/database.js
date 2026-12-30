@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { config } from "./config.js";
 import { buildPostgresConnectionOptions } from "./postgres-config.js";
-import { assertGenericStateWriteAllowed } from "./state-write-policy.js";
+import { PRIVATE_STATE, assertGenericStateWriteAllowed } from "./state-write-policy.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_DB_PATH = path.resolve(__dirname, "../database/local_state.json");
@@ -1125,7 +1125,7 @@ export async function getStateSnapshot(requestedRevision = 0) {
       return { modified: false, revision };
     }
 
-    const rows = await client.query("SELECT key, value, version FROM app_state ORDER BY key");
+    const rows = await client.query("SELECT key, value, version FROM app_state WHERE key !~ $1 ORDER BY key", [PRIVATE_STATE.source]);
     const data = {};
     const versions = {};
     for (const row of rows.rows) {

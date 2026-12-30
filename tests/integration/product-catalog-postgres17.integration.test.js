@@ -2110,6 +2110,35 @@ test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny 
   assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='CUSTO_BALANCO'")).rows[0].n,3);
 });
 
+import {exportBalance,getBalance,recordPosition,redoClosing} from '../../server/balance-closing.js';
+import {getStateSnapshot} from '../../server/database.js';
+test('balanço: a planilha fecha o mês dela, o primeiro Atualizar PCP fecha o seguinte e nada disso sai no estado geral',async()=>{
+  const {id,make}=consumoKit();await make('CON 1','CONECTOR');
+  const position=(stock,at)=>recordPosition(admin,stock,{fileName:'tiny.xlsx',at},'pcp'),months=async()=>(await getBalance()).closings.map(item=>[item.month,item.source,item.total,item.items]);
+  // Sem planilha ainda: guarda a posição e não fecha.
+  await position({'CON 1':[4,'CONECTOR']},'2026-11-02T12:00:00Z');assert.deepEqual(await months(),[]);
+  const who={actor:'ana',fileName:'balanco 01.10.26.xlsx'},file=costSheet({general:[['CON 1','CONECTOR',3,20],['HR CXA 1','CAIXA',10,2]]});
+  await importCostSheet(file,{...who,preview:false,month:'2026-10',aluminum:10,expectedPlan:(await importCostSheet(file,who)).planToken});
+  assert.deepEqual(await months(),[['2026-11','tiny',80,1],['2026-10','planilha',80,2]]);
+  // O mês fechado não muda com os envios seguintes; só ao refazer. Item novo vem com o custo do Tiny e a categoria da regra.
+  await saveCosts(admin,new Map([['HR MP 9',{cost:3,unit:'PÇ'}]]),{fileName:'tiny.xlsx'},'pcp');
+  await position({'CON 1':[1,'CONECTOR'],'HR MP 9':[2,'ANEL - MP'],'HR CXA 1':[-5,'CAIXA']},'2026-11-20T12:00:00Z');
+  await position({'CON 1':[99,'CONECTOR']},'2026-11-10T12:00:00Z');
+  assert.deepEqual((await months())[0],['2026-11','tiny',80,1]);assert.equal((await getBalance()).position.total,26);
+  assert.deepEqual(await redoClosing('ana'),{month:'2026-11'});
+  const [closing]=(await getBalance()).closings;
+  assert.deepEqual([closing.total,closing.categories.filter(item=>item.items).map(item=>[item.name,item.value]),closing.guessed.map(item=>item.sku)],[26,[['MP',6],['OK',20]],['HR MP 9']]);
+  const sheet=XLSX.read((await exportBalance('2026-11')).buffer,{type:'buffer'});
+  assert.deepEqual(XLSX.utils.sheet_to_json(sheet.Sheets.Resumo,{header:1,blankrows:false}).at(-1),['TOTAL',26,2,1]);
+  await assert.rejects(exportBalance('2026-01'),{status:404});await assert.rejects(exportBalance('x'),{status:404});
+  // Atualizar PCP de verdade, com um item sem cadastro no PCP.
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Un','Custo médio','Estoque físico'],['CONECTOR','CON 1','PÇ',1,7],['FORA DO PCP','FORA 1','PÇ',5,2]]),'Sheet1');
+  await syncTinyStock(XLSX.write(wb,{type:'buffer',bookType:'xlsx'}),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([]),requestId:id(),confirmSalesDrop:true});
+  assert.equal((await getBalance()).position.total,140);
+  const stored=(await admin.query("SELECT key FROM app_state WHERE key LIKE 'hrn_custos_%'")).rows.map(row=>row.key),{data}=await getStateSnapshot();
+  assert.ok(stored.length>=5);assert.deepEqual(Object.keys(data).filter(key=>key.startsWith('hrn_custos_')),[]);
+});
+
 import {config as serverConfig} from '../../server/config.js';
 import {TINY_CONNECTION_KEY,beginTinyLogin,disconnectTiny,finishTinyLogin,getTinyStatus,setTinyDependencies,startTinyComparison,tickTiny} from '../../server/tiny-auto.js';
 import {fakeTiny,tinyOrder,tinyStock} from '../helpers/fake-tiny.js';

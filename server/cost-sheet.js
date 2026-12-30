@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import XLSX from 'xlsx';
+import { categoryOf, saveSheetClosing } from './balance-closing.js';
 import { transaction, withConnection } from './database.js';
 import { readCosts } from './item-costs.js';
 import { readLiga } from './liga-stock.js';
@@ -31,10 +32,10 @@ export function monthFromName(name, fallback = thisMonth()) {
 // - Buchas e os outros itens da custos+Helices usam o custo dela, como o Resumo SKU da planilha; o resto usa a vis>fin.ATUAL.
 // A vis>fin.ATUAL não lista item com estoque negativo: o custo dele vem da aba Visão Financeira do Estoque, quando ela existe.
 export function parseCostSheet(buffer) {
-  let book;
-  try { book = XLSX.read(buffer, { type: 'buffer', cellFormula: false, cellHTML: false, bookVBA: false }); }
+  let workbook;
+  try { workbook = XLSX.read(buffer, { type: 'buffer', cellFormula: false, cellHTML: false, bookVBA: false }); }
   catch { throw new CatalogError('Não foi possível ler a planilha. Envie o arquivo .xlsx ou .xlsm original.'); }
-  const general = readTable(book, COST_TABS.geral, ['Código (SKU)', 'Valor unitário', 'Valor total']), helices = readTable(book, COST_TABS.helices, ['Código (SKU)', 'Custo']);
+  const general = readTable(workbook, COST_TABS.geral, ['Código (SKU)', 'Valor unitário', 'Valor total']), helices = readTable(workbook, COST_TABS.helices, ['Código (SKU)', 'Custo']);
   const items = {}, raw = {}, inox = {}, listed = new Map();
   let total = 0;
   const add = (table, tab, column, name) => {
@@ -50,11 +51,20 @@ export function parseCostSheet(buffer) {
   };
   add(helices, 'helices', 'Custo', 'Descrição');
   add(general, 'geral', 'Valor unitário', 'Produto');
-  if (hasSheet(book, COST_TABS.estoque)) add(readTable(book, COST_TABS.estoque, ['Código (SKU)', 'Valor unitário']), 'estoque', 'Valor unitário', 'Produto');
+  if (hasSheet(workbook, COST_TABS.estoque)) add(readTable(workbook, COST_TABS.estoque, ['Código (SKU)', 'Valor unitário']), 'estoque', 'Valor unitário', 'Produto');
   // Inox fora das outras abas: o custo da custos+Helices já é o da hélice pronta.
   for (const [sku, item] of Object.entries(inox)) items[sku] ??= item;
+  // Para o fechamento do mês (balance-closing.js): estoque, valor unitário e categoria como estão na planilha.
+  const book = {}, rows = [], stock = hasSheet(workbook, COST_TABS.estoque) ? readTable(workbook, COST_TABS.estoque, ['Código (SKU)', 'Valor unitário']) : null, named = hasSheet(workbook, 'Categorias') ? readTable(workbook, 'Categorias', ['Código (SKU)', 'Categoria']) : null;
+  const categories = new Map([...(named?.rows ?? []).map(row => [supplySku(named.get(row, 'Código (SKU)')), text(named.get(row, 'Categoria'), 40).toUpperCase()]), ...general.rows.map(row => [supplySku(general.get(row, 'Código (SKU)')), text(general.get(row, 'categoria'), 40).toUpperCase()])].filter(([sku, name]) => sku && name));
+  for (const table of [stock, general]) for (const row of table?.rows ?? []) { const sku = supplySku(table.get(row, 'Código (SKU)')); if (sku) book[sku] = [positive(table.get(row, 'Valor unitário')), categories.get(sku) ?? null]; }
+  for (const [sku, name] of categories) book[sku] ??= [null, name];
+  for (const row of general.rows) {
+    const sku = supplySku(general.get(row, 'Código (SKU)')), quantity = general.get(row, 'Quantidade'), value = general.get(row, 'Valor total'), description = text(general.get(row, 'Produto'));
+    if (sku && typeof value === 'number' && Number.isFinite(value)) rows.push([sku, description, typeof quantity === 'number' ? quantity : null, positive(general.get(row, 'Valor unitário')) ?? 0, value, categories.get(sku) ?? categoryOf(sku, description), categories.has(sku) ? null : 'nova']);
+  }
   if (!Object.keys(items).length) throw new CatalogError('A planilha não tem nenhum custo. Abra no Excel, salve de novo e envie.');
-  return { items, raw, listed, total: Math.round(total * 100) / 100 };
+  return { items, raw, listed, rows, book, total: Math.round(total * 100) / 100 };
 }
 
 // Do mês mais recente para o mais antigo.
@@ -93,6 +103,7 @@ export async function importCostSheet(buffer, { actor, fileName, preview = true,
       const source = { month, file_name: name, file_hash: hash, updated_by: actor, updated_at: new Date().toISOString(), total: parsed.total, aluminum }, key = keyOf(month);
       const { version } = (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [key, JSON.stringify({ ...source, items: parsed.items, raw: parsed.raw })])).rows[0];
       await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [key, 'CUSTO_BALANCO', version, JSON.stringify({ month, file_name: name, file_hash: hash, items: Object.keys(parsed.items).length }), actor]);
+      await saveSheetClosing(client, month, { rows: parsed.rows, book: parsed.book, fileName: name }, actor);
       return { month, items: Object.keys(parsed.items).length };
     }
     const known = await products(client), current = mergeCosts(sheets[0], tiny.items), entries = Object.entries(parsed.items), describe = sku => ({ sku, description: known.get(sku) ?? parsed.listed.get(sku) ?? '' });
