@@ -2082,7 +2082,7 @@ test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny 
   const who={actor:'ana',fileName:'balanco 01.11.26.xlsx'},file=costSheet({general:[['CON 1','ITEM',3,20],['FORA','SEM CADASTRO',1,7],['ZERO','SEM CUSTO',1,0]],helices:[['CON 1','ITEM',12]]});
   const count=async()=>(await admin.query("SELECT count(*)::int AS n FROM app_state WHERE key LIKE 'hrn_custos_balanco%'")).rows[0].n;
   const plan=await importCostSheet(file,who);
-  assert.deepEqual([plan.month,plan.items,plan.helices,plan.changed,plan.changes[0].before,plan.changes[0].after,plan.without.map(item=>item.sku),plan.unknown.map(item=>item.sku),await count()],['2026-11',2,1,1,10,12,['ZERO'],['FORA'],0]);
+  assert.deepEqual([plan.month,plan.items,plan.raw,plan.changed,plan.changes[0].before,plan.changes[0].after,plan.without.map(item=>item.sku),plan.unknown.map(item=>item.sku),await count()],['2026-11',2,0,1,10,12,['ZERO'],['FORA'],0]);
   const save=(buffer,month,expectedPlan)=>importCostSheet(buffer,{...who,preview:false,month,expectedPlan});
   await assert.rejects(save(file,'2999-01',plan.planToken),/mês/);await assert.rejects(save(file,'2026-11','x'),{code:'COST_SHEET_STALE'});
   assert.deepEqual(await save(file,'2026-11',plan.planToken),{month:'2026-11',items:2});
