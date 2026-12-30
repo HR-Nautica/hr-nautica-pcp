@@ -1324,6 +1324,7 @@ test('suprimentos: lista só os produtos ativos fora da linha de hélices',async
 });
 
 import { getSupplyOrders, getSupplyReceipts } from '../../server/supply-analysis.js';
+import { claimDiretoria, getDiretoria, getDiretoriaAccess, releaseDiretoria } from '../../server/diretoria.js';
 import { getSupplyPurchase, saveSupplyArrival, saveSupplyPurchase, solveSupplyDifference } from '../../server/supply-purchase.js';
 import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../../server/supply-program.js';
 import { supplySheet } from '../helpers/supply-sheet.js';
@@ -1632,8 +1633,12 @@ test('buchas: a baixa só começa depois do inventário completo e sai no Embuch
   await mount(700);
   const negative=(await rows())[0];
   assert.deepEqual([negative.finalizada,negative.need],[-50,60]);
-  await assert.rejects(saveBuchaInventory({counts:[line((await rows())[1],0)]},'pcp'),/nada a alterar/);
-  assert.deepEqual(await saveBuchaInventory({counts:[line(negative,15)]},'pcp'),{changes:[{sku:'HR BH 001',previous:-50,current:15}],enabled:false});
+  // Contagem que bateu não muda o saldo, mas fica registrada para a acuracidade.
+  assert.deepEqual(await saveBuchaInventory({counts:[line((await rows())[1],0)]},'pcp'),{changes:[],confirmed:1,enabled:false});
+  assert.deepEqual(await saveBuchaInventory({counts:[line(negative,15)]},'pcp'),{changes:[{sku:'HR BH 001',previous:-50,current:15}],confirmed:0,enabled:false});
+  await claimDiretoria('diretor');
+  const buchaFamily=(await getDiretoria('diretor')).families.find(family=>family.key==='bucha');
+  assert.deepEqual([buchaFamily.counted,buchaFamily.right],[2,1]);
   assert.equal(await stock(),15);
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='DEBIT_BUCHA'")).rows[0].total,3);
 });
@@ -2042,4 +2047,26 @@ test('OC: compra muda a quantidade, chegada espera a conferência e a diferença
   await sendSupplyOrder({requestId:id(),lines:[],materials:[{sku:'HR MP 102',quantity:9}]},'pcp');
   assert.equal((await line('HR MP 102')).place,'sheila');
   assert.deepEqual((await admin.query("SELECT DISTINCT action FROM audit_log WHERE action IN ('SUP_COMPRA','SUP_CHEGADA','SUP_DIFERENCA') ORDER BY action")).rows.map(entry=>entry.action),['SUP_CHEGADA','SUP_COMPRA','SUP_DIFERENCA']);
+});
+test('Diretoria: só o dono vê; custo do Tiny, falta com motivo e acuracidade',async()=>{
+  const {id,make,count}=consumoKit();
+  await make('CON 1','CONECTOR');await make('CON 2','VALVULA');await make('CON 3','ENGATE');await make('HR MP 201','ANEL - MP');
+  const book=rows=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Un','Custo médio','Estoque físico','Média mensal'],...rows.map(([sku,cost,stock,average])=>['Produto',sku,'PÇ',cost,stock,average])]),'Sheet1');return XLSX.write(wb,{type:'buffer',bookType:'xlsx'});};
+  const send=(rows,sales)=>syncTinyStock(book(rows),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook(sales),requestId:id(),confirmSalesDrop:true});
+  await send([['CON 1',10,100,20],['CON 2',5,30,10],['CON 3',2,40,10],['HR MP 201',1,20,0]],[]);
+  // CON 1: saíram 100 no mês, 5 × a média, e faltam 15. CON 2: 35 vendidas para média de 10.
+  await send([['CON 1',10,0,20],['CON 2',5,0,10],['CON 3',0,40,10],['HR MP 201',1,20,0]],[['CON 1',15],['CON 2',5]]);
+  await admin.query("UPDATE product_catalog_imports SET imported_at=imported_at-interval '40 days' WHERE source_schema='tiny_stock_v1' AND imported_at=(SELECT min(imported_at) FROM product_catalog_imports WHERE source_schema='tiny_stock_v1')");
+  await count([['HR MP 201',18]],'');
+  assert.deepEqual([(await getDiretoriaAccess('ana')).access,(await getDiretoriaAccess('beto')).access],['open','open']);
+  await assert.rejects(getDiretoria('ana'),{code:'DIRETORIA_FORBIDDEN',status:403});
+  assert.deepEqual(await claimDiretoria('ana'),{access:'mine'});
+  await assert.rejects(claimDiretoria('beto'),{status:403});await assert.rejects(releaseDiretoria('beto'),{status:403});await assert.rejects(getDiretoria('beto'),{status:403});
+  assert.equal((await getDiretoriaAccess('beto')).access,'none');
+  const data=await getDiretoria('ana'),row=sku=>data.items.find(item=>item.sku===sku);
+  assert.deepEqual([row('CON 1').month_sales,row('CON 1').shortage.quantity,row('CON 1').shortage.reason],[115,15,'venda']);
+  assert.deepEqual([row('CON 2').month_sales,row('CON 2').shortage.quantity,row('CON 2').shortage.reason],[35,5,'venda']);
+  assert.deepEqual([row('CON 1').cost,row('CON 1').abc,row('CON 3').cost,row('CON 3').shortage],[10,'A',null,null]);
+  assert.deepEqual([data.sales.complete,data.total.ruptures,data.total.counted,data.total.right],[true,2,1,0]);
+  await releaseDiretoria('ana');assert.equal((await getDiretoriaAccess('beto')).access,'open');
 });

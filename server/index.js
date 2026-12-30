@@ -15,6 +15,7 @@ import { createMigrationGate } from "./migration-gate.js";
 import { createProxyAuthentication, validateProxySecret } from "./proxy-auth.js";
 import catalogRouter from "./routes/catalog.js";
 import { operatorRouter, usersRouter } from "./routes/operator.js";
+import { diretoriaRouter } from "./routes/diretoria.js";
 import { requireAdmin } from "./operator-access.js";
 import productFoundationRouter from "./routes/product-foundation.js";
 
@@ -63,6 +64,7 @@ app.get("/api/status", async (_req, res, next) => {
 
 app.use("/api/product-foundation", requireProductFoundationSchema, productFoundationRouter);
 app.use("/api/catalog", requireProductFoundationSchema, catalogRouter);
+app.use("/api/diretoria", requireProductFoundationSchema, diretoriaRouter);
 app.use(express.static(dist, {
   etag: true,
   maxAge: 0,

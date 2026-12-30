@@ -495,3 +495,25 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .sp-table .stock-number .lg-link { padding: 0; min-height: 0; font-size: 12px; }
 .sp-table .sp-links { display: flex; gap: 8px; margin-top: 4px; }
 .sp-table .sp-links .lg-link { padding: 0; min-height: 0; margin: 0; font-size: 12px; }
+/* Aba Diretoria */
+.dr-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.dr-classes { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.dr-tile { display: grid; align-content: start; gap: 2px; padding: 12px 14px; border: 1px solid var(--line, #22304a); border-radius: 10px; background: #111a2b; min-width: 0; }
+.dr-tile > span { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted); }
+.dr-tile > strong { font-size: 24px; font-variant-numeric: tabular-nums; color: #fff; }
+.dr-tile > strong em { font-size: 13px; font-style: normal; font-weight: 400; color: var(--muted); }
+.dr-tile > small { font-size: 12px; color: var(--muted); }
+.dr-tile--bad > strong { color: #ff9aa4; }
+.dr-note { margin: 0 0 10px; font-size: 13px; color: #fbbf24; }
+.dr-foot { margin: 10px 4px 0; font-size: 12px; color: var(--muted); }
+.dr-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.dr-tabs button[aria-pressed="true"] { border-color: #38a8ff; color: #fff; background: #17314f; }
+.dr-reason { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.dr-reason--venda { background: #12362a; color: #6ee7b7; }
+.dr-reason--atraso { background: #3b2d0c; color: #fbbf24; }
+.dr-reason--planejamento { background: #40191f; color: #ff9aa4; }
+.dr-class { display: inline-block; min-width: 22px; padding: 1px 6px; border-radius: 6px; text-align: center; font-size: 12px; background: #22304a; color: #fff; }
+.dr-class--A { background: #1d4f86; }
+.dr-class--B { background: #2b4260; }
+.dr-table .dr-total td { border-top: 2px solid #38506f; }
+.nav-group[hidden] { display: none; }
