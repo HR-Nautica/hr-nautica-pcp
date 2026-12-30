@@ -239,12 +239,18 @@ export async function saveBuchaInventory(input, actor) {
       if (missing.length) throw new CatalogError('O primeiro inventário precisa de todas as buchas. Falta contar: ' + missing.join(', ') + '.');
     }
     const at = new Date().toISOString(), changes = [];
+    let confirmed = 0;
     for (const { productId, quantity, version } of counts) {
       const product = products.get(productId);
       if (!product) throw new CatalogError('Uma das buchas não está ativa ou não é controlada pelo ERP. Recarregue a tela.', 'BUCHA_INVENTORY_STALE', 409);
       if (Number(product.stock_version) !== version) throw new CatalogError(`${product.primary_sku}: o saldo mudou desde que a tela foi aberta. Recarregue e confira a contagem.`, 'BUCHA_INVENTORY_STALE', 409);
       const previous = product.physical_quantity === null ? null : Number(product.physical_quantity);
-      if (previous === quantity) continue;
+      if (previous === quantity) {
+        // Contagem que bateu: não muda o saldo, mas conta na acuracidade (diretoria.js).
+        confirmed++;
+        await audit(client, 'product_stock:' + productId, 'BUCHA_COUNT_OK', Number(product.stock_version), { sku: product.primary_sku, previous, current: quantity }, actor);
+        continue;
+      }
       const changed = await client.query(`UPDATE public.product_stock_balances SET physical_quantity=$2::numeric,version=version+1,updated_at=clock_timestamp(),source_position_at=clock_timestamp(),updated_by=$3
         WHERE product_id=$1 AND version=$4 AND stock_authority='erp' RETURNING version`, [productId, quantity, actor, version]);
       if (!changed.rowCount) throw new CatalogError(`${product.primary_sku}: o saldo mudou. Recarregue a tela.`, 'BUCHA_INVENTORY_STALE', 409);
@@ -256,8 +262,8 @@ export async function saveBuchaInventory(input, actor) {
       const record = { enabled_at: at, enabled_by: actor };
       await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp())', [BUCHA_DEBIT_KEY, JSON.stringify(record)]);
       await audit(client, BUCHA_DEBIT_KEY, 'BUCHA_DEBIT_ON', 1, { ...record, counted: counts.length }, actor);
-    } else if (!changes.length) throw new CatalogError('As contagens são iguais ao saldo do sistema: nada a alterar.');
-    return { changes, enabled: !debit };
+    }
+    return { changes, confirmed, enabled: !debit };
   });
 }
 

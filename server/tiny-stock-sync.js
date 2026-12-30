@@ -8,11 +8,13 @@ import { salesDrop } from './sales-drop.js';
 import { keepOutsideTiny, readPosting } from './tiny-posting.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
 import { readControl } from './consumo-stock.js';
+import { saveCosts } from './item-costs.js';
 import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
 
 // Atualizar PCP (decisão do responsável em 22/12/2026): duas planilhas, sempre juntas.
 //  - Tiny (Necessidade de compra): Código (SKU) e Estoque físico. A Média mensal, quando vem preenchida, vale só para
-//    os suprimentos (23/12/2026); a das hélices continua na planilha PCP. As demais colunas são ignoradas.
+//    os suprimentos (23/12/2026); a das hélices continua na planilha PCP. O Custo médio vai só para a aba Diretoria (30/12/2026).
+//    As demais colunas são ignoradas.
 //  - Relatório de vendas: Código (SKU) e Quantidade = peças vendidas (saídas previstas). Item ausente = zero vendido.
 const headerKey = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 const skuKey = value => String(value ?? '').trim().replace(/[a-z]/g, letter => letter.toUpperCase());
@@ -66,6 +68,12 @@ export function parseTinyAverages(buffer) {
 export function parseTinyUnits(buffer) {
   const { rows, sku } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.'), headers = (rows[0] ?? []).map(headerKey), column = headers.findIndex(title => ['un', 'unidade'].includes(title));
   return new Map(column < 0 ? [] : rows.slice(1).filter(row => !blank(row[sku]) && !blank(row[column])).map(row => [skuKey(row[sku]), String(row[column]).trim().toUpperCase().slice(0, 20)]));
+}
+
+// Custo médio por unidade do Tiny. Planilha sem a coluna = null: os custos guardados continuam.
+export function parseTinyCosts(buffer) {
+  const { rows, sku } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.'), column = (rows[0] ?? []).map(headerKey).indexOf('custo medio'), units = parseTinyUnits(buffer);
+  return column < 0 ? null : new Map(rows.slice(1).filter(row => !blank(row[sku])).map(row => [skuKey(row[sku]), { cost: validQuantity(row[column]) && row[column] > 0 ? row[column] : null, unit: units.get(skuKey(row[sku])) ?? null }]));
 }
 
 // Uma linha por produto; se o SKU se repetir, as quantidades são somadas.
@@ -200,13 +208,15 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
       result.updated++;
     }
     // Média dos suprimentos: grava junto com o estoque; sem média no arquivo, a última continua valendo.
-    let averages = null, units = null;
+    let averages = null, units = null, costs = null;
     if (sales && scope === 'all') {
       const parsed = parseTinyAverages(buffer);
       const supplies = catalog.filter(product => product.status === 'active' && isSupply(product)), byUnit = parseTinyUnits(buffer);
       units = Object.fromEntries(supplies.filter(product => byUnit.has(product.primary_sku_normalized)).map(product => [product.primary_sku, byUnit.get(product.primary_sku_normalized)]));
       averages = parsed && Object.fromEntries(supplies.filter(product => parsed.has(product.primary_sku_normalized))
         .map(product => [product.primary_sku, parsed.get(product.primary_sku_normalized)]));
+      const parsedCosts = parseTinyCosts(buffer);
+      costs = parsedCosts && new Map([...parsedCosts].filter(([sku]) => bySku.get(sku)?.status === 'active'));
       result.supplyAverages = averages ? Object.keys(averages).length : null;
     }
     const at = position ?? new Date().toISOString(), physical = result.changes.filter(item => item.fields.includes('physical_quantity'));
@@ -238,6 +248,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     const saved = await client.query(`INSERT INTO public.product_catalog_imports(checksum,source_name,source_schema,status,item_count,bom_line_count,active_bom_line_count,pending_bom_line_count,imported_by,result) VALUES($1,$2,'tiny_stock_v1','completed',$3,0,0,0,$4,$5::jsonb) RETURNING imported_at`, [checksum, stockName, result.updated, actor, JSON.stringify({ ...result, changes: result.changes.filter(item => !isRepeated(item)) })]);
     if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);
     if (units && Object.keys(units).length) await saveSupplyUnits(client, units, actor);
+    if (costs?.size) await saveCosts(client, costs, { fileName: stockName }, actor);
     if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated, position: at };
     return result;
   });
