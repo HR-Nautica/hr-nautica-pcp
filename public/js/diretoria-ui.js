@@ -1,7 +1,7 @@
 "use strict";
-// Aba Diretoria: faltas e o motivo, giro, acuracidade, ruptura, curva ABC e custos. Contas e acesso em server/diretoria.js; custos em server/cost-sheet.js.
+// Aba Diretoria: faltas e o motivo, giro, acuracidade, ruptura, curva ABC e custos. Contas e acesso em server/diretoria.js; custos em server/cost-sheet.js; balanço em server/balance-closing.js.
 const DR_API = '/api/diretoria', drReasons = { venda: ['Vendeu acima da cobertura', 'A venda dos últimos 30 dias passou de 2 vezes a média do mês. Está ok.'], atraso: ['Atraso', 'O que falta já está em pedido ou em produção, mas ainda não chegou.'], planejamento: ['Planejamento', 'O que está em pedido ou em produção não cobre a falta.'] };
-const drTabs = { faltas: 'Faltas', giro: 'Giro e ruptura', abc: 'Curva ABC', custos: 'Custos' };
+const drTabs = { faltas: 'Faltas', giro: 'Giro e ruptura', abc: 'Curva ABC', custos: 'Custos', balanco: 'Balanço' };
 let drTab = 'faltas';
 const drNumber = (value, digits = 0) => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: digits }), drPercent = value => value === null ? '—' : drNumber(value * 100, 1) + '%';
 const drMoney = value => value === null || value === undefined ? '—' : 'R$ ' + drNumber(value), drDay = value => new Date(value).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
@@ -37,7 +37,7 @@ async function renderDiretoria() {
     + (data.costs.any ? '' : '<p class="dr-note">Faltam os custos: envie a planilha do balanço em <b>Custos</b> para calcular giro, curva ABC e valor em estoque.</p>')
     + (data.uncounted ? '<p class="dr-note">' + drNumber(data.uncounted) + (data.uncounted === 1 ? ' material espera' : ' materiais esperam') + ' a primeira contagem e fica' + (data.uncounted === 1 ? '' : 'm') + ' fora da ruptura.</p>' : '')
     + '<div class="dr-tabs" role="group" aria-label="Escolha o que ver">' + Object.entries(drTabs).map(([key, name]) => '<button type="button" class="secondary" data-dr="' + key + '">' + name + '</button>').join('') + '</div><div id="dr-body"></div>';
-  const paint = () => { document.querySelectorAll('[data-dr]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.dr === drTab))); ({ faltas: drShortages, giro: drTurnover, abc: drAbc, custos: drCosts })[drTab](data); };
+  const paint = () => { document.querySelectorAll('[data-dr]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.dr === drTab))); ({ faltas: drShortages, giro: drTurnover, abc: drAbc, custos: drCosts, balanco: drBalance })[drTab](data); };
   document.querySelectorAll('[data-dr]').forEach(button => { button.onclick = () => { drTab = button.dataset.dr; paint(); }; });
   paint();
 }
@@ -148,10 +148,43 @@ function drSendCosts() {
       $('dr-cancel').onclick = drCosts;
       $('dr-confirm').onclick = async () => {
         $('dr-confirm').disabled = true; status.textContent = 'Salvando…';
-        try { await request(DR_API + '/custos', { method: 'POST', body: JSON.stringify({ ...payload, month: month.value, aluminum: Number(aluminum.value), expectedPlan: plan.planToken }) }); await render(); notify('Custos de ' + drMonth(month.value) + ' guardados.'); }
+        try { await request(DR_API + '/custos', { method: 'POST', body: JSON.stringify({ ...payload, month: month.value, aluminum: Number(aluminum.value), expectedPlan: plan.planToken }) }); await render(); notify('Custos de ' + drMonth(month.value) + ' guardados. O resumo do mês está em Balanço.'); }
         catch (error) { status.textContent = error.message; if ($('dr-confirm')) $('dr-confirm').disabled = false; }
       };
     } catch (error) { status.textContent = error.message; if (panel.isConnected && !panel.innerHTML) { panel.innerHTML = '<div class="sync-actions"><button type="button" class="secondary" id="dr-back">Voltar</button></div>'; $('dr-back').onclick = drCosts; } }
     finally { input.value = ''; }
   };
+}
+
+// ---------- Estoque por categoria, para o balanço patrimonial ----------
+let drClosing = null;
+async function drBalance() {
+  const body = $('dr-body'), open = () => body.isConnected && drTab === 'balanco';
+  body.innerHTML = '<p role="status">Carregando balanço…</p>';
+  let data;
+  try { data = await request(DR_API + '/balanco'); } catch (error) { if (open()) body.innerHTML = '<p class="dr-note">' + escapeHtml(error.message) + '</p>'; return; }
+  if (!open()) return;
+  const { closings, position, names } = data, at = Math.max(0, closings.findIndex(item => item.month === drClosing)), current = closings[at], before = closings[at + 1];
+  if (!current) { body.innerHTML = '<div class="card compact-empty"><strong>Nenhum mês fechado ainda.</strong><p>Envie a planilha do balanço em <b>Custos</b>. Depois, o primeiro <b>Atualizar PCP</b> de cada mês fecha o resumo sozinho.</p></div>'; return; }
+  const money = value => drCell(drCents(value)), diff = (now, old) => drCell(before ? (Math.abs(now - old) < 0.005 ? '—' : (now > old ? '+ ' : '− ') + drCents(Math.abs(now - old))) : ''), past = name => before?.categories.find(item => item.name === name)?.value ?? 0;
+  const line = (name, note, value, items, share, old, total) => '<tr' + (total ? ' class="dr-total"' : '') + '><td><strong>' + escapeHtml(name) + '</strong>' + (note ? '<small>' + escapeHtml(note) + '</small>' : '') + '</td>' + drCell('<strong>' + drCents(value) + '</strong>') + drCell(drNumber(items)) + drCell(Number(share * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%') + (before ? money(old) + diff(value, old) : '') + '</tr>';
+  const group = (title, list, show) => list.length ? '<details class="card sync-group"><summary><span>' + title + '</span><span class="badge">' + drNumber(list.length) + '</span></summary><ul>' + list.map(item => '<li><strong>' + escapeHtml(item.sku) + '</strong> · ' + escapeHtml(item.description) + ' · ' + show(item) + '</li>').join('') + '</ul></details>' : '';
+  body.innerHTML = '<section class="card dr-sheet"><div><strong>Estoque de ' + drMonth(current.month) + '</strong><small>' + (current.source === 'planilha' ? 'Igual à planilha do balanço ' + escapeHtml(current.fileName) : 'Estoque do Tiny em ' + drDay(current.at) + ' × valor unitário da última planilha do balanço') + '</small></div>'
+    + '<div class="dr-actions">' + (closings.length > 1 ? drSelect('dr-closing', 'Mês', '', closings.map(item => [item.month, drMonth(item.month)])) : '') + '<button type="button" id="dr-excel">Baixar Excel</button></div></section>'
+    + drTable('Estoque por categoria') + '<p class="dr-foot">O primeiro Atualizar PCP de cada mês fecha o resumo sozinho. Item com estoque zero ou negativo não entra.</p>'
+    + (position?.month === current.month ? '<p class="dr-foot">Última posição do Tiny, em ' + drDay(position.at) + ': <b>' + drCents(position.total) + '</b>. <button type="button" class="lg-link" id="dr-redo">Refazer ' + drMonth(position.month) + ' com ela</button></p>' : '')
+    + '<div class="dr-checks">' + group('Itens novos: confira a categoria', current.guessed, item => escapeHtml(item.category) + ' · ' + drCents(item.value)) + group('Itens sem custo, somados como zero', current.without, item => drNumber(item.quantity, 2) + ' em estoque') + '</div>';
+  $('sp-head').innerHTML = '<tr><th>Categoria</th>' + ['Valor total', 'Itens (SKUs)', '% do total', ...(before ? ['Em ' + drMonth(before.month), 'Variação'] : [])].map(name => '<th class="stock-number">' + name + '</th>').join('') + '</tr>';
+  $('sp-rows').innerHTML = current.categories.map(item => line(item.name, names[item.name], item.value, item.items, item.share, past(item.name))).join('') + line('TOTAL', '', current.total, current.items, current.total ? 1 : 0, before?.total ?? 0, true);
+  if ($('dr-closing')) { $('dr-closing').value = current.month; $('dr-closing').onchange = event => { drClosing = event.target.value; drBalance(); }; }
+  $('dr-excel').onclick = async () => {
+    try {
+      const response = await fetch(DR_API + '/balanco/' + current.month + '/planilha');
+      if (!response.ok) throw new Error('Não foi possível baixar o balanço.');
+      const url = URL.createObjectURL(await response.blob()), link = document.createElement('a');
+      link.href = url; link.download = 'Balanco_estoque_' + current.month + '.xlsx'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { notify(error.message, true); }
+  };
+  if ($('dr-redo')) $('dr-redo').onclick = () => openModal('Refazer o fechamento de ' + drMonth(position.month), 'BALANÇO', '<p>O resumo de ' + drMonth(position.month) + ' passa a usar o estoque do Tiny de ' + drDay(position.at) + ', no total de <b>' + drCents(position.total) + '</b>. O fechamento guardado desse mês é substituído' + (closings.find(item => item.month === position.month)?.source === 'planilha' ? ', inclusive o que veio da planilha' : '') + '.</p>', async () => { await request(DR_API + '/balanco/refazer', { method: 'POST', body: '{}' }); drClosing = position.month; });
 }

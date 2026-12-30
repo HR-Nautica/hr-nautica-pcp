@@ -9,7 +9,8 @@ import { keepOutsideTiny, readPosting } from './tiny-posting.js';
 import { TINY_SCOPES, productInTinyScope } from './tiny-stock-scope.js';
 import { readControl } from './consumo-stock.js';
 import { saveCosts } from './item-costs.js';
-import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits } from './supply-program.js';
+import { recordPosition } from './balance-closing.js';
+import { HELICE_LINE_TYPES, saveSupplyAverages, saveSupplyUnits, supplySku } from './supply-program.js';
 
 // Atualizar PCP (decisão do responsável em 22/12/2026): duas planilhas, sempre juntas.
 //  - Tiny (Necessidade de compra): Código (SKU) e Estoque físico. A Média mensal, quando vem preenchida, vale só para
@@ -41,6 +42,12 @@ function onlyTable(buffer, kind, message) {
   return tables[0];
 }
 const validQuantity = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e12;
+
+// Posição completa do Tiny, com os itens sem cadastro no PCP: é a base do fechamento mensal do balanço.
+function tinyPosition(buffer) {
+  const { rows, sku, value, product } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.');
+  return Object.fromEntries(rows.slice(1).filter(row => !blank(row[sku])).map(row => [supplySku(row[sku]), [row[value], product < 0 ? '' : String(row[product] ?? '').trim().slice(0, 200)]]));
+}
 
 export function parseTinyStock(buffer) {
   const { rows, sku: skuColumn, value } = onlyTable(buffer, 'stock', 'Planilha do Tiny: não encontrei as colunas Código (SKU) e Estoque físico.');
@@ -249,6 +256,7 @@ export async function syncTinyStock(buffer, { actor, fileName, requestId, previe
     if (averages && Object.keys(averages).length) await saveSupplyAverages(client, averages, { fileName: stockName }, actor);
     if (units && Object.keys(units).length) await saveSupplyUnits(client, units, actor);
     if (costs?.size) await saveCosts(client, costs, { fileName: stockName }, actor);
+    if (sales && scope === 'all') await recordPosition(client, tinyPosition(buffer), { fileName: stockName, at }, actor);
     if (result.updated > 0) result.lastUpdate = { username: actor, updatedAt: saved.rows[0].imported_at, fileName: stockName, salesFileName: soldName, count: result.updated, position: at };
     return result;
   });
