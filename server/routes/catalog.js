@@ -86,7 +86,7 @@ router.get('/purchase-orders/:id/export', async (req, res, next) => {
   } catch (error) { reply(error, res, next); }
 });
 // Buchas: análise, parâmetros/latão, planilha de referência, cadastro, carga inicial e OP.
-const fileBody = req => {
+export const fileBody = req => {
   const { fileBase64, fileName, expectedPlan } = req.body ?? {};
   if (typeof fileBase64 !== 'string' || !fileBase64 || fileBase64.length > 20000000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(fileBase64)) throw new CatalogError('Arquivo inválido ou maior que 15 MB.');
   return { buffer: Buffer.from(fileBase64, 'base64'), fileName, expectedPlan };

@@ -1,6 +1,6 @@
 ﻿import { Router } from "express";
 import { deleteState, getStateSnapshot, upsertState } from "../database.js";
-import { genericStateWriteDecision } from "../state-write-policy.js";
+import { genericStateWriteDecision, isPrivateStateKey } from "../state-write-policy.js";
 
 const KEY_PATTERN = /^hrn_[a-zA-Z0-9_]+$/;
 
@@ -35,7 +35,8 @@ router.get("/", async (req, res, next) => {
   try {
     const requestedRevision = Number(req.query.since || 0);
     const snapshot = await storage.getStateSnapshot(requestedRevision);
-    return res.json({ ok: true, ...snapshot });
+    const visible = values => values && Object.fromEntries(Object.entries(values).filter(([key]) => !isPrivateStateKey(key)));
+    return res.json({ ok: true, ...snapshot, ...(snapshot.modified ? { data: visible(snapshot.data), versions: visible(snapshot.versions) } : {}) });
   } catch (error) {
     next(error);
   }

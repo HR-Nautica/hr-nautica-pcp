@@ -3,7 +3,7 @@ import { getBrutoAnalysis } from './bruto-analysis.js';
 import { getBuchaAnalysis } from './bucha-analysis.js';
 import { consumableGroup, CONSUMO_KEY, readControl } from './consumo-stock.js';
 import { getHeliceAnalysis } from './helice-analysis.js';
-import { readCosts } from './item-costs.js';
+import { readCurrentCosts } from './cost-sheet.js';
 import { CatalogError } from './product-catalog.js';
 import { readSupplies } from './supply-analysis.js';
 import { unitFactor } from './supply-bom.js';
@@ -128,7 +128,7 @@ async function readCounts(client, groupOf) {
 async function readDiretoria() {
   const [helices, brutos, buchas] = [await getHeliceAnalysis(), await getBrutoAnalysis(), await getBuchaAnalysis()], pace = await readHelicePace();
   return withConnection(async client => {
-    const supplies = await readSupplies(client), { rows, graph, program } = supplies, costs = await readCosts(client), { units: tinyUnits } = await readSupplyState(client), control = await readControl(client);
+    const supplies = await readSupplies(client), { rows, graph, program } = supplies, costs = await readCurrentCosts(client), { units: tinyUnits } = await readSupplyState(client), control = await readControl(client);
     const use = await readMonthlyUse(client, { rows, graph, items: await materialItems(client, supplies), kits: program?.kits, helices: pace });
     const costOf = (sku, unit = null) => { const entry = costs.items[supplySku(sku)]; if (!entry) return null; const factor = unit ? unitFactor(entry.unit ?? tinyUnits[supplySku(sku)], unit) : 1; return factor ? entry.cost / factor : null; };
     const items = helices.items.map(item => ({ id: item.id, sku: item.primary_sku, description: item.description, family: 'helice', unit: 'PÇ', physical: numeric(item.physical_quantity), awaiting: numeric(item.awaiting_tiny_quantity) ?? 0,
@@ -148,7 +148,7 @@ async function readDiretoria() {
     const counts = await readCounts(client, id => groups.get(id));
     for (const row of rows) if (control.latao.has(supplySku(row.sku))) counts.delete(row.id);
     const { sales, salesSince, complete } = await readSalesSteps(client);
-    return { ...buildDiretoria({ items, sales, counts }), costs: { fileName: costs.file_name, updatedAt: costs.updated_at }, sales: { since: salesSince, complete }, rule: SHORTAGE_RULE, generatedAt: new Date().toISOString() };
+    return { ...buildDiretoria({ items, sales, counts }), costs: { month: costs.month, any: Object.keys(costs.items).length > 0 }, sales: { since: salesSince, complete }, rule: SHORTAGE_RULE, generatedAt: new Date().toISOString() };
   });
 }
 
@@ -159,8 +159,11 @@ const readOwner = async client => { const row = (await client.query('SELECT valu
 const accessOf = (owner, actor) => owner === null ? 'open' : owner === actor ? 'mine' : 'none';
 export const getDiretoriaAccess = actor => withConnection(async client => ({ access: accessOf(await readOwner(client), actor) }));
 
-export async function getDiretoria(actor) {
+export async function requireOwner(actor) {
   if ((await getDiretoriaAccess(actor)).access !== 'mine') throw new CatalogError('Seu usuário não tem acesso a esta informação.', 'DIRETORIA_FORBIDDEN', 403);
+}
+export async function getDiretoria(actor) {
+  await requireOwner(actor);
   return readDiretoria();
 }
 async function setOwner(actor, owner, allowed) {

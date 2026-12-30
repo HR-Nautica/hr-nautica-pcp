@@ -1,10 +1,11 @@
 "use strict";
-// Aba Diretoria: faltas e o motivo, giro, acuracidade, ruptura e curva ABC. Contas e acesso em server/diretoria.js.
+// Aba Diretoria: faltas e o motivo, giro, acuracidade, ruptura, curva ABC e custos. Contas e acesso em server/diretoria.js; custos em server/cost-sheet.js.
 const DR_API = '/api/diretoria', drReasons = { venda: ['Vendeu acima da cobertura', 'A venda dos últimos 30 dias passou de 2 vezes a média do mês. Está ok.'], atraso: ['Atraso', 'O que falta já está em pedido ou em produção, mas ainda não chegou.'], planejamento: ['Planejamento', 'O que está em pedido ou em produção não cobre a falta.'] };
-const drTabs = { faltas: 'Faltas', giro: 'Giro e ruptura', abc: 'Curva ABC' };
+const drTabs = { faltas: 'Faltas', giro: 'Giro e ruptura', abc: 'Curva ABC', custos: 'Custos' };
 let drTab = 'faltas';
 const drNumber = (value, digits = 0) => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: digits }), drPercent = value => value === null ? '—' : drNumber(value * 100, 1) + '%';
 const drMoney = value => value === null || value === undefined ? '—' : 'R$ ' + drNumber(value), drDay = value => new Date(value).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+const drCents = value => value === null || value === undefined ? '—' : 'R$ ' + Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), drMonth = month => month.slice(5) + '/' + month.slice(0, 4);
 const drTurn = value => value === null ? '—' : drNumber(value, 1) + '×', drMonths = value => value === null ? '—' : drNumber(value, 1) + (value === 1 ? ' mês' : ' meses');
 
 async function showDiretoriaMenu() {
@@ -30,13 +31,13 @@ async function renderDiretoria() {
   $('content').innerHTML = '<section class="dr-tiles" aria-label="Resumo">'
     + tile('Faltando agora', drNumber(now.length), now.length ? drNumber(wrong) + ' por atraso ou planejamento' : 'nenhum item', 'Itens de venda com vendido maior que o estoque.', wrong > 0)
     + tile('Ruptura', drPercent(total.rupture), drNumber(total.ruptures) + ' de ' + drNumber(total.moving - total.no_balance) + ' itens que giram', 'Itens com saída no mês e sem estoque livre (estoque menos vendido igual a zero ou menos).')
-    + tile('Giro do estoque', drTurn(total.turnover), total.turnover === null ? 'falta o custo dos itens' : 'por ano · dura ' + drMonths(total.coverage), 'Saída de um ano dos itens de venda, a custo médio, dividida pelo valor de todo o estoque.')
+    + tile('Giro do estoque', drTurn(total.turnover), total.turnover === null ? 'falta o custo dos itens' : 'por ano · dura ' + drMonths(total.coverage), 'Saída de um ano dos itens de venda, pelo custo, dividida pelo valor de todo o estoque.')
     + tile('Acuracidade', drPercent(total.accuracy), total.counted ? drNumber(total.right) + ' de ' + drNumber(total.counted) + ' itens contados' : 'nenhuma contagem ainda', 'Itens em que a última contagem, em até 12 meses, bateu com o saldo do sistema. A primeira contagem de um item não entra.')
-    + tile('Valor em estoque', drMoney(total.stock_value || null), total.without_cost ? drNumber(total.without_cost) + ' itens sem custo' : 'a custo médio', 'Estoque físico × custo médio do Tiny. Item sem custo não entra.') + '</section>'
-    + (data.costs.updatedAt ? '' : '<p class="dr-note">Faltam os custos: envie as planilhas em <b>Atualizar PCP</b> para calcular giro, curva ABC e valor em estoque.</p>')
+    + tile('Valor em estoque', drMoney(total.stock_value || null), total.without_cost ? drNumber(total.without_cost) + ' itens sem custo' : data.costs.month ? 'custos de ' + drMonth(data.costs.month) : 'a custo médio', 'Estoque físico × custo da planilha do balanço. O que não está nela usa o custo médio do Tiny. Item sem custo não entra.') + '</section>'
+    + (data.costs.any ? '' : '<p class="dr-note">Faltam os custos: envie a planilha do balanço em <b>Custos</b> para calcular giro, curva ABC e valor em estoque.</p>')
     + (data.uncounted ? '<p class="dr-note">' + drNumber(data.uncounted) + (data.uncounted === 1 ? ' material espera' : ' materiais esperam') + ' a primeira contagem e fica' + (data.uncounted === 1 ? '' : 'm') + ' fora da ruptura.</p>' : '')
     + '<div class="dr-tabs" role="group" aria-label="Escolha o que ver">' + Object.entries(drTabs).map(([key, name]) => '<button type="button" class="secondary" data-dr="' + key + '">' + name + '</button>').join('') + '</div><div id="dr-body"></div>';
-  const paint = () => { document.querySelectorAll('[data-dr]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.dr === drTab))); ({ faltas: drShortages, giro: drTurnover, abc: drAbc })[drTab](data); };
+  const paint = () => { document.querySelectorAll('[data-dr]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.dr === drTab))); ({ faltas: drShortages, giro: drTurnover, abc: drAbc, custos: drCosts })[drTab](data); };
   document.querySelectorAll('[data-dr]').forEach(button => { button.onclick = () => { drTab = button.dataset.dr; paint(); }; });
   paint();
 }
@@ -83,10 +84,73 @@ function drAbc(data) {
   const rows = data.items.filter(item => item.group === drGroup && item.monthly > 0), classes = data.abc[drGroup], value = classes.reduce((sum, item) => sum + item.month_value, 0), missing = rows.filter(item => !item.abc).length;
   $('dr-body').innerHTML = '<div class="dr-classes">' + classes.map(item => '<div class="dr-tile"><span><b class="dr-class dr-class--' + item.name + '">' + item.name + '</b> ' + drNumber(item.items) + ' itens · ' + (value ? drPercent(item.month_value / value) : '—') + ' da saída</span><strong>' + drPercent(item.rupture) + ' <em>em ruptura</em></strong><small>' + drNumber(item.ruptures) + ' itens · giro ' + drTurn(item.turnover) + '</small></div>').join('') + '</div>'
     + drBar(drSelect('dr-group', 'Itens', '', [['venda', 'De venda'], ['insumo', 'Materiais, brutos e buchas']]) + drSelect('dr-class', 'Classe', 'Todas', [['A', 'A'], ['B', 'B'], ['C', 'C'], ['-', 'Sem custo']]) + drSelect('dr-stock', 'Mostrar', 'Tudo', [['out', 'Em ruptura']])) + drTable('Itens da curva ABC')
-    + '<p class="dr-foot">A: 80% do valor da saída; B: os 15% seguintes; C: o resto. Saída = média do mês × custo médio.' + (missing ? ' ' + drNumber(missing) + ' itens sem custo ficam sem classe.' : '') + '</p>';
+    + '<p class="dr-foot">A: 80% do valor da saída; B: os 15% seguintes; C: o resto. Saída = média do mês × custo.' + (missing ? ' ' + drNumber(missing) + ' itens sem custo ficam sem classe.' : '') + '</p>';
   $('dr-group').value = drGroup;
   drList({ page: 'dr-abc', rows, empty: 'Nenhum item para os filtros escolhidos.', filters: [['dr-class', (item, name) => (item.abc ?? '-') === name], ['dr-stock', item => item.free !== null && item.free <= 0]], columns: [
     { label: 'Saída por mês', first: 'desc', left: true, get: item => item.month_value }, { label: 'Classe', text: true, get: item => item.abc }, { label: 'Item', text: true, get: item => item.description }, { label: 'Média do mês', get: item => item.monthly }, { label: 'Estoque', get: item => item.physical }, { label: 'Livre', get: item => item.free, tip: 'Estoque menos o vendido. Zero ou menos é ruptura.' }, { label: 'Valor em estoque', get: item => item.stock_value }, { label: 'Giro por ano', get: item => item.turnover }],
   row: item => '<tr><td>' + drMoney(item.month_value) + '</td><td>' + (item.abc ? '<b class="dr-class dr-class--' + item.abc + '">' + item.abc + '</b>' : '—') + '</td>' + drItem(item) + drCell(drNumber(item.monthly, 1)) + drCell(item.physical === null ? 'a contar' : drNumber(item.physical, 2)) + drCell(item.free === null ? '—' : '<span class="' + (item.free <= 0 ? 'sp-bad' : '') + '">' + drNumber(item.free, 2) + '</span>') + drCell(drMoney(item.stock_value)) + drCell(drTurn(item.turnover)) + '</tr>' });
   $('dr-group').onchange = () => { drGroup = $('dr-group').value; drAbc(data); };
+}
+
+// ---------- Custos da planilha do balanço ----------
+const drSources = { helices: ['custos+Helices', 'Planilha do balanço, aba custos+Helices'], geral: ['vis>fin.ATUAL', 'Planilha do balanço, aba vis>fin.ATUAL'], tiny: ['Tiny', 'Não está na planilha do balanço: usa o custo médio do Tiny'] };
+async function drCosts() {
+  const body = $('dr-body'), open = () => body.isConnected && drTab === 'custos';
+  body.innerHTML = '<p role="status">Carregando custos…</p>';
+  let data;
+  try { data = await request(DR_API + '/custos'); } catch (error) { if (open()) body.innerHTML = '<p class="dr-note">' + escapeHtml(error.message) + '</p>'; return; }
+  if (!open()) return;
+  const [last, before] = data.months, change = item => before && item.source !== 'tiny' && item.previous ? item.cost / item.previous - 1 : null;
+  body.innerHTML = '<section class="card dr-sheet"><div><strong>' + (last ? 'Planilha de ' + drMonth(last.month) : 'Nenhuma planilha do balanço enviada') + '</strong><small>' + (last ? drNumber(last.items) + ' custos · ' + drCents(last.total) + ' no balanço · ' + escapeHtml(last.fileName) + ', enviada em ' + drDay(last.updatedAt) : 'Por enquanto valem os custos médios do Tiny.') + '</small></div><button type="button" id="dr-send">Enviar planilha</button></section>'
+    + (data.months.length > 1 ? '<details class="card sync-group dr-months"><summary><span>Meses guardados</span><span class="badge">' + data.months.length + '</span></summary><ul>' + data.months.map(item => '<li><strong>' + drMonth(item.month) + '</strong> · ' + drCents(item.total) + ' no balanço · ' + drNumber(item.items) + ' custos · ' + escapeHtml(item.fileName) + '</li>').join('') + '</ul></details>' : '')
+    + drBar(drSelect('dr-source', 'De onde vem', 'Todos', Object.entries(drSources).map(([key, [name]]) => [key, name])) + (before ? drSelect('dr-moved', 'Mostrar', 'Tudo', [['moved', 'Mudou no mês']]) : ''))
+    + drTable('Custo de cada item') + '<p class="dr-foot">Vale a planilha do mês mais recente. O que não está nela usa o custo médio do Tiny' + (data.tinyAt ? ', de ' + drDay(data.tinyAt) : '') + '.</p>';
+  $('dr-send').onclick = drSendCosts;
+  const moved = item => Math.abs(change(item) ?? 0) >= 0.0005;
+  drList({ page: 'dr-custos', rows: data.items, empty: 'Nenhum custo para os filtros escolhidos.', filters: [['dr-source', (item, value) => item.source === value], ...(before ? [['dr-moved', moved]] : [])], columns: [
+    { label: 'Item', text: true, get: item => item.description }, { label: 'Custo', get: item => item.cost }, { label: 'De onde vem', text: true, get: item => drSources[item.source][0] }, { label: 'Custo do Tiny', get: item => item.tiny },
+    ...(before ? [{ label: 'Em ' + drMonth(before.month), get: item => item.previous }, { label: 'Variação', get: change }] : [])],
+  row: item => { const diff = change(item); return '<tr>' + drItem(item) + drCell('<strong>' + drCents(item.cost) + '</strong>' + (item.unit ? '<small>por ' + escapeHtml(item.unit) + '</small>' : '')) + '<td title="' + drSources[item.source][1] + '">' + escapeHtml(drSources[item.source][0]) + '</td>' + drCell(drCents(item.tiny))
+    + (before ? drCell(drCents(item.previous)) + drCell(diff === null ? '—' : moved(item) ? (diff > 0 ? '+' : '') + drPercent(diff) : 'igual') : '') + '</tr>'; } });
+}
+
+// Envio mensal: confere antes de gravar.
+function drSendCosts() {
+  const body = $('dr-body');
+  body.innerHTML = '<section class="sync-shell"><div class="card sync-upload"><label class="sync-drop"><strong>Planilha do balanço</strong><span>Visão Financeira do estoque (.xlsx ou .xlsm), com as abas vis&gt;fin.ATUAL e custos+Helices. Só essas duas são lidas.</span><input id="dr-file" type="file" accept=".xlsx,.xlsm" aria-label="Planilha do balanço"><span class="secondary sync-choose">Selecionar</span></label></div>'
+    + '<p id="dr-status" role="status" aria-live="polite"></p><div id="dr-preview"><div class="sync-actions"><button type="button" class="secondary" id="dr-back">Voltar</button></div></div></section>';
+  const input = $('dr-file'), status = $('dr-status'), panel = $('dr-preview'), metric = (label, value) => '<div class="card sync-metric"><small>' + label + '</small><strong>' + value + '</strong></div>';
+  const group = (title, list, line) => list.length ? '<details class="card sync-group"><summary><span>' + title + '</span><span class="badge">' + drNumber(list.length) + '</span></summary><ul>' + list.map(item => '<li><strong>' + escapeHtml(item.sku) + '</strong> · ' + escapeHtml(item.description) + line(item) + '</li>').join('') + '</ul></details>' : '';
+  $('dr-back').onclick = drCosts;
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    panel.innerHTML = ''; status.textContent = 'Lendo planilha…';
+    try {
+      if (file.size > 15000000) throw new Error('O arquivo excede 15 MB.');
+      const fileBase64 = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.')); reader.readAsDataURL(file); });
+      const payload = { fileBase64, fileName: file.name }, plan = await request(DR_API + '/custos/preview', { method: 'POST', body: JSON.stringify(payload) });
+      if (!panel.isConnected) return;
+      panel.innerHTML = '<div class="sync-review-head"><div><h3>Confira antes de confirmar</h3><p>' + escapeHtml(plan.fileName) + '</p></div><span class="badge warn">Nada foi gravado ainda</span></div>'
+        + '<div class="sync-metrics">' + metric('Custos na planilha', drNumber(plan.items)) + metric('Da aba custos+Helices', drNumber(plan.helices)) + metric('Mudam de valor', drNumber(plan.changed)) + metric('Sem custo', drNumber(plan.without.length)) + metric('Total do balanço', drCents(plan.total)) + '</div>'
+        + '<label class="dr-month">Mês da planilha<input id="dr-month" type="month" max="' + plan.limit + '" value="' + plan.month + '" required></label><p id="dr-month-note"></p>'
+        + group('Custos que mudam 1% ou mais' + (plan.changed > plan.changes.length ? ' (os ' + plan.changes.length + ' maiores de ' + drNumber(plan.changed) + ')' : ''), plan.changes, item => ': ' + drCents(item.before) + ' → <b>' + drCents(item.after) + '</b>')
+        + group('Sem custo na planilha', plan.without, item => item.tiny ? ' · usa o custo do Tiny' : '') + group('Da planilha, sem cadastro no sistema', plan.unknown, () => '')
+        + '<div class="sync-actions"><button type="button" class="secondary" id="dr-cancel">Cancelar</button><button type="button" id="dr-confirm">Confirmar</button></div>';
+      status.textContent = '';
+      const month = $('dr-month'), check = () => {
+        const value = month.value, newer = plan.saved.find(item => item > value), valid = /^\d{4}-\d{2}$/.test(value) && value <= plan.limit;
+        $('dr-month-note').textContent = !valid ? 'Escolha um mês até ' + drMonth(plan.limit) + '.' : (plan.saved.includes(value) ? 'Substitui a planilha já guardada de ' + drMonth(value) + '. ' : '') + (newer ? 'Fica só no histórico: vale a de ' + drMonth(plan.saved[0]) + '.' : 'Passa a valer na aba Diretoria.');
+        $('dr-confirm').disabled = !valid;
+      };
+      month.oninput = check; check();
+      $('dr-cancel').onclick = drCosts;
+      $('dr-confirm').onclick = async () => {
+        $('dr-confirm').disabled = true; status.textContent = 'Salvando…';
+        try { await request(DR_API + '/custos', { method: 'POST', body: JSON.stringify({ ...payload, month: month.value, expectedPlan: plan.planToken }) }); await render(); notify('Custos de ' + drMonth(month.value) + ' guardados.'); }
+        catch (error) { status.textContent = error.message; if ($('dr-confirm')) $('dr-confirm').disabled = false; }
+      };
+    } catch (error) { status.textContent = error.message; if (panel.isConnected && !panel.innerHTML) { panel.innerHTML = '<div class="sync-actions"><button type="button" class="secondary" id="dr-back">Voltar</button></div>'; $('dr-back').onclick = drCosts; } }
+    finally { input.value = ''; }
+  };
 }

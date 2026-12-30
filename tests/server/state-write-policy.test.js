@@ -10,7 +10,7 @@ async function withStateServer(run) {
   const app = express();
   app.use(express.json());
   app.use("/api/state", createStateRouter({
-    async getStateSnapshot() { calls.push("get"); return { modified: true, revision: 7, data: {}, versions: {} }; },
+    async getStateSnapshot() { calls.push("get"); return { modified: true, revision: 7, data: { hrn_modelos: [1], hrn_custos_v1: { items: {} } }, versions: { hrn_modelos: 2, hrn_custos_v1: 3 } }; },
     async upsertState(...args) { calls.push(["put", ...args]); return { version: 4, revision: 8 }; },
     async deleteState(...args) { calls.push(["delete", ...args]); return { revision: 8 }; },
   }));
@@ -31,6 +31,13 @@ test("deny-by-default covers protected keys, variants and both write methods bef
       assert.equal(body.code, "GENERIC_STATE_WRITE_FORBIDDEN");
     }
     assert.deepEqual(calls, []);
+  });
+});
+
+test("the general snapshot omits private keys", async () => {
+  await withStateServer(async base => {
+    const body = await (await fetch(`${base}/api/state`)).json();
+    assert.deepEqual([body.ok, body.revision, body.data, body.versions], [true, 7, { hrn_modelos: [1] }, { hrn_modelos: 2 }]);
   });
 });
 

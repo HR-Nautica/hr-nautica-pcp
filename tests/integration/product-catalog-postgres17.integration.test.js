@@ -2071,6 +2071,36 @@ test('Diretoria: só o dono vê; custo do Tiny, falta com motivo e acuracidade',
   await releaseDiretoria('ana');assert.equal((await getDiretoriaAccess('beto')).access,'open');
 });
 
+import {getCostSheets,importCostSheet} from '../../server/cost-sheet.js';
+import {requireOwner} from '../../server/diretoria.js';
+import {saveCosts} from '../../server/item-costs.js';
+import {costSheet} from '../helpers/cost-sheet.js';
+test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny cobre o que falta',async()=>{
+  const {make}=consumoKit();
+  for(const sku of ['CON 1','CON 2'])await make(sku,'ITEM '+sku);
+  await saveCosts(admin,new Map([['CON 1',{cost:10,unit:'PÇ'}],['CON 2',{cost:5,unit:'PÇ'}]]),{fileName:'tiny.xlsx'},'pcp');
+  const who={actor:'ana',fileName:'balanco 01.11.26.xlsx'},file=costSheet({general:[['CON 1','ITEM',3,20],['FORA','SEM CADASTRO',1,7],['ZERO','SEM CUSTO',1,0]],helices:[['CON 1','ITEM',12]]});
+  const count=async()=>(await admin.query("SELECT count(*)::int AS n FROM app_state WHERE key LIKE 'hrn_custos_balanco%'")).rows[0].n;
+  const plan=await importCostSheet(file,who);
+  assert.deepEqual([plan.month,plan.items,plan.helices,plan.changed,plan.changes[0].before,plan.changes[0].after,plan.without.map(item=>item.sku),plan.unknown.map(item=>item.sku),await count()],['2026-11',2,1,1,10,12,['ZERO'],['FORA'],0]);
+  const save=(buffer,month,expectedPlan)=>importCostSheet(buffer,{...who,preview:false,month,expectedPlan});
+  await assert.rejects(save(file,'2999-01',plan.planToken),/mês/);await assert.rejects(save(file,'2026-11','x'),{code:'COST_SHEET_STALE'});
+  assert.deepEqual(await save(file,'2026-11',plan.planToken),{month:'2026-11',items:2});
+  await assert.rejects(save(file,'2026-11',plan.planToken),{code:'COST_SHEET_STALE'});
+  const view=async()=>Object.fromEntries((await getCostSheets()).items.map(item=>[item.sku,[item.cost,item.source,item.previous,item.tiny]]));
+  assert.deepEqual(await view(),{'CON 1':[12,'helices',null,10],'CON 2':[5,'tiny',null,5]});
+  // Mês antigo entra só no histórico e serve de comparação.
+  const old=costSheet({general:[['CON 1','ITEM',1,8]]});
+  await save(old,'2026-10',(await importCostSheet(old,who)).planToken);
+  assert.deepEqual((await view())['CON 1'],[12,'helices',8,10]);
+  assert.deepEqual((await getCostSheets()).months.map(item=>[item.month,item.items,item.total]),[['2026-11',2,67],['2026-10',1,8]]);
+  await claimDiretoria('ana');
+  assert.equal((await getDiretoria('ana')).costs.month,'2026-11');
+  await requireOwner('ana');await assert.rejects(requireOwner('beto'),{status:403});
+  await releaseDiretoria('ana');
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='CUSTO_BALANCO'")).rows[0].n,2);
+});
+
 import {config as serverConfig} from '../../server/config.js';
 import {TINY_CONNECTION_KEY,beginTinyLogin,disconnectTiny,finishTinyLogin,getTinyStatus,setTinyDependencies,startTinyComparison,tickTiny} from '../../server/tiny-auto.js';
 import {fakeTiny,tinyOrder,tinyStock} from '../helpers/fake-tiny.js';

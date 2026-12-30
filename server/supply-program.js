@@ -31,7 +31,7 @@ function serialDate(value) {
   return date ? `${date.y}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}` : null;
 }
 const hasSheet = (book, sheet) => book.SheetNames.some(item => label(item) === label(sheet));
-function readTable(book, sheet, required) {
+export function readTable(book, sheet, required) {
   const name = book.SheetNames.find(item => label(item) === label(sheet));
   if (!name) throw new CatalogError(`A planilha precisa da aba "${sheet}".`);
   const rows = XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, defval: null, raw: true });
