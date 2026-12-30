@@ -145,7 +145,7 @@ function olderSheets({ position, salesPosition, changes, balances, lastSales }) 
 // Suprimentos recebem sempre físico e vendido (decisão do responsável em 23/12/2026); a seleção por produto vale para hélices, brutos e buchas.
 const isSupply = product => !HELICE_LINE_TYPES.includes(product.item_type);
 // Material de consumo contado no sistema: o físico é daqui, do Tiny vem só o vendido (decisão do responsável em 29/12/2026).
-const pcpFields = (product, control) => isSupply(product) ? TINY_IMPORT_FIELDS.filter(field => field !== 'physical_quantity' || !control.has(product)) : tinyImportFields(product);
+export const pcpFields = (product, control) => isSupply(product) ? TINY_IMPORT_FIELDS.filter(field => field !== 'physical_quantity' || !control.has(product)) : tinyImportFields(product);
 // Suprimento sem mudança não repete no histórico: a leitura usa a última posição gravada, que é a mesma.
 const same = (a, b) => a !== null && a !== undefined && b !== null && b !== undefined && Number(a) === Number(b);
 const isRepeated = item => !HELICE_LINE_TYPES.includes(item.itemType) && same(item.previous, item.current) && same(item.previousMetrics.expected_outgoing_quantity, item.metrics.expected_outgoing_quantity);

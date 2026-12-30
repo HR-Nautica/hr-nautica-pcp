@@ -2070,3 +2070,50 @@ test('Diretoria: só o dono vê; custo do Tiny, falta com motivo e acuracidade',
   assert.deepEqual([data.sales.complete,data.total.ruptures,data.total.counted,data.total.right],[true,2,1,0]);
   await releaseDiretoria('ana');assert.equal((await getDiretoriaAccess('beto')).access,'open');
 });
+
+import {config as serverConfig} from '../../server/config.js';
+import {TINY_CONNECTION_KEY,beginTinyLogin,disconnectTiny,finishTinyLogin,getTinyStatus,setTinyDependencies,startTinyComparison,tickTiny} from '../../server/tiny-auto.js';
+import {fakeTiny,tinyOrder,tinyStock} from '../helpers/fake-tiny.js';
+test('Tiny automático: conecta, compara com a planilha e não grava estoque nem vendido',async()=>{
+  serverConfig.proxySharedSecret='x'.repeat(40);
+  const {id,make}=consumoKit();
+  for(const sku of ['CON 1','CON 2','CON 3','CON 4'])await make(sku,'ITEM '+sku);
+  const book=rows=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Estoque físico'],...rows.map(([sku,stock])=>['Produto',sku,stock])]),'Sheet1');return XLSX.write(wb,{type:'buffer',bookType:'xlsx'});};
+  await syncTinyStock(book([['CON 1',10],['CON 2',20],['CON 3',30]]),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook([['CON 1',4],['CON 2',2]]),requestId:id()});
+  const tiny=fakeTiny({stock:[tinyStock('CON 1',10),tinyStock('CON 2',18),tinyStock('CON 4',7)],orders:[tinyOrder(1,0,[['CON 1',3]]),tinyOrder(2,3,[['CON 1',3],['NOVO',1]],{nature:'Garantia'}),tinyOrder(3,7,[['CON 2',2]])]});
+  setTinyDependencies({fetch:tiny.fetch,sleep:async()=>{}});
+  const frozen=async()=>JSON.stringify([(await admin.query('SELECT * FROM product_stock_balances ORDER BY product_id')).rows,(await admin.query('SELECT id,result FROM product_catalog_imports ORDER BY id')).rows,(await admin.query('SELECT * FROM master_items ORDER BY id')).rows]);
+  const before=await frozen();
+  assert.equal((await getTinyStatus()).connected,false);
+  assert.equal(await tickTiny(),null);
+  await assert.rejects(startTinyComparison('manual','ana'),{code:'TINY_DISCONNECTED'});
+  await assert.rejects(beginTinyLogin({clientId:'app',clientSecret:'segredo',redirectUri:'http://erp.test/outra'},'ana'),/retorno/);
+  const {url}=await beginTinyLogin({clientId:'app',clientSecret:'segredo-do-app',redirectUri:'http://erp.test/tiny'},'ana'),state=new URL(url).searchParams.get('state');
+  await assert.rejects(finishTinyLogin({code:'abc',state:'outro'},'ana'),{code:'TINY_LOGIN_STALE'});
+  await assert.rejects(finishTinyLogin({code:'abc',state},'beto'),{code:'TINY_LOGIN_STALE'});
+  await finishTinyLogin({code:'abc',state},'ana');
+  await assert.rejects(finishTinyLogin({code:'abc',state},'ana'),{code:'TINY_LOGIN_STALE'});
+  const stored=JSON.stringify([(await admin.query('SELECT value FROM app_state WHERE key=$1',[TINY_CONNECTION_KEY])).rows,(await admin.query('SELECT * FROM audit_log WHERE state_key=$1',[TINY_CONNECTION_KEY])).rows]);
+  for(const secret of ['segredo-do-app','acesso-1','renova-1'])assert.equal(stored.includes(secret),false);
+  const run=await startTinyComparison('planilha','ana');
+  await assert.rejects(startTinyComparison('manual','ana'),{code:'TINY_RUNNING'});
+  await run.done;
+  const {result,runs,connected,connected_by:by,...status}=await getTinyStatus();
+  assert.deepEqual([connected,by,status.running,runs.length,runs[0].ok,runs[0].differences],[true,'ana',null,1,true,2]);
+  assert.equal(/acesso|segredo|renova/.test(JSON.stringify(await getTinyStatus())),false);
+  assert.deepEqual(result.rows.map(row=>[row.sku,row.physical,row.tiny_physical,row.sold,row.tiny_sold,row.natures]),[['CON 1',10,10,4,6,{Venda:3,Garantia:3}],['CON 2',20,18,2,2,{Venda:2}]]);
+  assert.deepEqual([result.count.stock,result.count.stock_equal,result.count.sold_equal,result.missing.map(row=>row.sku),result.untagged.map(row=>row.sku),result.unregistered.map(row=>[row.sku,row.quantity])],[2,1,result.count.sold-1,['CON 3'],['CON 4'],[['NOVO',1]]]);
+  assert.equal(await frozen(),before);
+  // Das 7h: roda uma vez; o token é renovado sozinho.
+  const tomorrow=new Date();tomorrow.setUTCHours(39,0,0,0);
+  const daily=await tickTiny(tomorrow.getTime());await daily.done;
+  assert.equal(tiny.refresh,2);
+  assert.deepEqual((await getTinyStatus()).runs.map(item=>[item.trigger,item.ok]),[['diario',true],['planilha',true]]);
+  // Autorização vencida: para e pede nova conexão.
+  tiny.refuse=true;tiny.before=()=>({status:401});
+  await (await startTinyComparison('manual','ana')).done;
+  const lost=await getTinyStatus();
+  assert.deepEqual([lost.connected,lost.expired,lost.runs[0].ok,/venceu/.test(lost.runs[0].error),lost.result.differences],[false,true,false,true,2]);
+  await disconnectTiny('ana');
+  assert.deepEqual([(await getTinyStatus()).expired,await frozen()],[false,before]);
+});
