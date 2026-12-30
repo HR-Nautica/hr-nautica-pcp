@@ -30,7 +30,7 @@ function serialDate(value) {
   const date = typeof value === 'number' && value > 0 ? XLSX.SSF.parse_date_code(value) : null;
   return date ? `${date.y}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}` : null;
 }
-const hasSheet = (book, sheet) => book.SheetNames.some(item => label(item) === label(sheet));
+export const hasSheet = (book, sheet) => book.SheetNames.some(item => label(item) === label(sheet));
 export function readTable(book, sheet, required) {
   const name = book.SheetNames.find(item => label(item) === label(sheet));
   if (!name) throw new CatalogError(`A planilha precisa da aba "${sheet}".`);

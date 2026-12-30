@@ -27,7 +27,8 @@ Pedido do responsável: uma aba só do diretor, com faltas e o motivo, giro, acu
 Pedido do responsável em 30/12/2026: guardar os custos da planilha que ele usa todo mês no balanço patrimonial. Código em `server/cost-sheet.js`.
 
 - **Envio**: Diretoria → **Custos** → **Enviar planilha**. O sistema mostra o que muda antes de gravar. O mês vem da data no nome do arquivo e pode ser trocado.
-- **O que é lido**: só as abas `vis>fin.ATUAL` (Valor unitário) e `custos+Helices` (Custo). O arquivo não fica guardado.
-- **Qual custo vale**: item com custo na `custos+Helices` usa esse custo (decisão do responsável para hélices e buchas); os outros usam a `vis>fin.ATUAL`. As coquilhas só têm custo na `custos+Helices`.
+- **O que é lido**: só as abas `vis>fin.ATUAL` (Valor unitário), `custos+Helices` (Custo) e, se existir, `Visão Financeira do Estoque` (Valor unitário). O arquivo não fica guardado.
+- **Hélice tem dois custos** (regra do responsável): bruta, só o alumínio, na `custos+Helices`; pronta, no estoque, o da `vis>fin.ATUAL`, que já inclui o alumínio, a bucha, a caixa e a pintura. O da bruta aparece na coluna **Só o bruto** e nunca vale para a hélice pronta.
+- **Outros itens**: coquilhas, buchas e o que mais tiver custo na `custos+Helices` usam essa aba, como o Resumo SKU da planilha; o resto usa a `vis>fin.ATUAL`. Item com estoque negativo não aparece nela e usa a `Visão Financeira do Estoque`. As coquilhas só têm custo na `custos+Helices`.
 - **Histórico**: cada mês fica em `hrn_custos_balanco_AAAA_MM`; vale o mais recente. Enviar o mesmo mês de novo substitui. Cada envio vai para o `audit_log` (`CUSTO_BALANCO`), sem os valores.
 - Os custos só saem pela API da Diretoria. Nenhuma conta de compra ou produção usa custo.

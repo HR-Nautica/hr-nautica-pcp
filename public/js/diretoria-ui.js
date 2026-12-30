@@ -93,7 +93,7 @@ function drAbc(data) {
 }
 
 // ---------- Custos da planilha do balanço ----------
-const drSources = { helices: ['custos+Helices', 'Planilha do balanço, aba custos+Helices'], geral: ['vis>fin.ATUAL', 'Planilha do balanço, aba vis>fin.ATUAL'], tiny: ['Tiny', 'Não está na planilha do balanço: usa o custo médio do Tiny'] };
+const drSources = { helices: ['custos+Helices', 'Planilha do balanço, aba custos+Helices'], geral: ['vis>fin.ATUAL', 'Planilha do balanço, aba vis>fin.ATUAL'], estoque: ['Visão Financeira do Estoque', 'Planilha do balanço, aba Visão Financeira do Estoque (item com estoque negativo)'], tiny: ['Tiny', 'Não está na planilha do balanço: usa o custo médio do Tiny'] };
 async function drCosts() {
   const body = $('dr-body'), open = () => body.isConnected && drTab === 'custos';
   body.innerHTML = '<p role="status">Carregando custos…</p>';
@@ -108,16 +108,16 @@ async function drCosts() {
   $('dr-send').onclick = drSendCosts;
   const moved = item => Math.abs(change(item) ?? 0) >= 0.0005;
   drList({ page: 'dr-custos', rows: data.items, empty: 'Nenhum custo para os filtros escolhidos.', filters: [['dr-source', (item, value) => item.source === value], ...(before ? [['dr-moved', moved]] : [])], columns: [
-    { label: 'Item', text: true, get: item => item.description }, { label: 'Custo', get: item => item.cost }, { label: 'De onde vem', text: true, get: item => drSources[item.source][0] }, { label: 'Custo do Tiny', get: item => item.tiny },
+    { label: 'Item', text: true, get: item => item.description }, { label: 'Custo', get: item => item.cost }, ...(last ? [{ label: 'Só o bruto', get: item => item.raw, tip: 'Custo da hélice ainda bruta (o alumínio), da aba custos+Helices. O custo da hélice pronta já inclui esse valor, a bucha, a caixa e a pintura.' }] : []), { label: 'De onde vem', text: true, get: item => drSources[item.source][0] }, { label: 'Custo do Tiny', get: item => item.tiny },
     ...(before ? [{ label: 'Em ' + drMonth(before.month), get: item => item.previous }, { label: 'Variação', get: change }] : [])],
-  row: item => { const diff = change(item); return '<tr>' + drItem(item) + drCell('<strong>' + drCents(item.cost) + '</strong>' + (item.unit ? '<small>por ' + escapeHtml(item.unit) + '</small>' : '')) + '<td title="' + drSources[item.source][1] + '">' + escapeHtml(drSources[item.source][0]) + '</td>' + drCell(drCents(item.tiny))
+  row: item => { const diff = change(item); return '<tr>' + drItem(item) + drCell('<strong>' + drCents(item.cost) + '</strong>' + (item.unit ? '<small>por ' + escapeHtml(item.unit) + '</small>' : '')) + (last ? drCell(drCents(item.raw)) : '') + '<td title="' + drSources[item.source][1] + '">' + escapeHtml(drSources[item.source][0]) + '</td>' + drCell(drCents(item.tiny))
     + (before ? drCell(drCents(item.previous)) + drCell(diff === null ? '—' : moved(item) ? (diff > 0 ? '+' : '') + drPercent(diff) : 'igual') : '') + '</tr>'; } });
 }
 
 // Envio mensal: confere antes de gravar.
 function drSendCosts() {
   const body = $('dr-body');
-  body.innerHTML = '<section class="sync-shell"><div class="card sync-upload"><label class="sync-drop"><strong>Planilha do balanço</strong><span>Visão Financeira do estoque (.xlsx ou .xlsm), com as abas vis&gt;fin.ATUAL e custos+Helices. Só essas duas são lidas.</span><input id="dr-file" type="file" accept=".xlsx,.xlsm" aria-label="Planilha do balanço"><span class="secondary sync-choose">Selecionar</span></label></div>'
+  body.innerHTML = '<section class="sync-shell"><div class="card sync-upload"><label class="sync-drop"><strong>Planilha do balanço</strong><span>Visão Financeira do estoque (.xlsx ou .xlsm), com as abas vis&gt;fin.ATUAL e custos+Helices. As abas sem custo de produto não são lidas.</span><input id="dr-file" type="file" accept=".xlsx,.xlsm" aria-label="Planilha do balanço"><span class="secondary sync-choose">Selecionar</span></label></div>'
     + '<p id="dr-status" role="status" aria-live="polite"></p><div id="dr-preview"><div class="sync-actions"><button type="button" class="secondary" id="dr-back">Voltar</button></div></div></section>';
   const input = $('dr-file'), status = $('dr-status'), panel = $('dr-preview'), metric = (label, value) => '<div class="card sync-metric"><small>' + label + '</small><strong>' + value + '</strong></div>';
   const group = (title, list, line) => list.length ? '<details class="card sync-group"><summary><span>' + title + '</span><span class="badge">' + drNumber(list.length) + '</span></summary><ul>' + list.map(item => '<li><strong>' + escapeHtml(item.sku) + '</strong> · ' + escapeHtml(item.description) + line(item) + '</li>').join('') + '</ul></details>' : '';
@@ -132,7 +132,7 @@ function drSendCosts() {
       const payload = { fileBase64, fileName: file.name }, plan = await request(DR_API + '/custos/preview', { method: 'POST', body: JSON.stringify(payload) });
       if (!panel.isConnected) return;
       panel.innerHTML = '<div class="sync-review-head"><div><h3>Confira antes de confirmar</h3><p>' + escapeHtml(plan.fileName) + '</p></div><span class="badge warn">Nada foi gravado ainda</span></div>'
-        + '<div class="sync-metrics">' + metric('Custos na planilha', drNumber(plan.items)) + metric('Da aba custos+Helices', drNumber(plan.helices)) + metric('Mudam de valor', drNumber(plan.changed)) + metric('Sem custo', drNumber(plan.without.length)) + metric('Total do balanço', drCents(plan.total)) + '</div>'
+        + '<div class="sync-metrics">' + metric('Custos na planilha', drNumber(plan.items)) + metric('Hélices com custo do bruto', drNumber(plan.raw)) + metric('Mudam de valor', drNumber(plan.changed)) + metric('Sem custo', drNumber(plan.without.length)) + metric('Total do balanço', drCents(plan.total)) + '</div>'
         + '<label class="dr-month">Mês da planilha<input id="dr-month" type="month" max="' + plan.limit + '" value="' + plan.month + '" required></label><p id="dr-month-note"></p>'
         + group('Custos que mudam 1% ou mais' + (plan.changed > plan.changes.length ? ' (os ' + plan.changes.length + ' maiores de ' + drNumber(plan.changed) + ')' : ''), plan.changes, item => ': ' + drCents(item.before) + ' → <b>' + drCents(item.after) + '</b>')
         + group('Sem custo na planilha', plan.without, item => item.tiny ? ' · usa o custo do Tiny' : '') + group('Da planilha, sem cadastro no sistema', plan.unknown, () => '')
