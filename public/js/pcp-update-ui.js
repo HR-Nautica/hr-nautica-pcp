@@ -121,7 +121,8 @@ async function renderStockSync() {
     <div class="pcp-slots">${slots.map((slot, index) => `<div class="card sync-upload"><label class="sync-drop" data-pcp-slot="${slot.key}"><span class="sync-upload-icon" aria-hidden="true">${index + 1}</span><strong>${slot.title}</strong><span data-pcp-name>${slot.hint}</span>
       <input type="file" accept=".xlsx,.xls" multiple aria-label="${slot.title}"><span class="secondary sync-choose">Selecionar</span></label></div>`).join('')}</div>
     <p class="sync-rule">As duas entram juntas: se uma tiver erro, nenhuma é gravada. Exporte as duas no mesmo momento. Pode arrastar os dois arquivos de uma vez.</p>
-    <p id="tiny-status" role="status" aria-live="polite"></p><div id="tiny-preview"></div></section>`;
+    <p id="tiny-status" role="status" aria-live="polite"></p><div id="tiny-preview"></div></section><section class="card ta-card" id="tiny-auto"></section>`;
+  renderTinyAuto($('tiny-auto'));
   const shell = host.querySelector('.sync-shell'), status = $('tiny-status'), panel = $('tiny-preview'), audit = $('tiny-last-update');
   const files = { stock: null, sales: null };
   const informed = new Map();
@@ -212,6 +213,7 @@ async function renderStockSync() {
         if (saved.lastUpdate) showLastUpdate(saved.lastUpdate);
         panel.innerHTML = pcpReviewMarkup(saved, true) + '<div class="sync-footer"><p>Atualização registrada. ' + pcpAverages(saved) + '</p><div class="sync-buttons"><button id="tiny-reset" class="secondary">Enviar outras</button><button id="pcp-supplies" class="secondary">Ver Suprimentos</button><button id="pcp-analysis">Ver Hélices</button></div></div>';
         $('tiny-reset').onclick = () => renderStockSync();
+        renderTinyAuto($('tiny-auto'));
         $('pcp-supplies').onclick = () => navigateErpPage('analysis-suprimentos');
         $('pcp-analysis').onclick = () => navigateErpPage('analysis-helice');
         status.textContent = '';

@@ -517,3 +517,18 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .dr-class--B { background: #2b4260; }
 .dr-table .dr-total td { border-top: 2px solid #38506f; }
 .nav-group[hidden] { display: none; }
+/* Tiny automático (Atualizar PCP) */
+.ta-card { margin-top: 20px; padding: 16px; }
+.ta-card:empty { display: none; }
+.ta-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.ta-head h3 { margin: 0; }
+.ta-steps { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 8px; font-size: 14px; }
+.ta-copy { display: flex; gap: 8px; margin-top: 6px; max-width: 520px; }
+.ta-copy input { flex: 1; min-width: 0; }
+.ta-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; }
+.ta-form label { display: grid; gap: 6px; min-width: 0; }
+.ta-form input { width: 100%; min-width: 0; }
+.ta-bad { margin: 0 0 12px; color: #ff9aa4; font-size: 14px; }
+.ta-wait { margin: 0 0 12px; color: #fbbf24; font-size: 14px; }
+.ta-tiles { margin-bottom: 8px; }
+@media (max-width: 700px) { .ta-form { grid-template-columns: 1fr; } }

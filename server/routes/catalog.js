@@ -283,6 +283,7 @@ for (const preview of [true, false]) {
 
 export default router;
 import { syncTinyStock, getLastTinyStockUpdate, identifyPcpFiles } from '../tiny-stock-sync.js';
+import { startTinyComparison } from '../tiny-auto.js';
 router.get('/stock/last-update',async(req,res,next)=>{try{res.json({ok:true,lastUpdate:await getLastTinyStockUpdate(String(req.query.scope??'all'))});}catch(error){reply(error,res,next);}});
 // Atualizar PCP: estoque do Tiny e peças vendidas entram sempre juntos, na mesma transação.
 for(const preview of [true,false])router.post(preview?'/stock/preview':'/stock/sync',async(req,res,next)=>{try{
@@ -293,6 +294,9 @@ for(const preview of [true,false])router.post(preview?'/stock/preview':'/stock/s
  });
  const {stock,sales}=identifyPcpFiles(files);
  if(!preview&&!/^[0-9a-f]{64}$/.test(String(req.body?.expectedPlan||'')))throw new CatalogError('Analise as planilhas antes de confirmar.');
- res.json({ok:true,...await syncTinyStock(stock.buffer,{actor:actor(req),fileName:stock.name,sales:sales.buffer,salesFileName:sales.name,requestId:req.body?.requestId,preview,expectedPlan:req.body?.expectedPlan,scope:req.body?.scope??'all',confirmSalesDrop:req.body?.confirmSalesDrop===true,confirmOlder:req.body?.confirmOlder===true,
-  stockAt:stock.at,salesAt:sales.at,requireExportTime:true,posted:req.body?.posted&&typeof req.body.posted==='object'?req.body.posted:null})});
+ const result=await syncTinyStock(stock.buffer,{actor:actor(req),fileName:stock.name,sales:sales.buffer,salesFileName:sales.name,requestId:req.body?.requestId,preview,expectedPlan:req.body?.expectedPlan,scope:req.body?.scope??'all',confirmSalesDrop:req.body?.confirmSalesDrop===true,confirmOlder:req.body?.confirmOlder===true,
+  stockAt:stock.at,salesAt:sales.at,requireExportTime:true,posted:req.body?.posted&&typeof req.body.posted==='object'?req.body.posted:null});
+ res.json({ok:true,...result});
+ // Planilha gravada: compara com o Tiny do mesmo momento, em segundo plano. Sem conexão com o Tiny, não faz nada.
+ if(!preview&&!result.idempotent)startTinyComparison('planilha',actor(req)).catch(()=>{});
 }catch(error){reply(error,res,next);}});
