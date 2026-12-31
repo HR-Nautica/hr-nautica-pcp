@@ -2,16 +2,19 @@ import { applyControl, readControl } from './consumo-stock.js';
 import { readHeliceOrders } from './helice-order-store.js';
 import { readLiga } from './liga-stock.js';
 import { boardStageOf, readBrutoProducts, readOpenBrutoLots } from './production-board.js';
-import { BRUTO_LAST_STAGE, FINISHED_STAGE, buchaStageOf } from './production-stages.js';
+import { BRUTO_LAST_STAGE, FINISHED_STAGE } from './production-stages.js';
 import { supplySku } from './supply-program.js';
 import { unitFactor } from './supply-bom.js';
 import { outsideTiny } from './tiny-position.js';
 
 // Estoque do balanço que vem do PCP (decisão do responsável em 31/12/2026): do Tiny, só o estoque acabado; o que está em processo vem daqui.
 // - Brutos em estoque e peças em processo, do polimento em diante. Em "Produzindo fundido" a liga ainda não foi baixada e conta como liga.
-// - Buchas: finalizadas, para vulcanizar, em retrabalho e aguardando recebimento, como a coluna TOTAL da planilha.
+// - Buchas: as do Tiny MAIS as do PCP, como na planilha do balanço. No PCP entram as prontas para uso e todas as OPs abertas pelo preço de custo,
+//   porque a matéria-prima é comprada na abertura da OP.
 // - Liga e materiais com o saldo no PCP. Material ainda não contado aqui continua com o saldo do Tiny.
 export const ALLOY_SKU = 'HR ALU 001';
+// Posição guardada por uma regra anterior é relida (balance-closing.js).
+export const OWN_RULE = 2;
 const isAlloy = sku => /^HR ALU\b/.test(sku), isFoundry = code => /^(COQUILHA \d+|INJETADA)$/.test(code);
 // Cadastros do Tiny para bruto (B …, HR-HC, HR-HI): as mesmas peças já vêm das etapas do PCP.
 export const isTinyRaw = (sku, description) => /^(B |HR-H[CI]-|COQUILHA \d|NR \d|INJETADA$)/.test(sku) || /^H[ÉE]LICE (BRUTA|COQUILHADA)/i.test(String(description ?? '').trim());
@@ -45,13 +48,13 @@ export async function readOwnStock(client) {
   const byId = new Map(items.map(item => [item.id, item]));
   // Pronta no PCP e ainda não lançada no Tiny: saiu do processo e o estoque acabado não a mostra.
   for (const order of orders) if (!order.kind && order.status === 'completed' && outsideTiny({ at: order.finished_at, in_tiny: order.in_tiny, not_in_tiny_at: order.not_in_tiny_at }, byId.get(order.product_id)?.source_position_at)) add('pronta', supplySku(order.sku), 'Pronta, ainda fora do Tiny', Number(order.finished_quantity ?? 0));
+  for (const item of items) if (item.item_type === 'Bucha' && item.stock_authority === 'erp') add('bucha', supplySku(item.primary_sku), 'Bucha pronta para uso', Number(item.physical_quantity ?? 0));
+  for (const order of open) if (order.kind === 'bucha') add('bucha', supplySku(order.sku), 'Bucha em OP', Number(order.remaining_quantity));
   // Saldos do PCP que entram no lugar dos do Tiny, também quando são zero.
-  const replaced = {}, buchas = new Map(items.filter(item => item.item_type === 'Bucha' && item.stock_authority === 'erp' && item.physical_quantity !== null).map(item => [item.id, Number(item.physical_quantity)]));
-  for (const order of open) if (order.kind === 'bucha' && buchas.has(order.product_id) && ['vulcanizacao', 'retrabalho', 'recebimento'].includes(buchaStageOf(order))) buchas.set(order.product_id, buchas.get(order.product_id) + Number(order.remaining_quantity));
-  for (const [id, quantity] of buchas) { const item = byId.get(id); replaced[supplySku(item.primary_sku)] = { kind: 'bucha', quantity, unit: 'PÇ', description: item.description }; }
+  const replaced = {};
   for (const item of applyControl(items.filter(entry => entry.item_type !== 'Bucha'), await readControl(client))) if (item.controlled && !item.uncounted && item.physical_quantity !== null) replaced[supplySku(item.primary_sku)] = { kind: 'material', quantity: Number(item.physical_quantity), unit: item.unit, description: item.description };
   const { balance_kg: alloy } = await readLiga(client);
-  return { lines: [...lines.values()], replaced, alloy };
+  return { rule: OWN_RULE, lines: [...lines.values()], replaced, alloy };
 }
 
 // Custo por peça do bruto: coquilha = alumínio × peso (já em `costs`); NR = custo da planilha, pela média das hélices que o usam.
@@ -67,15 +70,15 @@ export function valueOwnStock(own, { book = {}, costs = {}, raw = {}, categoryOf
   const push = (sku, description, quantity, unit, category, kind) => { if (quantity > 0) rows.push({ sku, description, quantity, unit, category, kind }); };
   for (const line of own.lines) {
     if (line.kind === 'pronta') push(line.sku, line.description, line.quantity, book[line.sku]?.[0] || costs[line.sku]?.cost || 0, 'OK', line.kind);
+    else if (line.kind === 'bucha') push(line.sku, line.description, line.quantity, costs[line.sku]?.cost || 0, 'MP', line.kind);
     else push(line.sku, line.description, line.quantity, rawUnit(line, costs, raw), 'MP', line.kind);
   }
   for (const [sku, { kind, quantity, unit, description }] of Object.entries(own.replaced)) {
-    const category = kind === 'bucha' ? 'MP' : book[sku]?.[1] ?? categoryOf(sku, description), cost = costs[sku], factor = cost ? unitFactor(cost.unit, unit) : 1;
+    const category = book[sku]?.[1] ?? categoryOf(sku, description), cost = costs[sku], factor = cost ? unitFactor(cost.unit, unit) : 1;
     // Acabado é sempre do Tiny. Sem como converter a unidade do custo (latão em metros, custo em kg), fica o saldo do Tiny.
     if (category === 'OK' || !factor) continue;
     dropped.add(sku);
-    // Material vale o valor unitário da planilha do balanço; bucha, o da custos+Helices.
-    push(sku, description, quantity, ((kind === 'material' && book[sku]?.[0]) || cost?.cost || 0) / factor, category, kind);
+    push(sku, description, quantity, (book[sku]?.[0] || cost?.cost || 0) / factor, category, kind);
   }
   if (alloyKnown) push(ALLOY_SKU, 'Liga de alumínio', own.alloy, book[ALLOY_SKU]?.[0] || costs[ALLOY_SKU]?.cost || 0, 'MP', 'liga');
   return { rows, skip: (sku, description) => dropped.has(sku) || isTinyRaw(sku, description) || alloyKnown && isAlloy(sku) };
