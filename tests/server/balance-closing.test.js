@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { categoryOf, monthOf, rowsFromStock, summarize } from '../../server/balance-closing.js';
+import { categoryOf, exactBook, monthOf, rowsFromStock, summarize } from '../../server/balance-closing.js';
 import { parseCostSheet } from '../../server/cost-sheet.js';
 import { isPrivateStateKey } from '../../server/state-write-policy.js';
 import { costSheet } from '../helpers/cost-sheet.js';
@@ -17,6 +17,13 @@ test('fechamento pelo Tiny: valor e categoria da planilha, custo do Tiny no que 
   const { categories, total, items } = summarize(rows);
   assert.deepEqual([total, items, categories.map(({ name, value, items: count }) => [name, value, count])], [41, 3, [['EM', 20, 1], ['IMOBILIZADO', 0, 0], ['MP', 15, 1], ['OK', 6, 1]]]);
   assert.equal(summarize([]).categories[0].share, 0);
+});
+
+test('com as mesmas quantidades da planilha, o fechamento dá o mesmo total', () => {
+  const rows = [['A', 'A', 300, 7.59, 2275.5, 'OK', null], ['B', 'B - MP', 3, 1.33, 4, 'MP', null], ['C', 'C', 5, 0, 0, 'OK', null]], book = { A: [7.59, 'OK'], B: [1.33, 'MP'], C: [null, 'OK'], D: [2, 'EM'] };
+  const stock = Object.fromEntries(rows.map(([sku, name, quantity]) => [sku, [quantity, name]]));
+  assert.deepEqual(summarize(rowsFromStock(stock, exactBook(book, rows))), summarize(rows));
+  assert.deepEqual([exactBook(book, rows).D, book.A], [[2, 'EM'], [7.59, 'OK']]);
 });
 
 test('fechamento pela planilha: usa o valor total e a categoria dela', () => {
