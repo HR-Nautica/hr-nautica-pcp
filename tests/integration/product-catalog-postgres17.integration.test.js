@@ -2139,6 +2139,29 @@ test('balanço: a planilha fecha o mês dela, o primeiro Atualizar PCP fecha o s
   assert.ok(stored.length>=5);assert.deepEqual(Object.keys(data).filter(key=>key.startsWith('hrn_custos_')),[]);
 });
 
+import {standardRouting,brutoRouting,buchaRouting} from '../../server/production-stages.js';
+test('balanço: brutos, etapas, buchas, liga e material contado vêm do PCP',async()=>{
+  const {make,count}=consumoKit(),helice={family:'helices',itemType:'Hélice usinada',unit:'UN'},bruto={family:'helices',itemType:'Hélice bruta',unit:'UN'};
+  const ids={};for(const [sku,name,extra]of[['H 22','HÉLICE H 22',helice],['H NR','HÉLICE H NR',helice],['COQUILHA 22','Bruto 22',bruto],['NR 22','Bruto NR 22',bruto],['HR BH 1','BUCHA',{itemType:'Bucha'}],['HR MP 1','COLA - MP',{}],['HR MP 2','ANEL - MP',{}]])ids[sku]=await make(sku,name,extra);
+  for(const [parent,child]of[['H 22','COQUILHA 22'],['H NR','NR 22']])await admin.query("INSERT INTO product_bom_lines(parent_product_id,child_product_id,quantity,unit,link_status,source_line_id,source_payload,created_by,updated_by) VALUES($1,$2,NULL,NULL,'pending',$3,'{}','ana','ana')",[ids[parent],ids[child],'bal:'+parent]);
+  for(const [sku,quantity]of[['COQUILHA 22',10],['NR 22',4],['HR BH 1',30]])await admin.query("INSERT INTO product_stock_balances(product_id,physical_quantity,stock_authority,source_position_at,updated_by) VALUES($1,$2,'erp',now(),'ana') ON CONFLICT(product_id) DO UPDATE SET physical_quantity=EXCLUDED.physical_quantity,stock_authority='erp'",[ids[sku],quantity]);
+  await count([['HR MP 1',8]],'');
+  await admin.query("INSERT INTO app_state(key,value,version,updated_at) VALUES('hrn_liga_stock_v1',$1,1,now())",[JSON.stringify({balance_kg:50,movements:[]})]);
+  const order=async(number,sku,kind,routing,stage,quantity,extra={})=>admin.query('INSERT INTO app_state(key,value,version,updated_at) VALUES($1,$2,1,now())',['hrn_helice_order_v1:'+number,JSON.stringify({id:number,number,...(kind?{kind}:{}),product_id:ids[sku],sku,description:sku,quantity,remaining_quantity:quantity,status:'open',completed_stage_count:stage,routing,consumption:[],version:1,...extra})]);
+  await order('A','COQUILHA 22','bruto',brutoRouting(),0,100);await order('B','COQUILHA 22','bruto',brutoRouting(),1,7);
+  await order('C','H 22',null,standardRouting(),3,5);await order('D','H 22',null,standardRouting(),6,2,{status:'waiting'});await order('E','H NR',null,standardRouting(),5,3);
+  await order('F','HR BH 1','bucha',buchaRouting(),1,40);await order('G','HR BH 1','bucha',buchaRouting(),2,6);await order('H','H 22',null,standardRouting(),3,9,{status:'cancelled'});
+  const who={actor:'ana',fileName:'balanco 01.10.26.xlsx'},file=costSheet({general:[['H 22','HÉLICE H 22',1,90],['H NR','HÉLICE H NR',1,95],['HR ALU 001','ALUMÍNIO',1,15]],helices:[['H 22','HÉLICE H 22',70],['H NR','HÉLICE H NR',66],['HR BH 1','BUCHA',4],['HR MP 1','COLA - MP',2]]});
+  await importCostSheet(file,{...who,preview:false,month:'2026-10',aluminum:10,expectedPlan:(await importCostSheet(file,who)).planToken});
+  await recordPosition(admin,{'H 22':[2,'HÉLICE H 22'],'HR BH 1':[999,'BUCHA'],'HR MP 1':[999,'COLA - MP'],'HR ALU 001':[999,'ALUMÍNIO'],'B H 22':[241,'HÉLICE BRUTA'],'HR-HC-022':[500,'HÉLICE COQUILHADA DA COQUILHA 22']},{fileName:'tiny.xlsx',at:'2026-11-02T12:00:00Z'},'pcp');
+  const [closing]=(await getBalance()).closings,kinds=Object.fromEntries(closing.system.map(group=>[group.kind,group.items.map(item=>[item.sku,item.quantity,item.value])]));
+  // COQUILHA 22: 3 kg × 10. A OP A ainda está na fundição e conta como liga; a F ainda não foi usinada.
+  assert.deepEqual(kinds,{processo:[['COQUILHA 22',7,210],['COQUILHA 22',7,210],['NR 22',3,198]],bruto:[['COQUILHA 22',10,300],['NR 22',4,264]],bucha:[['HR BH 1',36,144]],liga:[['HR ALU 001',50,750]],material:[['HR MP 1',8,16]]});
+  assert.deepEqual([closing.categories.find(item=>item.name==='OK').value,closing.items,closing.pending],[180,6,[]]);
+  const sheet=XLSX.read((await exportBalance('2026-11')).buffer,{type:'buffer'});
+  assert.deepEqual([...new Set(XLSX.utils.sheet_to_json(sheet.Sheets.Itens).map(row=>row.Origem))],['Tiny','PCP']);
+});
+
 import {config as serverConfig} from '../../server/config.js';
 import {TINY_CONNECTION_KEY,beginTinyLogin,disconnectTiny,finishTinyLogin,getTinyStatus,setTinyDependencies,startTinyComparison,tickTiny} from '../../server/tiny-auto.js';
 import {fakeTiny,tinyOrder,tinyStock} from '../helpers/fake-tiny.js';

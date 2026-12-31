@@ -41,7 +41,11 @@ Pedido do responsável em 30/12/2026: guardar os custos da planilha que ele usa 
 Diretoria → **Balanço** mostra, por mês, o valor, a quantidade de itens e o % de cada categoria (EM, IMOBILIZADO, MP e OK), com a variação sobre o mês anterior. **Baixar Excel** traz o resumo e a lista de itens.
 
 - **Planilha do balanço enviada em Custos**: é o fechamento do mês dela, com o valor total e a categoria que estão na planilha.
-- **Sem a planilha do mês**: o primeiro **Atualizar PCP** do mês fecha sozinho, com o estoque do Tiny × valor unitário e categoria da última planilha. Os envios seguintes não mudam o mês fechado; **Refazer** troca pela última posição do Tiny.
+- **Sem a planilha do mês**: o primeiro **Atualizar PCP** do mês fecha sozinho, com o valor unitário e a categoria da última planilha (decisão do responsável em 31/12/2026: do Tiny, só o estoque acabado; o que está em processo vem do PCP, `server/balance-stock.js`). Os envios seguintes não mudam o mês fechado; **Refazer** troca pela última posição do Tiny.
 - Item com estoque zero ou negativo não entra. Item novo usa o custo médio do Tiny e a categoria pela regra (`categoryOf`), e aparece para conferência. Item sem custo soma zero e também aparece.
-- Os valores unitários são os da planilha, inclusive para as coquilhas: a regra do alumínio × peso não vale aqui.
+- **Do PCP**: brutos em estoque e peças em processo, do polimento em diante (coquilha = alumínio × peso; NR = custo da planilha, pela média das hélices que o usam); buchas finalizadas, para vulcanizar, em retrabalho e aguardando recebimento, pelo custo da `custos+Helices`; liga, quando o saldo está informado; materiais já contados. Peça em "Produzindo fundido" ainda conta como liga.
+- **Do Tiny**: o acabado e os materiais que o PCP ainda não controla, listados para conferência. Os cadastros de bruto do Tiny (`B …`, `HR-HC`, `HR-HI`) não entram, para não contar a mesma peça duas vezes.
+- Hélice finalizada no PCP e ainda não lançada no Tiny entra como acabada, em linha própria.
+- As quantidades do PCP são as do momento do Atualizar PCP e ficam guardadas com a posição.
+- Mês fechado pela planilha do balanço continua igual à planilha.
 - Código: `server/balance-closing.js`. Chaves privadas `hrn_custos_fechamento_AAAA_MM`, `hrn_custos_posicao_v1` e `hrn_custos_categorias_v1`.
