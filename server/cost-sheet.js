@@ -3,6 +3,7 @@ import XLSX from 'xlsx';
 import { categoryOf, saveSheetClosing } from './balance-closing.js';
 import { transaction, withConnection } from './database.js';
 import { readCosts } from './item-costs.js';
+import { readBrassCosts } from './brass-costs.js';
 import { readLiga } from './liga-stock.js';
 import { CatalogError } from './product-catalog.js';
 import { hasSheet, readTable, supplySku } from './supply-program.js';
@@ -72,18 +73,20 @@ async function readSheets(client, limit = null) {
   const rows = (await client.query("SELECT value,version FROM public.app_state WHERE left(key,length($1))=$1 ORDER BY key DESC LIMIT $2", [COST_SHEET_PREFIX, limit])).rows;
   return rows.map(row => ({ ...JSON.parse(row.value), version: row.version }));
 }
-// Custo que vale para cada item: { cost, unit, source: 'helices' | 'geral' | 'estoque' | 'aluminio' | 'tiny' }.
-export function mergeCosts(sheet, tiny, weights = {}) {
+// Custo que vale para cada item: { cost, unit, source: 'helices' | 'geral' | 'estoque' | 'aluminio' | 'nota' | 'tiny' }.
+// brass: custo médio do latão pelas notas de entrada (brass-costs.js).
+export function mergeCosts(sheet, tiny, weights = {}, brass = {}) {
   const items = {};
   for (const [sku, { cost, unit }] of Object.entries(tiny ?? {})) items[sku] = { cost, unit, source: 'tiny' };
   for (const [sku, { cost, unit, tab }] of Object.entries(sheet?.items ?? {})) items[sku] = { cost, unit, source: tab };
   // Coquilha sem peso cadastrado fica sem custo.
   if (sheet?.aluminum > 0) for (const [code, weight] of Object.entries(weights)) if (isFoundry(code) && weight > 0) items[code] = { cost: Math.round(sheet.aluminum * weight * 100) / 100, unit: 'PÇ', source: 'aluminio' };
+  for (const { sku, cost } of Object.values(brass)) items[sku] = { cost, unit: 'KG', source: 'nota' };
   return items;
 }
 export async function readCurrentCosts(client) {
-  const [sheet] = await readSheets(client, 1), tiny = await readCosts(client), { weights } = await readLiga(client);
-  return { items: mergeCosts(sheet, tiny.items, weights), raw: sheet?.raw ?? {}, month: sheet?.month ?? null, file_name: sheet?.file_name ?? null, updated_at: sheet?.updated_at ?? null, tiny_at: tiny.updated_at };
+  const [sheet] = await readSheets(client, 1), tiny = await readCosts(client), { weights } = await readLiga(client), brass = await readBrassCosts(client);
+  return { items: mergeCosts(sheet, tiny.items, weights, brass.items), raw: sheet?.raw ?? {}, month: sheet?.month ?? null, file_name: sheet?.file_name ?? null, updated_at: sheet?.updated_at ?? null, tiny_at: tiny.updated_at };
 }
 
 const products = async client => new Map((await client.query('SELECT primary_sku,description FROM public.master_items')).rows.map(row => [supplySku(row.primary_sku), row.description]));
@@ -127,7 +130,7 @@ export const getCostSheets = () => withConnection(async client => {
   const sheets = await readSheets(client), tiny = await readCosts(client), known = await products(client), [last, before] = sheets, { weights } = await readLiga(client);
   const links = new Map((await client.query(`SELECT p.primary_sku AS sku,array_agg(DISTINCT c.primary_sku ORDER BY c.primary_sku) AS brutos FROM public.product_bom_lines b
     JOIN public.master_items p ON p.id=b.parent_product_id JOIN public.master_items c ON c.id=b.child_product_id WHERE c.item_type='Hélice bruta' GROUP BY p.primary_sku`)).rows.map(row => [supplySku(row.sku), row.brutos.map(supplySku)]));
-  const current = mergeCosts(last, tiny.items, weights), past = mergeCosts(before, {}, weights);
+  const current = mergeCosts(last, tiny.items, weights, (await readBrassCosts(client)).items), past = mergeCosts(before, {}, weights);
   const items = Object.entries(current).filter(([sku]) => known.has(sku)).map(([sku, item]) => ({ sku, description: known.get(sku), ...item, tiny: tiny.items[sku]?.cost ?? null, previous: past[sku]?.cost ?? null, ...rawCost({ sku, description: known.get(sku), brutos: links.get(sku) ?? [], raw: last?.raw ?? {}, current, weights }) }));
   return { items, withoutWeight: [...known.keys()].filter(sku => isFoundry(sku) && !(weights[sku] > 0)), tinyAt: tiny.updated_at, months: sheets.map(({ month, file_name, updated_at, total, aluminum, items: list }) => ({ month, aluminum: aluminum ?? null, fileName: file_name, updatedAt: updated_at, total, items: Object.keys(list).length })) };
 });

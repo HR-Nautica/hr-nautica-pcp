@@ -541,3 +541,9 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ta-wait { margin: 0 0 12px; color: #fbbf24; font-size: 14px; }
 .ta-tiles { margin-bottom: 8px; }
 @media (max-width: 700px) { .ta-form { grid-template-columns: 1fr; } }
+.la-receive { display: grid; gap: 10px; margin: 10px 0; }
+.la-receive fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line, #24324a); border-radius: 10px; }
+.la-receive legend { padding: 0 6px; }
+.la-receive p, .la-receive .la-item { grid-column: 1 / -1; margin: 0; }
+.la-receive select { width: 100%; min-width: 0; }
+.la-receive input[readonly] { opacity: .75; }

@@ -6,7 +6,9 @@ import { refuseIfOpenedAfter } from './open-guard.js';
 import { PURCHASE_ORDER_PREFIX, getBrutoAnalysis } from './bruto-analysis.js';
 import { brutoStockIssue, readBrutoProducts } from './production-board.js';
 import { getBuchaAnalysis } from './bucha-analysis.js';
-import { moveLatao, roundMeters } from './latao-stock.js';
+import { brassKgPerMeter, moveLatao, roundMeters } from './latao-stock.js';
+import { parseNfe, recordBrassCosts, suggestItems } from './brass-costs.js';
+import { readCurrentCosts } from './cost-sheet.js';
 
 // Ordens de compra de brutos de fornecedor (NR) — decisão do responsável em 21/12/2026:
 // quantidade pela regra de meses de cobertura, OC registrada e exportada em Excel, recebimento dá entrada no estoque.
@@ -327,23 +329,43 @@ export async function createLataoOrder(input, actor) {
   });
 }
 
+// Lê a nota e sugere o item de cada latão pendente. Não grava nada.
+export async function previewLataoInvoice(orderId, buffer) {
+  const { key, number, supplier, issued_at, items } = parseNfe(buffer), order = (await listPurchaseOrders()).find(item => item.id === String(orderId).toLowerCase());
+  if (!order || order.kind !== 'latao') throw new CatalogError('Ordem de compra de latão não encontrada.', 'PO_NOT_FOUND', 404);
+  const diameters = order.lines.filter(line => line.quantity > line.received_quantity).map(line => line.diameter);
+  return { key, number, supplier, issued_at, items: items.map(({ index, description, unit, quantity, value, cost_kg }) => ({ index, description, unit, quantity, value, cost_kg })), suggested: suggestItems(diameters, items), weights: Object.fromEntries(diameters.map(diameter => [diameter, brassKgPerMeter(diameter)])) };
+}
+
+// O custo vem da nota: `nfe` (XML) com o item de cada latão, ou `costKg` digitado por quem só tem o papel.
 export async function receiveLataoOrder(orderId, input, actor) {
   validActor(actor);
   const requestId = validRequest(input?.requestId), version = input?.version;
   const invoice = String(input?.invoice ?? '').trim(), notes = String(input?.notes ?? '').trim().slice(0, 500);
   if (!Number.isSafeInteger(version) || version < 1) throw new CatalogError('Versão da ordem inválida.');
   if (!invoice || invoice.length > 60) throw new CatalogError('Informe o número da nota fiscal (até 60 caracteres).');
+  const nfe = input?.nfe ? parseNfe(Buffer.from(String(input.nfe), 'base64')) : null;
+  if (nfe && nfe.number !== invoice) throw new CatalogError(`O XML é da nota ${nfe.number}, e o número informado é ${invoice}.`);
   return transaction(async client => {
     await client.query(LOCK);
     const { key, order } = await lockOrder(client, orderId);
     if (order.kind !== 'latao') throw new CatalogError('Esta ordem não é de latão.');
     // lines: metros por latão na mesma nota fiscal; sem lines, a ordem tem um latão só.
     if (!Array.isArray(input?.lines) && order.lines.length > 1) throw new CatalogError('Informe os metros de cada latão da ordem.');
-    const received = (Array.isArray(input?.lines) ? input.lines : [{ diameter: order.lines[0].diameter, meters: input?.meters }])
+    const received = (Array.isArray(input?.lines) ? input.lines : [{ ...input, diameter: order.lines[0].diameter }])
       .filter(entry => entry?.meters !== 0).map(entry => ({ diameter: String(entry?.diameter ?? ''), meters: entry?.meters }));
+    const priced = new Map((Array.isArray(input?.lines) ? input.lines : [{ ...input, diameter: order.lines[0].diameter }]).map(entry => [String(entry?.diameter ?? ''), entry]));
     if (!received.length || received.some(({ meters }) => typeof meters !== 'number' || !Number.isFinite(meters) || roundMeters(meters) <= 0)) throw new CatalogError('Informe quantos metros chegaram: maior que zero.');
     if (new Set(received.map(entry => entry.diameter)).size !== received.length) throw new CatalogError('Há latão repetido na entrada.');
     for (const entry of received) entry.meters = roundMeters(entry.meters);
+    const costs = new Map(received.map(({ diameter }) => {
+      const { item, costKg } = priced.get(diameter), chosen = nfe && Number.isInteger(item) ? nfe.items[item] : null;
+      if (Number.isInteger(item) && !chosen) throw new CatalogError('Envie o XML da nota de novo: o item escolhido não está nela.');
+      if (!chosen && !(typeof costKg === 'number' && costKg > 0 && costKg <= 10000)) throw new CatalogError(`Latão ${diameter}: escolha o item da nota ou digite o custo por kg.`);
+      return [diameter, chosen ? { item: chosen } : { cost_kg: costKg }];
+    }));
+    const used = [...costs.values()].flatMap(cost => cost.item ? [cost.item.index] : []);
+    if (new Set(used).size !== used.length) throw new CatalogError('O mesmo item da nota foi escolhido para dois latões.');
     const total = roundMeters(received.reduce((sum, entry) => sum + entry.meters, 0));
     const previous = order.events.find(event => event.request_id === requestId);
     if (previous) {
@@ -365,10 +387,12 @@ export async function receiveLataoOrder(orderId, input, actor) {
       entry.sku = line.sku;
     }
     const credits = await moveLatao(client, received.map(entry => ({ diameter: entry.diameter, delta: entry.meters })), { type: 'entrada', actor, reference: order.number, invoice, notes });
+    const before = new Map(credits.map(credit => [credit.diameter, credit.previous]));
+    await recordBrassCosts(client, { lines: received.map(({ diameter, meters, sku }) => ({ diameter, meters, sku, before: before.get(diameter), ...costs.get(diameter) })), nfe, invoice, order: order.number, current: (await readCurrentCosts(client)).items, confirmed: input.confirmCost === true }, actor);
     order.status = order.lines.every(line => line.received_quantity >= line.quantity) ? 'received' : 'partial';
     order.version++;
     const at = new Date().toISOString();
-    order.events.push({ action: 'receive', request_id: requestId, actor, at, invoice, notes, meters: total, lines: received, credits: credits.map(({ diameter, previous: before, current }) => ({ diameter, previous: before, current })) });
+    order.events.push({ action: 'receive', request_id: requestId, actor, at, invoice, ...(nfe?.key ? { nfe: nfe.key } : {}), notes, meters: total, lines: received, credits: credits.map(({ diameter, previous: before, current }) => ({ diameter, previous: before, current })) });
     if (order.status === 'received') order.received_at = at;
     await saveOrder(client, key, order);
     await audit(client, key, 'RECEIVE_PO', order.version, { number: order.number, invoice, meters: total, credits, notes }, actor);

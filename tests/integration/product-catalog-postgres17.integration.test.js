@@ -861,13 +861,14 @@ test('latão: OC em barras com buchas, entrada com nota fiscal e baixa única ao
   const sheet=XLSX.utils.sheet_to_json(XLSX.read((await exportPurchaseOrder(order.id)).buffer).Sheets[order.number],{header:1});
   assert.ok(sheet.some(row=>row.includes('HR LR 007')&&row.includes('4 barras de 3 metros')&&String(row[4]).includes('HR BH 001')));
   await assert.rejects(exportOpenPurchaseOrders('Fornecedor a definir'),{code:'PO_NONE_OPEN'});
-  await assert.rejects(receiveLataoOrder(order.id,{requestId:'b9'.repeat(16),version:1,meters:6},'estoque'),/nota fiscal/);
-  const receipt={requestId:'b9'.repeat(16),version:1,meters:6,invoice:'12345'};
+  await assert.rejects(receiveLataoOrder(order.id,{requestId:'b9'.repeat(16),version:1,meters:6,costKg:50},'estoque'),/nota fiscal/);
+  const receipt={requestId:'b9'.repeat(16),version:1,meters:6,invoice:'12345',costKg:50};
+  await assert.rejects(receiveLataoOrder(order.id,{...receipt,costKg:undefined},'estoque'),/custo por kg/);
   assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).order.status,'partial');
   assert.equal((await receiveLataoOrder(order.id,receipt,'estoque')).idempotent,true);
   assert.deepEqual([(await latao()).stock_m,(await latao()).on_order_m],[8,6]);
-  await assert.rejects(receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:7,invoice:'1'},'estoque'),{code:'PO_EXCESS'});
-  assert.equal((await receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:6,invoice:'12346'},'estoque')).order.status,'received');
+  await assert.rejects(receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:7,invoice:'1',costKg:50},'estoque'),{code:'PO_EXCESS'});
+  assert.equal((await receiveLataoOrder(order.id,{requestId:'c9'.repeat(16),version:2,meters:6,invoice:'12346',costKg:50},'estoque')).order.status,'received');
   assert.equal((await latao()).stock_m,14);
   // OP nova de 100 pç: 10 refugadas na usinagem e 20 separadas em espera. Só o apontamento da usinagem baixa, uma única vez.
   const b1=(await getBuchaAnalysis()).rows.find(row=>row.code==='HR BH 001');
@@ -912,7 +913,7 @@ test('latão: uma OC com vários diâmetros e nota fiscal dando entrada em cada 
   assert.deepEqual(await latao(),[['3/4"',1,9],['7/8"',0,3]]);
   const sheet=XLSX.utils.sheet_to_json(XLSX.read((await exportPurchaseOrder(order.id)).buffer).Sheets[order.number],{header:1});
   assert.ok(sheet.some(row=>row.includes('Total')&&row.includes(12)&&row.includes('4 barras')));
-  const receive=(request,version,received,invoice='900')=>receiveLataoOrder(order.id,{requestId:request.repeat(16),version,invoice,lines:received},'estoque');
+  const receive=(request,version,received,invoice='900')=>receiveLataoOrder(order.id,{requestId:request.repeat(16),version,invoice,lines:received.map(line=>({...line,costKg:50}))},'estoque');
   await assert.rejects(receiveLataoOrder(order.id,{requestId:'2b'.repeat(16),version:1,invoice:'900',meters:3},'estoque'),/cada latão/);
   // Um latão acima do pendente recusa a nota inteira: nada entra no estoque.
   await assert.rejects(receive('2b',1,[{diameter:'3/4"',meters:6},{diameter:'7/8"',meters:4}]),/maior que o pendente/);
@@ -1677,12 +1678,46 @@ test('contagem igual ao saldo encerra as peças que aguardavam o Tiny',async()=>
   await importStockInventory(file,{...options,expectedPlan:preview.planChecksum});
   assert.deepEqual(await read(),[6,0]);
 });
+import { previewLataoInvoice } from '../../server/purchase-orders.js';
+import { readBrassCosts } from '../../server/brass-costs.js';
+import { nfeXml } from '../helpers/nfe.js';
+test('latão: a nota refaz o custo médio do diâmetro; dúvida pede confirmação e nota repetida é recusada',async()=>{
+  await orderFixture('COQUILHA 02');
+  await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBuchaModels({preview:false},'pcp');
+  await adjustLataoStock({balances:{'3/4"':3,'7/8"':0},version:0},'pcp');
+  await admin.query("INSERT INTO app_state(key,value,version,updated_at) VALUES('hrn_custos_v1',$1,1,now())",[JSON.stringify({items:{'HR LR 007':{cost:50,unit:'KG'},'HR LR 001':{cost:20,unit:'KG'}},updated_at:'2026-12-31T12:00:00Z'})]);
+  const {order}=await createLataoOrder({requestId:'5a'.repeat(16),lines:[{diameter:'3/4"',meters:9,buchas:['HR BH 001']},{diameter:'7/8"',meters:6,buchas:['HR BH 002']}]},'compras');
+  // 3/4": 2,42 kg/m; 7/8": 3,30 kg/m.
+  const file=nfeXml({number:'900',items:[{code:'A',name:'LATAO RED 7/8',quantity:'19.8',value:'1188.00'},{code:'B',name:'LATAO RED 3/4',quantity:'21.8',value:'1308.00'},{code:'C',name:'PARAFUSO',unit:'UN',quantity:'1',value:'5'}]}),nfe=file.toString('base64');
+  const read=await previewLataoInvoice(order.id,file);
+  assert.deepEqual([read.number,read.suggested,read.items.map(item=>item.cost_kg)],['900',{'3/4"':1,'7/8"':0},[60,60,null]]);
+  const lines=[{diameter:'3/4"',meters:9,item:1},{diameter:'7/8"',meters:3,item:0}],send=(request,extra)=>receiveLataoOrder(order.id,{requestId:request.repeat(16),version:1,invoice:'900',nfe,lines,...extra},'estoque');
+  const state=async()=>[Object.fromEntries(Object.entries((await readBrassCosts(admin)).items).map(([diameter,item])=>[diameter,item.cost])),(await getBuchaAnalysis()).latao.map(row=>row.stock_m)];
+  await assert.rejects(send('6a',{invoice:'901'}),/XML é da nota 900/);
+  await assert.rejects(send('6a',{lines:[lines[0],{...lines[1],item:1}]}),/dois latões/);
+  await assert.rejects(send('6a',{lines:[{...lines[0],item:9}]}),/não está nela/);
+  // 7/8": o custo triplicou e a nota traz 19,8 kg para 3 m. Sem confirmar, nem o estoque nem o custo mudam.
+  await assert.rejects(send('6a'),error=>error.code==='PO_COST_CHECK'&&/200% acima/.test(error.message)&&/19,8 kg/.test(error.message)&&!/HR LR 007/.test(error.message));
+  assert.deepEqual(await state(),[{},[3,0]]);
+  const done=await send('6a',{confirmCost:true});
+  // 3/4": 3 m a 50 e 9 m a 60 = 57,50. 7/8" estava zerado: vale a nota.
+  assert.deepEqual(await state(),[{'3/4"':57.5,'7/8"':60},[12,3]]);
+  assert.equal((await send('6a',{confirmCost:true})).idempotent,true);
+  assert.equal(JSON.stringify(done.order).includes('1308'),false);assert.equal(done.order.events[0].nfe,'3'.repeat(44));
+  const rest={requestId:'7a'.repeat(16),version:2,lines:[{diameter:'7/8"',meters:3,item:0}]};
+  await assert.rejects(send('7a',{...rest,confirmCost:true}),{code:'PO_INVOICE_REPEATED'});
+  await send('7a',{...rest,nfe:null,invoice:'950',lines:[{diameter:'7/8"',meters:3,costKg:70}]});
+  assert.deepEqual(await state(),[{'3/4"':57.5,'7/8"':65},[12,6]]);
+  const {entries}=await readBrassCosts(admin);
+  assert.deepEqual(entries.map(entry=>[entry.diameter,entry.invoice,entry.cost,entry.before,entry.known,entry.average]),[['7/8"','950',70,3,60,65],['3/4"','900',60,3,50,57.5],['7/8"','900',60,0,20,60]]);
+  assert.equal((await admin.query("SELECT count(*)::int total FROM audit_log WHERE action='CUSTO_LATAO'")).rows[0].total,2);
+});
 test('latão sem estoque informado recusa a entrada até a contagem inicial',async()=>{
   await orderFixture('COQUILHA 02');
   await loadBuchaPlanilha(buchaSheet(),{actor:'pcp',fileName:'PCP.xlsm',preview:false});await registerBuchaModels({preview:false},'pcp');
   const diameter='7/8"',stock=async()=>(await getBuchaAnalysis()).latao.find(row=>row.diameter===diameter).stock_m;
   await adjustLataoStock({balances:{[diameter]:null},version:0},'pcp');
-  const {order}=await createLataoOrder({requestId:'1f'.repeat(16),diameter,meters:3,buchas:['HR BH 002']},'compras'),receipt={requestId:'2f'.repeat(16),version:1,meters:3,invoice:'1'};
+  const {order}=await createLataoOrder({requestId:'1f'.repeat(16),diameter,meters:3,buchas:['HR BH 002']},'compras'),receipt={requestId:'2f'.repeat(16),version:1,meters:3,invoice:'1',costKg:50};
   await assert.rejects(receiveLataoOrder(order.id,receipt,'estoque'),{code:'LATAO_STOCK_UNKNOWN'});
   assert.equal(await stock(),null);
   await adjustLataoStock({balances:{[diameter]:200},version:1},'pcp');
