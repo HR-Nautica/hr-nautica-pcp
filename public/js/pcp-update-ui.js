@@ -28,7 +28,7 @@ function openPcpUpdate() {
 }
 
 const pcpInternal = result => result.internal ? ` ${pcpNumber(result.internal)} ${result.internal === 1 ? 'material de consumo mantém' : 'materiais de consumo mantêm'} o saldo do sistema.` : '';
-const pcpAverages = result => result.supplyAverages ? `Média mensal de ${pcpNumber(result.supplyAverages)} suprimentos incluída.` : 'Esta planilha veio sem média mensal: os suprimentos seguem com a última média.';
+const pcpAverages = result => result.supplyAverages ? `Média mensal de ${pcpNumber(result.supplyAverages)} suprimentos incluída.` : 'Esta planilha veio sem média mensal: a média dos suprimentos não muda.';
 
 function pcpGroups(result) {
   const changes = result.changes ?? [], sold = item => Number(item.metrics?.expected_outgoing_quantity ?? 0);

@@ -837,13 +837,18 @@ test('média de venda pela planilha substitui a do Tiny em todas as análises e 
 
 import { importMonthlySales } from '../../server/sales-history.js';
 import { getIdleHelices } from '../../server/idle-helices.js';
-test('vendas mês a mês viram a média das hélices e mostram as paradas, sem mexer em estoque nem OP',async()=>{
+test('vendas mês a mês viram a média das hélices e dos suprimentos e mostram as paradas, sem mexer em estoque nem OP',async()=>{
   await orderFixture('COQUILHA 02');
+  for(const [sku,description]of[['SPV 1','MANGUEIRA COMPLETA'],['SPV 2','MANGUEIRA 5/16 - RV']])await createProduct({sku,family:'componentes',description,unit:'UN',itemType:'Componente',status:'active'},'pcp');
+  const plan_=supplySheet({items:[['SPV 1','MANGUEIRA COMPLETA','SHEILA'],['SPV 2','MANGUEIRA 5/16 - RV','ALBERTO']],averages:[['SPV 1',10],['SPV 2',110]]}),supplyPlan=await importSupplySheet(plan_,{actor:'pcp',fileName:'sup.xlsx'});
+  await importSupplySheet(plan_,{actor:'pcp',fileName:'sup.xlsx',preview:false,expectedPlan:supplyPlan.planToken});
+  const supplies=async()=>{const {rows,sales}=await getSupplyAnalysis();return [...['SPV 1','SPV 2'].map(sku=>{const row=rows.find(entry=>entry.sku===sku);return [row.monthly,row.other_use];}),sales&&[sales.from,sales.to]];};
+  assert.deepEqual(await supplies(),[[10,0],[110,0],null]);
   assert.deepEqual(await getIdleHelices(),{history:null,items:[]});
   await assert.rejects(saveAverageSource({source:'vendas',version:0},'pcp'),{code:'AVERAGE_SALES_MISSING'});
   const now=new Date('2026-12-31T15:00:00Z'),head=['SKU','Produto','jan/26','fev/26','mar/26','abr/26','mai/26','jun/26','jul/26','ago/26','set/26','out/26','nov/26','dez/26'];
   const book=XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([head,['he','Hélice teste',100,100,100,100,100,100,100,400,0,0,0,7]]),'Planilha1');
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([head,['he','Hélice teste',100,100,100,100,100,100,100,400,0,0,0,7],['SPV 1','Mangueira',...Array(11).fill(20),0],['SPV 2','Mangueira 5/16',...Array(11).fill(40),0]]),'Planilha1');
   const file=XLSX.write(book,{type:'buffer',bookType:'xlsx'}),uses=[...Array(7).fill('usar'),'antecipada','usar','usar','usar','fora'];
   const preview=await importMonthlySales(file,{actor:'pcp',fileName:'vendas.xlsx',now,uses});
   assert.deepEqual([preview.helices,preview.without,preview.average,preview.months.at(-1).use],[1,[],91,'fora']);
@@ -853,6 +858,8 @@ test('vendas mês a mês viram a média das hélices e mostram as paradas, sem m
   await importMonthlySales(file,{actor:'pcp',fileName:'vendas.xlsx',now,uses,preview:false,expectedPlan:preview.planToken});
   const analysis=await getHeliceAnalysis(),item=analysis.items[0];
   assert.deepEqual([analysis.averageSource.source,item.average_source,item.monthly_average,item.tiny_monthly_average],['vendas','vendas',90.91,5]);
+  // Suprimentos na mesma fonte; a saída que não é venda (110 − 40) continua contando.
+  assert.deepEqual(await supplies(),[[20,0],[110,70],['2026-01','2026-11']]);
   assert.deepEqual([item.physical_quantity,item.incoming_quantity],[before.physical_quantity,before.incoming_quantity]);
   assert.equal((await getBrutoAnalysis()).rows.find(row=>row.sku==='COQUILHA 02').monthly,90.91);
   const idle=await getIdleHelices(now);
@@ -860,8 +867,9 @@ test('vendas mês a mês viram a média das hélices e mostram as paradas, sem m
   assert.equal('items' in idle.history,false);
   assert.equal((await saveAverageSource({source:'tiny',version:analysis.averageSource.version},'pcp')).source,'tiny');
   assert.equal((await getHeliceAnalysis()).items[0].monthly_average,5);
+  assert.deepEqual(await supplies(),[[10,0],[110,0],null]);
   const audit=(await admin.query("SELECT payload FROM public.audit_log WHERE action='VENDAS_MENSAIS'")).rows;
-  assert.deepEqual([audit.length,JSON.parse(audit[0].payload).items],[1,1]);
+  assert.deepEqual([audit.length,JSON.parse(audit[0].payload).items],[1,3]);
 });
 
 import { createLataoOrder, receiveLataoOrder } from '../../server/purchase-orders.js';

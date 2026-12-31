@@ -9,7 +9,7 @@ function renderSalesImport() {
   $('sh-back').onclick = () => render();
   host.innerHTML = '<section class="sync-shell"><div class="card sync-upload"><label class="sync-drop"><span class="sync-upload-icon" aria-hidden="true">↑</span><strong>Vendas mês a mês</strong>'
     + '<span>Planilha com a coluna SKU e uma coluna por mês (jan/25, fev/25…) · até 15 MB</span><input id="sh-file" type="file" accept=".xlsx,.xls,.xlsm"><span class="secondary sync-choose">Selecionar planilha</span></label>'
-    + '<p class="sync-rule">Dá a média de venda das hélices e mostra as que pararam de vender. Não altera estoque, OPs nem cadastros.</p></div>'
+    + '<p class="sync-rule">Dá a média de venda das hélices e dos suprimentos e mostra as hélices que pararam de vender. Não altera estoque, OPs nem cadastros.</p></div>'
     + '<p id="sh-status" role="status" aria-live="polite"></p><div id="sh-preview"></div></section>';
   const input = $('sh-file'), status = $('sh-status'), panel = $('sh-preview'), metric = (label, value) => '<div class="card sync-metric"><small>' + label + '</small><strong>' + value + '</strong></div>';
   const show = async (payload, uses) => {
@@ -17,8 +17,9 @@ function renderSalesImport() {
     if (!host.contains(panel)) return;
     const chosen = result.months.map(entry => entry.use);
     panel.innerHTML = '<div class="sync-review-head"><div><h3>Confira os meses</h3><p>' + escapeHtml(result.fileName) + '</p></div><span class="badge warn">Aguardando confirmação</span></div>'
-      + '<div class="sync-metrics">' + metric('Hélices com venda', result.helices) + metric('Média das hélices por mês', brutoPieces(result.average) + ' pç') + metric('Meses na média', result.window.length + ' <span>' + salesMonth(result.window[0]) + ' a ' + salesMonth(result.window.at(-1)) + '</span>') + '</div>'
+      + '<div class="sync-metrics">' + metric('Hélices com venda', result.helices) + metric('Média das hélices por mês', brutoPieces(result.average) + ' pç') + metric('Itens na planilha', brutoPieces(result.items)) + metric('Meses na média', result.window.length + ' <span>' + salesMonth(result.window[0]) + ' a ' + salesMonth(result.window.at(-1)) + '</span>') + '</div>'
       + (result.without.length ? '<details class="card sync-group"><summary><span>Hélices fora do arquivo, contadas sem venda</span><span class="badge">' + result.without.length + '</span></summary><p>' + result.without.map(escapeHtml).join(', ') + '</p></details>' : '')
+      + (result.broken.length ? '<details class="card sync-group" open><summary><span>Células com erro na planilha, fora da conta</span><span class="badge warn">' + result.broken.length + '</span></summary><ul>' + result.broken.map(item => '<li><strong>' + escapeHtml(item.sku) + '</strong> · ' + item.months.map(salesMonth).join(', ') + '</li>').join('') + '</ul></details>' : '')
       + '<div class="card table-wrap ba-table-wrap"><table class="ba-table la-list sh-months"><thead><tr><th>Mês</th><th class="stock-number">Hélices vendidas</th><th><span class="ba-th">Situação' + infoIcon('Usar: entra na média. Compra antecipada: o que passou do normal é dividido com os 2 meses seguintes. Não usar: fica fora da média e da conta de meses sem venda.', 'Situação do mês') + '</span></th></tr></thead><tbody>'
       + result.months.map((entry, at) => '<tr><td>' + salesMonth(entry.month) + '</td><td class="stock-number">' + brutoPieces(entry.pieces) + '</td><td><select data-month="' + at + '" aria-label="Situação de ' + salesMonth(entry.month) + '">' + salesUses.map(([key, label]) => '<option value="' + key + '"' + (key === entry.use ? ' selected' : '') + '>' + label + '</option>').join('') + '</select>' + (entry.reason ? '<small>' + escapeHtml(entry.reason) + '</small>' : '') + '</td></tr>').reverse().join('') + '</tbody></table></div>'
       + '<div class="sync-actions"><button type="button" class="secondary" id="sh-cancel">Cancelar</button><button type="button" id="sh-confirm">Usar estas vendas</button></div>';
@@ -37,7 +38,7 @@ function renderSalesImport() {
       try {
         await request('/api/catalog/analysis/helices/vendas', { method: 'POST', body: JSON.stringify({ ...payload, uses: chosen, expectedPlan: result.planToken }) });
         await render();
-        notify('Média das hélices: vendas mês a mês.');
+        notify('Média de hélices e suprimentos: vendas mês a mês.');
       } catch (error) { status.textContent = error.message; panel.querySelectorAll('select,button').forEach(control => { control.disabled = false; }); }
     };
   };
