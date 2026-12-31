@@ -48,8 +48,8 @@ export function buildSupplyRows(items, { program = null, lines = [], averages = 
   const base = items.filter(item => !HELICE_LINE_TYPES.includes(item.item_type)).map(item => {
     const key = supplySku(item.primary_sku), entry = planned.get(key), found = pace?.(key), monthly = found?.monthly ?? previous(key)?.monthly ?? 0;
     const physical = numeric(item.physical_quantity), sold = numeric(item.expected_outgoing_quantity), on_order = incoming.get(key) ?? 0, awaiting = waiting.get(key) ?? 0;
-    const sale_reserve = entry ? round(months.total * monthly) : 0, free = physical === null || sold === null ? null : round(physical + awaiting - sold);
-    // Disponível para montagem: físico (negativo conta como zero) − vendido + em pedido − reserva da venda avulsa.
+    const sale_reserve = entry ? round(months.total * (monthly - (found?.other ?? 0))) : 0, free = physical === null || sold === null ? null : round(physical + awaiting - sold);
+    // Disponível para montagem: físico (negativo conta como zero) − vendido + em pedido − reserva da venda avulsa. O uso em montagem fica fora da reserva: as OPs já o descontam.
     const available = round(Math.max(0, (physical ?? 0) + awaiting) - (sold ?? 0) + on_order - sale_reserve);
     return { item, key, entry, id: item.id, free, available, sale_reserve, sku: item.primary_sku, description: item.description, type: item.item_type ?? 'Sem tipo', unit: item.unit, physical, sold, awaiting, on_order, monthly, other_use: found?.other ?? 0, controlled: Boolean(item.controlled), uncounted: Boolean(item.uncounted), origin: entry ? supplyOrigin(entry) : null };
   });
