@@ -6,13 +6,13 @@ import { rowsFromStock } from '../../server/balance-closing.js';
 import { isPrivateStateKey } from '../../server/state-write-policy.js';
 import { nfeXml } from '../helpers/nfe.js';
 
-test('nota: custo com frete e desconto, lotes somados, impostos guardados e unidade em kg', () => {
+test('nota: custo com frete, desconto, IPI e ICMS-ST, lotes somados, demais impostos guardados e unidade em kg', () => {
   const tax = '<ICMS><ICMS00><vICMS>18.00</vICMS></ICMS00></ICMS><IPI><IPITrib><vIPI>5.00</vIPI></IPITrib></IPI><PIS><PISAliq><vPIS>1.65</vPIS></PISAliq></PIS><COFINS><COFINSAliq><vCOFINS>7.60</vCOFINS></COFINSAliq></COFINS>';
   const nota = parseNfe(nfeXml({ items: [{ name: 'LATAO RED 7/8&quot;', quantity: '10.0000', value: '500.00', extra: '<vFrete>20.00</vFrete><vDesc>10.00</vDesc><vOutro>1.00</vOutro><vSeg>2.00</vSeg>', tax }, { name: 'LATAO RED 7/8&quot;', quantity: '5', value: '250.00', tax },
-    { code: '2', name: 'LATAO RED 1.1/8', unit: 'BR', quantity: '4', value: '1000', extra: '<uTrib>KG</uTrib><qTrib>65.4</qTrib>' }, { code: '3', name: 'LATAO RED 1/2', unit: 'M', quantity: '6', value: '300' }] }));
+    { code: '2', name: 'LATAO RED 1.1/8', unit: 'BR', quantity: '4', value: '1000', extra: '<uTrib>KG</uTrib><qTrib>65.4</qTrib>', tax: '<ICMS><ICMS10><vICMS>180.00</vICMS><vICMSST>30.00</vICMSST><vFCPST>2.00</vFCPST></ICMS10></ICMS>' }, { code: '3', name: 'LATAO RED 1/2', unit: 'M', quantity: '6', value: '300' }] }));
   assert.deepEqual([nota.key, nota.number, nota.supplier], ['3'.repeat(44), '900', 'METAIS A & B']);
-  assert.deepEqual(nota.items.map(item => [item.index, item.description, item.quantity, item.kg, item.value, item.cost_kg]), [[0, 'LATAO RED 7/8"', 15, 15, 763, 50.8667], [1, 'LATAO RED 1.1/8', 4, 65.4, 1000, 15.2905], [2, 'LATAO RED 1/2', 6, null, 300, null]]);
-  assert.deepEqual(nota.items[0].tax, { icms: 36, ipi: 10, pis: 3.3, cofins: 15.2 });
+  assert.deepEqual(nota.items.map(item => [item.index, item.description, item.quantity, item.kg, item.value, item.cost_kg]), [[0, 'LATAO RED 7/8"', 15, 15, 773, 51.5333], [1, 'LATAO RED 1.1/8', 4, 65.4, 1032, 15.7798], [2, 'LATAO RED 1/2', 6, null, 300, null]]);
+  assert.deepEqual(nota.items[0].tax, { icms: 36, ipi: 10, pis: 3.3, cofins: 15.2, st: 0, fcp_st: 0 });
   assert.throws(() => parseNfe(Buffer.from('%PDF-1.7')), /DANFE/);
   assert.throws(() => parseNfe(nfeXml({ mod: '65', items: [] })), /não é o XML/);
   assert.throws(() => parseNfe(Buffer.from('<procEventoNFe/>')), /não é o XML/);

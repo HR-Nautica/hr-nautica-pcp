@@ -13,7 +13,8 @@ const tagOf = (xml, name) => { const found = new RegExp(`<(?:\\w+:)?${name}>([^<
 const blockOf = (xml, name) => new RegExp(`<(?:\\w+:)?${name}[ >][\\s\\S]*?</(?:\\w+:)?${name}>`).exec(xml)?.[0] ?? '';
 const KILOS = { KG: 1, KGS: 1, KILO: 1, QUILO: 1, KG1: 1, TON: 1000, TN: 1000, T: 1000 };
 
-// XML da NF-e. Custo do item = produtos − desconto + frete + seguro + outras despesas da nota. Os impostos ficam guardados, sem entrar na conta.
+// XML da NF-e. Custo do item = o que se paga na nota: produtos − desconto + frete + seguro + outras despesas + IPI + ICMS-ST.
+// ICMS, PIS e COFINS já estão no preço e não são descontados (decisão do responsável em 31/12/2026); ficam guardados.
 export function parseNfe(buffer) {
   if (buffer.subarray(0, 5).toString('latin1') === '%PDF-') throw new CatalogError('Este é o PDF da nota (DANFE). Envie o arquivo XML, que o fornecedor manda junto, ou digite o custo por kg.');
   if (buffer.length > 5e6) throw new CatalogError('Arquivo grande demais para uma nota fiscal.');
@@ -26,8 +27,8 @@ export function parseNfe(buffer) {
     if (tagOf(product, 'indTot') === '0') continue;
     const unit = (tagOf(product, 'uCom') ?? '').toUpperCase().replace(/\.$/, ''), other = (tagOf(product, 'uTrib') ?? '').toUpperCase().replace(/\.$/, ''), quantity = number('qCom')(product);
     const kg = KILOS[unit] ? quantity * KILOS[unit] : KILOS[other] ? number('qTrib')(product) * KILOS[other] : null;
-    const value = number('vProd')(product) - number('vDesc')(product) + number('vFrete')(product) + number('vSeg')(product) + number('vOutro')(product);
-    const tax = Object.fromEntries([['icms', 'vICMS'], ['ipi', 'vIPI'], ['pis', 'vPIS'], ['cofins', 'vCOFINS']].map(([key, name]) => [key, number(name)(taxes)]));
+    const tax = Object.fromEntries([['icms', 'vICMS'], ['ipi', 'vIPI'], ['pis', 'vPIS'], ['cofins', 'vCOFINS'], ['st', 'vICMSST'], ['fcp_st', 'vFCPST']].map(([key, name]) => [key, number(name)(taxes)]));
+    const value = number('vProd')(product) - number('vDesc')(product) + number('vFrete')(product) + number('vSeg')(product) + number('vOutro')(product) + tax.ipi + tax.st + tax.fcp_st;
     // O mesmo produto pode vir em várias linhas, uma por lote.
     const code = tagOf(product, 'cProd') ?? '', description = (tagOf(product, 'xProd') ?? '').slice(0, 200), id = [code, description, unit].join('|'), item = groups.get(id);
     if (!item) groups.set(id, { code, description, unit, quantity, kg, value, tax });
