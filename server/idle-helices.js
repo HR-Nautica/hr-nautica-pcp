@@ -9,7 +9,7 @@ export const IDLE_RULE = Object.freeze({ recurring: 3, ahead: 3 });
 const upTen = value => Math.ceil(Math.max(0, value) / 10) * 10, sum = list => list.reduce((total, value) => total + value, 0);
 
 export function idleHelice({ values, months, uses, virtual, now = new Date() }) {
-  const used = months.map((_, at) => at).filter(at => uses[at] !== 'fora'), sold = used.filter(at => values[at] > 0), last = sold.at(-1) ?? null;
+  const used = months.map((_, at) => at).filter(at => uses[at] !== 'fora' && values[at] !== null), sold = used.filter(at => values[at] > 0), last = sold.at(-1) ?? null;
   const idle = used.filter(at => last === null || at > last).length, today = currentMonth(now);
   // Os próximos 3 meses, no ano passado: hélice de temporada volta a vender mesmo depois de meses parada.
   const season = sum(Array.from({ length: IDLE_RULE.ahead }, (_, step) => months.indexOf(addMonths(today, step + 1 - 12))).filter(at => at >= 0 && uses[at] !== 'fora').map(at => values[at]));

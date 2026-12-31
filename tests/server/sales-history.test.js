@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
-import { addMonths, averageWindow, correctedAverage, correctedMonths, monthOfHeader, parseMonthlySales, reviewMonths } from '../../server/sales-history.js';
+import { addMonths, averageWindow, correctedAverage, correctedMonths, monthOfHeader, parseMonthlySales, reviewMonths, supplyPace } from '../../server/sales-history.js';
 import { idleHelice } from '../../server/idle-helices.js';
 import { isPrivateStateKey } from '../../server/state-write-policy.js';
 
@@ -58,6 +58,26 @@ test('hélice parada: produz a que volta a vender, segura a que tem estoque e de
   assert.deepEqual(check({}, null), [22, 'conferir', 0]);
   const late = idleHelice({ values: sales({ '2026-09': 3, '2026-11': 25 }), months, uses, virtual: 0, now });
   assert.deepEqual([late.idle, late.last, late.later], [1, '2026-09', [{ month: '2026-11', quantity: 25 }]]);
+});
+
+test('célula com erro ou com a data do cabeçalho somada não é venda nem zero', () => {
+  const book = XLSX.utils.book_new(), sheet = XLSX.utils.aoa_to_sheet([head, ['A', 'A', 10, 20, 30, 45748 + 12, 40, 0], ['B', 'B', 6, 6, 6, 6, 6, 0], ['C', 'C', 45000, 1, 1, 1, 1, 1]]);
+  sheet.H3 = { t: 'e', v: 23, w: '#REF!' };
+  XLSX.utils.book_append_sheet(book, sheet, 'Planilha1');
+  const parsed = parseMonthlySales(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })), history = { ...parsed, uses: Array(6).fill('usar') };
+  assert.deepEqual([parsed.items.A, parsed.items.B], [[10, 20, 30, null, 40, 0], [6, 6, 6, 6, 6, null]]);
+  // 45.000 em janeiro/2025 é a venda informada: só o número da data daquele mês (45.658) em diante é descartado.
+  assert.equal(parsed.items.C[0], 45000);
+  assert.deepEqual([correctedAverage(parsed.items.A, history), correctedAverage(parsed.items.B, history)], [20, 6]);
+  assert.deepEqual(correctedMonths([5, null, 5], ['usar', 'antecipada', 'usar']), [5, null, 5]);
+});
+
+test('suprimentos: média das vendas, mais a saída que não é venda e que só a média anterior mostra', () => {
+  const uses = months.map((_, at) => at >= 22 ? 'fora' : 'usar'), flat = value => months.map((_, at) => at >= 22 ? 0 : value);
+  const history = { months, uses, items: { 'VENDE': flat(30), 'HR  MG 1': flat(100), 'HR MG 1': flat(20), 'PARECIDO': flat(100), 'CRESCEU': months.map((_, at) => at < 12 ? 0 : at < 22 ? 50 : 0) } };
+  const before = { 'VENDE': 12, 'HR MG 1': 300, 'PARECIDO': 105, 'FORA DO ARQUIVO': 7 }, pace = supplyPace(history, key => key in before ? { monthly: before[key], at: '2026-12-23T12:00:00Z' } : null);
+  assert.deepEqual(['VENDE', 'HR MG 1', 'PARECIDO', 'CRESCEU', 'FORA DO ARQUIVO', 'NADA'].map(key => { const item = pace(key); return [item.monthly, item.sales, item.other]; }),
+    [[30, 30, 0], [300, 120, 180], [100, 100, 0], [50, 50, 0], [7, 0, 0], [0, 0, 0]]);
 });
 
 test('vendas por item não saem na leitura geral de estado', () => assert.equal(isPrivateStateKey('hrn_vendas_mensais_v1'), true));

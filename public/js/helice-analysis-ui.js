@@ -79,7 +79,7 @@ function averageSourceTip(setting) {
     ? 'Vendas de ' + month(setting.vendas.window[0]) + ' a ' + month(setting.vendas.window.at(-1)) + ', planilha ' + setting.vendas.fileName + '.' + (setting.vendas.rush.length ? ' A compra antecipada de ' + setting.vendas.rush.map(month).join(' e ') + ' foi dividida com os 2 meses seguintes.' : '') + (setting.reviewAt ? ' Revisar em ' + date(setting.reviewAt) + '.' : '')
     : setting.source === 'planilha'
     ? 'Média da planilha' + (setting.planilha ? ' ' + setting.planilha.fileName : '') + '; hélice fora dela usa a do Tiny.' + (setting.reviewAt ? ' Revisar em ' + date(setting.reviewAt) + '.' : '')
-    : 'Última média importada do Tiny, que não é mais atualizada.') + chosen + ' Vale para Hélices, Quadro, Brutos e Buchas.';
+    : 'Última média importada do Tiny, que não é mais atualizada.') + chosen + ' Vale para Hélices, Quadro, Brutos e Buchas' + (setting.source === 'vendas' ? ', e também para Suprimentos, Materiais e Diretoria.' : '.');
 }
 
 async function renderHeliceAnalysis() {
