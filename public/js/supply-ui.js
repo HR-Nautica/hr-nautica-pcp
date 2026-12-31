@@ -62,6 +62,11 @@ function supplyModal(title, body, save, { label = 'Salvar', after = render } = {
   };
 }
 
+// Quantos meses a quantidade dura contando as OPs em aberto. Mesma conta de supplyDuration (server/supply-program.js): o uso em montagem que já está na média não sai de novo.
+function supplyCoverage({ monthly, other_use = 0, used = 0 }, quantity) {
+  if (quantity * other_use >= used * monthly) return quantity / monthly;
+  return (quantity - used) / (quantity > used && monthly > other_use ? monthly - other_use : monthly);
+}
 // Componente: o que as OPs em aberto vão usar dele, além da venda.
 const supplyUsed = row => row.used ? '<small title="As OPs em aberto vão usar esta quantidade na montagem">+ ' + supplyNumber(row.used) + ' em OPs</small>' : '';
 
@@ -122,7 +127,7 @@ async function renderSupplyAnalysis() {
     { label: 'Previstas', get: row => row.on_order || null, tip: 'O que falta chegar das OPs e OCs em aberto. Para kit de juntas, quantos kits os pedidos ainda completam: peça que já chegou espera as outras. Mandar: a parte que já deve ir para o estoque, para completar os meses de estoque.' },
     { label: 'Média mês', get: row => row.monthly || null, tip: sales ? 'Vendas de ' + salesMonth(sales.from) + ' a ' + salesMonth(sales.to) + ', por mês. Peça que também sai sem venda, como em montagem, soma essa saída, que vem da média anterior.' : averages ? 'Média mensal do Tiny, do último Atualizar PCP que trouxe a coluna preenchida.' : 'Média mensal da planilha de suprimentos. Passa a vir do Atualizar PCP quando a planilha do Tiny trouxer a coluna Média mensal preenchida.' },
     { label: 'Cobertura', get: row => row.coverage, tip: 'Livre ÷ média mensal, em meses. Depois da seta, contando o que já está em pedido e o que as OPs vão usar.' },
-    { label: 'Sugestão', get: row => row.suggested || null, tip: '(Meses no estoque + em produção) × média + o que as OPs em aberto vão usar do item − livre − em pedido, arredondado para cima.' },
+    { label: 'Sugestão', get: row => row.suggested || null, tip: '(Meses no estoque + em produção) × média + o que as OPs em aberto vão usar do item − livre − em pedido, arredondado para cima. Se a média já inclui uso em montagem, as OPs só somam o que passa dele.' },
     { label: 'Gerar', text: true }
   ], reset);
   $('sp-search').oninput = reset;

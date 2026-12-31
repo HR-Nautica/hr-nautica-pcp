@@ -7,7 +7,7 @@ const supplyUnitName = unit => supplyIsPiece(unit) ? 'pç' : String(unit).trim()
 // Quanto a compra dura no ritmo de um mês, contando o que sobra depois das OPs. Avisa quando fica abaixo do lote mínimo.
 function supplyLasts(item, quantity) {
   if (!(quantity > 0)) return '';
-  const months = item.monthly > 0 && item.left !== null ? (Math.max(0, item.left) + quantity) / item.monthly : null;
+  const months = item.monthly > 0 && item.left !== null ? item.other_use > 0 ? supplyCoverage(item, Math.max(0, item.left + item.used) + quantity) : (Math.max(0, item.left) + quantity) / item.monthly : null;
   return (months === null ? '' : months < 0.1 ? 'menos de 0,1 mês' : months.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + (months < 1.95 ? ' mês' : ' meses')) + (item.lot > quantity ? '<span class="sp-bad">' + (months === null ? '' : ' · ') + 'abaixo do lote</span>' : '');
 }
 const supplyPace = (item, unit) => [item.monthly > 0 ? 'média ' + supplyAmount(Math.round(item.monthly * 10) / 10 || item.monthly) + '/mês' : '', item.lot ? 'lote mín. ' + supplyAmount(item.lot) + ' ' + unit : ''].filter(Boolean).map(text => '<small>' + text + '</small>').join('');

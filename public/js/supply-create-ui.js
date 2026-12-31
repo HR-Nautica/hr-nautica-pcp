@@ -40,8 +40,8 @@ async function renderSupplyCreate(origin, startId = null) {
   const update = () => {
     status.textContent = '';
     for (const input of inputs()) {
-      const row = byId.get(input.dataset.sc), quantity = Number(input.value);
-      rows.querySelector('[data-covers="' + CSS.escape(row.id) + '"]').innerHTML = !(quantity > 0) ? '' : !row.monthly || row.virtual === null ? 'sem média ou saldo' : '<strong>' + supplyMonths((row.virtual + quantity) / row.monthly) + ' meses</strong>' + (quantity > row.suggested && (row.virtual + quantity) / row.monthly > data.program.months + 0.5 ? '<small class="sp-bad">acima de ' + supplyNumber(data.program.months + 0.5) + '</small>' : '');
+      const row = byId.get(input.dataset.sc), quantity = Number(input.value), lasts = supplyCoverage(row, row.virtual + row.used + quantity);
+      rows.querySelector('[data-covers="' + CSS.escape(row.id) + '"]').innerHTML = !(quantity > 0) ? '' : !row.monthly || row.virtual === null ? 'sem média ou saldo' : '<strong>' + supplyMonths(lasts) + ' meses</strong>' + (quantity > row.suggested && lasts > data.program.months + 0.5 ? '<small class="sp-bad">acima de ' + supplyNumber(data.program.months + 0.5) + '</small>' : '');
     }
     const filled = read(), wrong = filled.some(line => !Number.isSafeInteger(line.quantity) || line.quantity < 0);
     if (wrong) status.textContent = 'Informe quantidades inteiras.';
@@ -55,7 +55,7 @@ async function renderSupplyCreate(origin, startId = null) {
   const sorted = supplySort('create', [
     { label: 'Prio', first: 'asc', get: row => row.rank }, { label: 'Item', text: true, get: row => row.description }, { label: 'Livre', get: row => row.free, tip: 'Estoque físico menos o que já foi vendido. Conta o que já foi recebido e ainda não entrou no Tiny.' },
     { label: 'Previstas', get: row => row.on_order || null, tip: 'O que falta chegar das OPs e OCs em aberto.' }, { label: 'Média mês', get: row => row.monthly || null }, { label: 'Cobertura', get: row => row.coverage_incoming, tip: 'Em meses, contando o que já está em aberto e o que as OPs vão usar.' },
-    { label: 'Sugestão', get: row => row.suggested || null, tip: months + ' meses × média + o que as OPs em aberto vão usar − livre − previstas, arredondado para cima: ' + supplyNumber(data.program?.stock) + ' no estoque e ' + supplyNumber(data.program?.production) + ' em produção. Urgente é a parte que falta para 1 mês de estoque.' },
+    { label: 'Sugestão', get: row => row.suggested || null, tip: months + ' meses × média + o que as OPs em aberto vão usar, além do uso que já está na média, − livre − previstas, arredondado para cima: ' + supplyNumber(data.program?.stock) + ' no estoque e ' + supplyNumber(data.program?.production) + ' em produção. Urgente é a parte que falta para 1 mês de estoque.' },
     { label: 'Quantidade' }, { label: 'Depois da ' + name, text: true }
   ], arrange);
   arrange();

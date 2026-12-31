@@ -1,8 +1,10 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { averageReview } from '../../server/average-review.js';
 import { buildSupplyRows } from '../../server/supply-analysis.js';
 import { buildBomGraph } from '../../server/supply-bom.js';
+import { supplyDemand, supplyDuration } from '../../server/supply-program.js';
 
 const item = (id, physical, sold, extra) => ({ id, primary_sku: id, description: id, item_type: 'Componente', unit: 'UN', physical_quantity: physical, expected_outgoing_quantity: sold, ...extra });
 test('suprimentos: sem hélice, bruto e bucha; falta primeiro; não informado não vira zero', () => {
@@ -69,4 +71,21 @@ test('suprimentos: com as vendas mês a mês, a reserva para montagem não conta
   const plan = { ...program(['CON'], { CON: 120 }), imported_at: '2026-07-10T12:00:00Z' }, read = extra => { const [row] = buildSupplyRows([item('CON', 500, 0)], { program: plan, ...extra }); return [row.monthly, row.other_use, row.sale_reserve, row.available]; };
   assert.deepEqual(read({ sales }), [120, 100, 60, 440]);
   assert.deepEqual(read({}), [120, 0, 360, 140]);
+});
+
+test('necessidade: OP em aberto só soma o que passa do uso em montagem que já está na média', () => {
+  const pace = { monthly: 120, other_use: 100, used: 150 };
+  // 1 mês: 20 de venda + 150 das OPs (mais que os 100 de uso). 3 meses: 360, porque o uso de 3 meses já cobre as OPs.
+  assert.deepEqual([1, 2, 3].map(months => supplyDemand(months, pace)), [170, 240, 360]);
+  assert.deepEqual([supplyDemand(3, { monthly: 120, used: 150 }), supplyDemand(3, { monthly: 0, used: 80 })], [510, 80]);
+  // A duração desfaz a mesma conta, sem degrau, e a tela usa a fórmula igual.
+  const screen = new Function(readFileSync(new URL('../../public/js/supply-ui.js', import.meta.url), 'utf8').match(/function supplyCoverage[\s\S]*?\n}/)[0] + 'return supplyCoverage;')();
+  for (const months of [0.5, 1, 2, 3]) assert.equal(supplyDuration(supplyDemand(months, pace), pace), months);
+  for (const row of [pace, { monthly: 120, used: 150 }, { monthly: 50, other_use: 50, used: 80 }]) for (const quantity of [-40, 0, 100, 150, 170, 400]) assert.ok(Math.abs(screen(row, quantity) - supplyDuration(quantity, row)) < 0.001);
+  assert.deepEqual([supplyDuration(0, pace), supplyDuration(150, pace), supplyDuration(90, { monthly: 0, used: 10 })], [-1.25, 0, null]);
+  const months = Array.from({ length: 6 }, (_, at) => '2026-0' + (at + 1)), sales = { months, uses: months.map(() => 'usar'), items: { BULBO: Array(6).fill(20), MANG: Array(6).fill(100) } };
+  const plan = { ...program(['BULBO', 'MANG'], { BULBO: 120, MANG: 100 }), imported_at: '2026-07-10T12:00:00Z' }, lines = [order('MANG', 150), order('BULBO', 200)];
+  const read = extra => { const row = buildSupplyRows([item('BULBO', '50', 0), item('MANG', '0', 0)], { program: plan, lines, graph: bom(['MANG', 'BULBO', '1']), ...extra }).find(entry => entry.sku === 'BULBO'); return [row.used, row.suggested, row.urgent, row.send, row.coverage_incoming]; };
+  assert.deepEqual(read({ sales }), [150, 110, 0, 190, 2.083]);
+  assert.deepEqual(read({}), [150, 260, 0, 200, 0.833]);
 });
