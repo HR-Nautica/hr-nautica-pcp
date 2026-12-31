@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isTinyRaw } from '../../server/balance-stock.js';
+import { brassKgPerMeter, isTinyRaw, outsideBrass } from '../../server/balance-stock.js';
 import { rowsFromStock, summarize } from '../../server/balance-closing.js';
 
 test('cadastros do Tiny para bruto são reconhecidos; hélice pronta e bucha não', () => {
@@ -34,6 +34,16 @@ test('balanço: acabado do Tiny; bruto, processo, bucha, liga e material contado
   ]);
   const { total, categories, items } = summarize(rows);
   assert.deepEqual([total, items, categories.map(item => [item.name, item.items])], [7314, 10, [['EM', 1], ['IMOBILIZADO', 0], ['MP', 7], ['OK', 2]]]);
+});
+
+test('balanço: latão vem dos metros do PCP; sem saldo no PCP não entra e é listado', () => {
+  assert.deepEqual(['7/8"', '1"', '1.1/8"', '2.1/4"', '3/4', 'x', null].map(diameter => Math.round(brassKgPerMeter(diameter) * 1000) / 1000), [3.298, 4.307, 5.451, 21.804, 2.423, 0, 0]);
+  const tiny = { 'HR LR 1': [449, 'LATÃO REDONDO 1"'], 'HR LR 2': [30, 'LATÃO REDONDO 7/8"'], 'HR LR 3': [20, 'LATÃO REDONDO 2"'], 'HR LR 4': [9, 'LATÃO REDONDO 3/4"'], 'HR LS 1': [6, 'LATÃO SEXTAVADO 1/2"'], 'HR LS 2': [5, 'LATÃO SEXTAVADO 5/8"'], 'HR MP 9': [7, 'CABEÇA DO PESCADOR LATÃO - MP'] };
+  const brass = [{ diameter: '1"', sku: 'HR LR 1', meters: 10 }, { diameter: '7/8"', sku: 'HR LR 2', meters: null }, { diameter: '2"', sku: null, meters: 2 }, { diameter: '3/4"', sku: 'HR LR 4', meters: 0 }];
+  const values = { 'HR LR 1': [50, 'MP', 'KG'], 'HR LR 2': [48, 'MP', 'KG'], 'HR LR 3': [60, 'MP', 'KG'], 'HR MP 9': [1, 'MP', 'PÇ'], 'HR LS 1': [58, 'MP', 'KG'], 'HR LS 2': [40, 'MP', 'KG'] };
+  const system = { lines: [], alloy: null, brass, replaced: { 'HR LS 2': { kind: 'material', quantity: 3, unit: 'KG', description: 'LATÃO SEXTAVADO 5/8"' } } }, rows = rowsFromStock(tiny, values, {}, system);
+  assert.deepEqual(rows.map(row => [row[0], row[1], row[2], row[4], row[7] ?? 'tiny']), [['HR MP 9', 'CABEÇA DO PESCADOR LATÃO - MP', 7, 7, 'tiny'], ['HR LS 2', 'LATÃO SEXTAVADO 5/8"', 3, 120, 'material'], ['HR LR 1', 'Latão redondo 1" · 10 m', 43.0701, 2153.51, 'latao'], ['HR LR 3', 'Latão redondo 2" · 2 m', 34.4561, 2067.37, 'latao']]);
+  assert.deepEqual(outsideBrass(system, tiny, rows, values).map(item => [item.sku, item.quantity, item.value]), [['HR LR 2', 30, 1440], ['HR LS 1', 6, 348]]);
 });
 
 test('balanço: liga não informada no PCP continua com a do Tiny', () => {
