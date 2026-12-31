@@ -270,11 +270,20 @@ export function awaitingTiny(history, positions) {
   }
   return loose;
 }
-// Comprar = meses × média + o que as OPs em aberto vão usar do item − (físico − vendido + pedidos), arredondado para cima.
-export function supplyNeed({ physical, sold, incoming, monthly, months, used = 0 }) {
+// Quanto o item precisa para tantos meses: meses × média + o que as OPs em aberto vão usar dele. Quando a média já traz uso em montagem
+// (other_use, com as vendas mês a mês), as OPs só somam o que passa desse uso: a mesma peça não conta duas vezes (31/12/2026).
+export const supplyDemand = (months, { monthly, other_use = 0, used = 0 }) => round(months * monthly + Math.max(0, used - months * other_use));
+// Quantos meses a quantidade dura, pela mesma conta. Repetida na tela em supplyCoverage (public/js/supply-ui.js).
+export function supplyDuration(quantity, { monthly, other_use = 0, used = 0 }) {
+  if (!monthly) return null;
+  if (quantity * other_use >= used * monthly) return round(quantity / monthly);
+  return round((quantity - used) / (quantity > used && monthly > other_use ? monthly - other_use : monthly));
+}
+// Comprar = o que precisa para os meses − (físico − vendido + pedidos), arredondado para cima.
+export function supplyNeed({ physical, sold, incoming, monthly, months, used = 0, other_use = 0 }) {
   if (physical === null || sold === null) return { free: null, virtual: null, coverage: null, coverage_incoming: null, buy: null };
-  const free = round(physical - sold), virtual = round(free + incoming - used), buy = Math.max(0, round(months * monthly - virtual));
-  return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: monthly ? round(virtual / monthly) : null, buy };
+  const free = round(physical - sold), virtual = round(free + incoming - used), pace = { monthly, other_use, used }, buy = Math.max(0, round(supplyDemand(months, pace) - free - incoming));
+  return { free, virtual, coverage: monthly ? round(free / monthly) : null, coverage_incoming: supplyDuration(round(free + incoming), pace), buy };
 }
 
 // Mesma lógica das hélices (decisão do responsável em 23/12/2026): 2 meses no estoque e de 1 a 1,5 mês em produção.
@@ -296,7 +305,7 @@ export function splitSupplyLines(lines, rows, program, receipts = {}) {
     if (!row || row.free === null || !(row.monthly > 0) && !(row.sold > 0 && row.free < 0) && !(row.used > 0) || lineOrigin(line) === 'material') continue;
     const per = line.kit ? kits[line.kit]?.find(part => supplySku(part.sku) === sku)?.per_kit ?? 1 : 1, up = value => line.kit || isPieceUnit(line.unit) ? Math.ceil(value) : value;
     const key = (line.kit ?? '') + '|' + sku, before = taken.get(key) ?? 0;
-    const reach = (target, used = 0) => Math.min(line.pending, Math.max(0, round(up(round(target * row.monthly + used - row.free)) * per - before)));
+    const reach = (target, used = 0) => Math.min(line.pending, Math.max(0, round(up(round(supplyDemand(target, { ...row, used }) - row.free)) * per - before)));
     const urgent = reach(months.urgent, row.used_urgent), stock = reach(months.stock, row.used), total = reach(months.total, row.used);
     split.set(line, { urgent, stock: round(stock - urgent), ready: round(total - stock), extra: round(line.pending - total) });
     taken.set(key, round(before + line.pending));

@@ -1,5 +1,5 @@
 import { withConnection } from './database.js';
-import { HELICE_LINE_TYPES, awaitingTiny, incomingBySku, kitOrderOf, kitOrders, lineOrigin, readSupplyState, splitSupplyLines, supplyMonths, supplyNeed, supplyOrigin, supplyPlace, supplySku, tinyPositions } from './supply-program.js';
+import { HELICE_LINE_TYPES, awaitingTiny, incomingBySku, kitOrderOf, kitOrders, lineOrigin, readSupplyState, splitSupplyLines, supplyDemand, supplyMonths, supplyNeed, supplyOrigin, supplyPlace, supplySku, tinyPositions } from './supply-program.js';
 import { BOM_QUERY, buildBomGraph, explodeMaterials } from './supply-bom.js';
 import { averageReview } from './average-review.js';
 import { averageWindow, readActiveSales, supplyPace } from './sales-history.js';
@@ -56,14 +56,14 @@ export function buildSupplyRows(items, { program = null, lines = [], averages = 
   const urgentOf = splitSupplyLines(lines, base, program, { history, positions });
   const used = usedByOrders(openDemand(lines, base, graph), graph, base, units), usedUrgent = usedByOrders(openDemand(lines, base, graph, line => urgentOf.get(line)?.urgent ?? 0), graph, base, units);
   return base.map(({ item, key, entry, ...row }) => {
-    const { physical, awaiting, sold, on_order, monthly } = row, used_in_orders = used.get(row.id) ?? 0, used_urgent = Math.min(used_in_orders, usedUrgent.get(row.id) ?? 0);
-    const need = supplyNeed({ physical: physical === null ? null : physical + awaiting, sold, incoming: on_order, monthly, months: months.total, used: used_in_orders }), moves = need.free !== null && (monthly > 0 || used_in_orders > 0 || sold > 0 && need.free < 0);
+    const { physical, awaiting, sold, on_order, monthly, other_use } = row, used_in_orders = used.get(row.id) ?? 0, used_urgent = Math.min(used_in_orders, usedUrgent.get(row.id) ?? 0);
+    const need = supplyNeed({ physical: physical === null ? null : physical + awaiting, sold, incoming: on_order, monthly, months: months.total, used: used_in_orders, other_use }), moves = need.free !== null && (monthly > 0 || used_in_orders > 0 || sold > 0 && need.free < 0);
     return { ...row, ...need, used: used_in_orders, used_urgent,
       buy: entry ? need.buy : null, suggested: entry && need.buy ? Math.ceil(need.buy) : 0,
       // Falta para 1 mês de estoque mesmo quando chegar tudo o que está em aberto: precisa de OP ou OC urgente.
-      urgent: entry && need.virtual !== null && (monthly > 0 || sold > 0 || used_urgent > 0) ? Math.max(0, Math.ceil(round(months.urgent * monthly + used_urgent - need.free - on_order))) : 0,
+      urgent: entry && need.virtual !== null && (monthly > 0 || sold > 0 || used_urgent > 0) ? Math.max(0, Math.ceil(round(supplyDemand(months.urgent, { monthly, other_use, used: used_urgent }) - need.free - on_order))) : 0,
       // Do que está em aberto, quanto falta mandar para completar os meses de estoque.
-      send: moves ? Math.min(on_order, Math.max(0, Math.ceil(round(months.stock * monthly + used_in_orders - need.free)))) : 0, programmed: Boolean(entry), no_average: Boolean(entry) && !(monthly > 0),
+      send: moves ? Math.min(on_order, Math.max(0, Math.ceil(round(supplyDemand(months.stock, { monthly, other_use, used: used_in_orders }) - need.free)))) : 0, programmed: Boolean(entry), no_average: Boolean(entry) && !(monthly > 0),
       responsible: entry?.responsible ?? null, has_bom: Boolean(item.has_bom), kit: program?.kits?.[key]?.map(part => ({ sku: part.sku, per_kit: part.per_kit })) ?? null };
   }).sort(compare).map((row, index) => ({ ...row, rank: row.programmed ? index + 1 : null }));
 }

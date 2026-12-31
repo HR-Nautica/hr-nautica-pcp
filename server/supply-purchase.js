@@ -80,5 +80,5 @@ export async function getSupplyPurchase(id) {
   const material = (await getConsumo()).items.find(item => supplySku(item.sku) === sku);
   if (material) return { ...result, monthly: material.monthly, left: material.left === null ? null : round(material.left - line.pending), lot: material.lot };
   const row = (await getSupplyAnalysis()).rows.find(item => supplySku(item.sku) === sku);
-  return row && row.free !== null ? { ...result, monthly: row.monthly || null, left: round(Math.max(0, row.free) + row.on_order - row.used - line.pending) } : result;
+  return row && row.free !== null ? { ...result, monthly: row.monthly || null, left: round(Math.max(0, row.free) + row.on_order - row.used - line.pending), used: row.used, other_use: row.other_use } : result;
 }
