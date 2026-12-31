@@ -13,12 +13,23 @@ td.row-actions > .action-menu {
 
 .query-toolbar{display:grid;gap:12px;padding:14px;margin-bottom:16px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 .query-top{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.query-top label{margin:0;flex:1 1 240px;font-size:12px}.query-top label:nth-child(2){flex:0 1 200px}.query-top>span{align-self:center;color:var(--muted);font-size:13px}.query-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}.query-fields label{font-size:12px}.query-toolbar summary{cursor:pointer;color:var(--muted)}.query-active{display:flex;gap:8px;flex-wrap:wrap}.query-active:empty{display:none}.query-active button{font-size:12px;padding:6px 10px}
-/* Refinamentos compartilhados da base operacional. */
+/* Topo compacto: título, escolha da aba e ações na mesma linha. */
+main { padding: 18px 26px 26px; }
 main > header {
-  min-height: 74px;
-  padding-bottom: 18px;
+  align-items: center;
+  gap: 10px 20px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
 }
+main > header h1 { margin: 0; font-size: 24px; line-height: 1.2; }
+main > header p { margin-top: 3px; font-size: 14px; }
+main > header > div:first-child { flex: 1 1 0; min-width: 270px; }
+main > header:has(> .page-tabs:not([hidden])) > div:first-child { flex: 0 0 auto; min-width: 0; }
+main > header button { padding: 8px 13px; font-size: 14px; }
+.page-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-right: auto; }
+.page-tabs[hidden] { display: none; }
+.page-tabs button[aria-pressed="true"] { border-color: var(--accent); color: #fff; background: #17314f; }
 
 #page-actions {
   display: flex;
@@ -105,8 +116,9 @@ button:disabled {
   .sidebar nav { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .nav-group + .nav-group { margin-top: 0; }
   .sidebar-footer { display: flex; margin-top: 14px; }
-  main { padding: 22px 18px 28px; }
-  main > header { min-height: 0; margin-bottom: 20px; }
+  main { padding: 16px 16px 24px; }
+  main > header { align-items: flex-start; }
+  main > header > div:first-child { flex: none; min-width: 0; }
 }
 
 @media (max-width: 560px) {
