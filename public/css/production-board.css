@@ -118,6 +118,7 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ba-menu > summary { color: var(--text); background: transparent; }
 .bu-section { margin: 24px 0 8px; font-size: 16px; display: flex; align-items: center; gap: 4px; }
 .ba-summary:has(.stock-stat:nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 900px) { .ba-summary:has(.stock-stat:nth-child(5)) { grid-template-columns: 1fr 1fr; } }
 .la-buchas { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0; display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
 .la-buchas .check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .ba-table.la-list { min-width: 0; }

@@ -1,8 +1,8 @@
 "use strict";
 // Liga de alumínio dos brutos: resumo na Análise de Brutos e janela com a previsão de compra. Contas em server/liga-stock.js.
 let ligaWindow = false;
-// Trocar de tela pelo menu sempre volta para a Análise de Brutos, não para a janela.
-document.addEventListener('click', event => { if (event.target.closest?.('nav button[data-page]')) ligaWindow = false; }, true);
+// Trocar de tela pelo menu ou pela escolha do topo sempre volta para a Análise de Brutos, não para a janela.
+document.addEventListener('click', event => { if (event.target.closest?.('nav button[data-page], #page-tabs button')) ligaWindow = false; }, true);
 const ligaTons = kg => kg === null || kg === undefined ? '—' : (kg / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 3 }) + ' t';
 const ligaKg = kg => kg === null || kg === undefined ? '—' : Number(kg).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' kg';
 const ligaStat = (label, value, tip, tone = '') => '<div class="stock-stat' + tone + '"><small>' + label + ' ' + infoIcon(tip, label) + '</small><strong>' + value + '</strong></div>';

@@ -51,7 +51,7 @@ Consultar também `docs/hr-open-decisions.md`, em especial D-001 e D-006. Este r
 
 Pedido do responsável: separar a produção de hélices da produção de suprimentos (os outros itens).
 
-- **Hélices**: Análise de Produção (Hélices, Brutos, Buchas) e, abaixo, Quadro de prioridades e Ordens de Produção (com Hélices, Brutos e Buchas escolhidos no topo).
+- **Hélices**: Análise de Produção, Quadro de prioridades e Ordens de Produção. Na análise e nas ordens, Hélices, Brutos e Buchas são escolhidos no topo.
 - **Diretoria**: indicadores visíveis para um usuário só (`docs/diretoria.md`).
 - **Suprimentos**: Necessidade PCP, Entradas Previstas e Entradas OK (nomes da planilha) dos demais produtos. Substitui as telas vazias de Componentes.
 - **Estoque e Compras**: a antiga categoria Suprimentos (Estoque Geral, Atualizar PCP, Ordens de Compra).

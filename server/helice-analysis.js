@@ -81,7 +81,7 @@ export async function saveAverageSource(input, actor) {
   if (typeof actor !== 'string' || !actor.trim() || actor.length > 100) throw new CatalogError('Usuário inválido.');
   return transaction(async client => {
     const current = await readAverageSource(client);
-    if (source === 'planilha' && !current.sheet) throw new CatalogError('Carregue as médias da planilha antes (Hélices → Análise de Brutos → Atualizar médias pela planilha).', 'AVERAGE_PLANILHA_MISSING', 409);
+    if (source === 'planilha' && !current.sheet) throw new CatalogError('Carregue as médias da planilha antes (Análise de Produção → Brutos → Atualizar médias pela planilha).', 'AVERAGE_PLANILHA_MISSING', 409);
     const value = JSON.stringify({ source, changedAt: new Date().toISOString(), changedBy: actor });
     const changed = expected === 0
       ? await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO NOTHING RETURNING version', [AVERAGE_SOURCE_KEY, value])
