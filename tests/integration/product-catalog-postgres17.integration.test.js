@@ -835,6 +835,35 @@ test('média de venda pela planilha substitui a do Tiny em todas as análises e 
   assert.equal((await admin.query("SELECT count(*)::int total FROM public.audit_log WHERE action='AVERAGE_SOURCE'")).rows[0].total,3);
 });
 
+import { importMonthlySales } from '../../server/sales-history.js';
+import { getIdleHelices } from '../../server/idle-helices.js';
+test('vendas mês a mês viram a média das hélices e mostram as paradas, sem mexer em estoque nem OP',async()=>{
+  await orderFixture('COQUILHA 02');
+  assert.deepEqual(await getIdleHelices(),{history:null,items:[]});
+  await assert.rejects(saveAverageSource({source:'vendas',version:0},'pcp'),{code:'AVERAGE_SALES_MISSING'});
+  const now=new Date('2026-12-31T15:00:00Z'),head=['SKU','Produto','jan/26','fev/26','mar/26','abr/26','mai/26','jun/26','jul/26','ago/26','set/26','out/26','nov/26','dez/26'];
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([head,['he','Hélice teste',100,100,100,100,100,100,100,400,0,0,0,7]]),'Planilha1');
+  const file=XLSX.write(book,{type:'buffer',bookType:'xlsx'}),uses=[...Array(7).fill('usar'),'antecipada','usar','usar','usar','fora'];
+  const preview=await importMonthlySales(file,{actor:'pcp',fileName:'vendas.xlsx',now,uses});
+  assert.deepEqual([preview.helices,preview.without,preview.average,preview.months.at(-1).use],[1,[],91,'fora']);
+  assert.equal((await getHeliceAnalysis()).averageSource.vendas,null);
+  await assert.rejects(importMonthlySales(file,{actor:'pcp',now,uses,preview:false,expectedPlan:'x'}),{code:'SALES_STALE'});
+  const before=(await getHeliceAnalysis()).items[0];
+  await importMonthlySales(file,{actor:'pcp',fileName:'vendas.xlsx',now,uses,preview:false,expectedPlan:preview.planToken});
+  const analysis=await getHeliceAnalysis(),item=analysis.items[0];
+  assert.deepEqual([analysis.averageSource.source,item.average_source,item.monthly_average,item.tiny_monthly_average],['vendas','vendas',90.91,5]);
+  assert.deepEqual([item.physical_quantity,item.incoming_quantity],[before.physical_quantity,before.incoming_quantity]);
+  assert.equal((await getBrutoAnalysis()).rows.find(row=>row.sku==='COQUILHA 02').monthly,90.91);
+  const idle=await getIdleHelices(now);
+  assert.deepEqual([idle.items[0].sku,idle.items[0].idle,idle.items[0].last,idle.items[0].season,idle.items[0].decision],['HE',3,'2026-08',300,'produzir']);
+  assert.equal('items' in idle.history,false);
+  assert.equal((await saveAverageSource({source:'tiny',version:analysis.averageSource.version},'pcp')).source,'tiny');
+  assert.equal((await getHeliceAnalysis()).items[0].monthly_average,5);
+  const audit=(await admin.query("SELECT payload FROM public.audit_log WHERE action='VENDAS_MENSAIS'")).rows;
+  assert.deepEqual([audit.length,JSON.parse(audit[0].payload).items],[1,1]);
+});
+
 import { createLataoOrder, receiveLataoOrder } from '../../server/purchase-orders.js';
 import { adjustLataoStock } from '../../server/latao-stock.js';
 import { readBuchaSupply } from '../../server/bucha-stock.js';

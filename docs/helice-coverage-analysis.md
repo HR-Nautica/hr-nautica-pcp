@@ -46,3 +46,14 @@ Para o fluxo completo de OP, permanecem as decisões em `production-analysis-ord
 - Sem nova migration. Defaults são lidos sem gravar; parâmetros só persistem ao salvar. Não importar prioridades nem saldos da planilha de referência.
 
 Rollback: reverter o commit de UI/API. A chave de parâmetros pode permanecer preservada e não afeta a versão anterior; snapshots/históricos não são apagados.
+
+## Vendas mês a mês e hélices paradas (31/12/2026)
+
+Pedido do responsável: média de venda corrigida e visão das hélices que pararam de vender, para produzir só o necessário sem faltar.
+
+- **Envio**: Análise de Produção → Hélices → Mais ações → Enviar vendas mês a mês. Uma aba com `SKU` e uma coluna por mês (jan/25…). SKU repetido soma; hélice fora do arquivo conta sem venda. Confere antes de gravar e passa a fonte da média para "Vendas mês a mês"; Planilha e Tiny continuam disponíveis no seletor.
+- **Situação de cada mês** (o sistema sugere, a pessoa decide): Usar, Compra antecipada ou Não usar. Sugere Não usar para mês ainda aberto, mês em que mais que o dobro dos itens vendeu (acerto de estoque) e mês em que muitos itens de giro zeraram (incompleto).
+- **Média**: últimos 12 meses do arquivo, sem os meses fora. Compra antecipada (agosto/2026, antes do aumento de preço de setembro): se passou de 1,5 vez o ritmo dos 7 meses anteriores e dos 2 seguintes, os 3 meses dividem o que venderam, até o maior dos dois ritmos. Só cortar o pico deixaria a média baixa.
+- A regra do Colocar OP não mudou (média × 3 meses, ou 5 no giro baixo): só a média.
+- **Paradas**: meses sem venda contados nos meses usados. Vendeu em 3 meses ou mais do período → precisa ter, em estoque ou produção, o maior entre a venda normal de um mês e a venda dos próximos 3 meses no ano anterior; abaixo disso, produzir a diferença em dezenas. Vendeu menos vezes → só sob pedido. Só leitura: não abre OP nem muda a sugestão.
+- Dados em `app_state`, chave `hrn_vendas_mensais_v1`, fora da leitura geral de estado; auditoria `VENDAS_MENSAIS` guarda o resumo. Sem migration.
