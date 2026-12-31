@@ -2074,7 +2074,7 @@ test('Diretoria: só o dono vê; custo do Tiny, falta com motivo e acuracidade',
 import {getCostSheets,importCostSheet} from '../../server/cost-sheet.js';
 import {requireOwner} from '../../server/diretoria.js';
 import {saveCosts} from '../../server/item-costs.js';
-import {costSheet} from '../helpers/cost-sheet.js';
+import {costSheet,stockReport} from '../helpers/cost-sheet.js';
 test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny cobre o que falta',async()=>{
   const {make}=consumoKit();
   for(const sku of ['CON 1','CON 2'])await make(sku,'ITEM '+sku);
@@ -2110,7 +2110,7 @@ test('custos do balanço: confere sem gravar, vale o mês mais recente e o Tiny 
   assert.equal((await admin.query("SELECT count(*)::int AS n FROM audit_log WHERE action='CUSTO_BALANCO'")).rows[0].n,3);
 });
 
-import {exportBalance,getBalance,recordPosition,redoClosing} from '../../server/balance-closing.js';
+import {exportBalance,getBalance,importStockReport,recordPosition,redoClosing} from '../../server/balance-closing.js';
 import {getStateSnapshot} from '../../server/database.js';
 test('balanço: a planilha fecha o mês dela, o primeiro Atualizar PCP fecha o seguinte e nada disso sai no estado geral',async()=>{
   const {id,make}=consumoKit();await make('CON 1','CONECTOR');
@@ -2160,6 +2160,23 @@ test('balanço: brutos, etapas, buchas, liga e material contado vêm do PCP',asy
   assert.deepEqual([closing.categories.find(item=>item.name==='OK').value,closing.items,closing.pending.map(item=>[item.sku,item.quantity,item.value])],[180,6,[['HR BH 1',9,36]]]);
   const sheet=XLSX.read((await exportBalance('2026-11')).buffer,{type:'buffer'});
   assert.deepEqual([...new Set(XLSX.utils.sheet_to_json(sheet.Sheets.Itens).map(row=>row.Origem))],['Tiny','PCP']);
+  // Relatório Visão Financeira do Estoque: valor do Tiny naquela data, latão pelos metros da tela Buchas e nada gravado antes de confirmar.
+  await admin.query("INSERT INTO app_state(key,value,version,updated_at) VALUES('hrn_bucha_planilha_v1',$1,1,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[JSON.stringify({buchas:[],helices:[],pieces:[],latao:[{diameter:'1"',sku:'HR LR 006',stock_m:10},{diameter:'7/8"',sku:'HR LR 001',stock_m:null}]})]);
+  await admin.query("DELETE FROM app_state WHERE key IN ('hrn_latao_stock_v1','hrn_bucha_settings_v1')");
+  const report=stockReport([['H 22','HÉLICE H 22',4,'PC',100,400],['H 99','HÉLICE NOVA',1,'PC',50,50],['HR BH 1','BUCHA',9,'PC',8,72],['HR MP 1','COLA - MP',999,'PC',3,2997],['HR LR 006','LATÃO REDONDO 1"',500,'Kg',60,30000],['HR LR 001','LATÃO REDONDO 7/8"',2,'Kg',50,100],['B H 22','HÉLICE BRUTA',241,'PC',10,2410],['H NR','HÉLICE H NR',-3,'PC',95,0]]);
+  const from={actor:'ana',fileName:'relatorio-visao-financeira-estoque_01-12-2026.xls'},before=JSON.stringify((await getBalance()).closings),plan=await importStockReport(report,from);
+  assert.equal(JSON.stringify((await getBalance()).closings),before);
+  assert.deepEqual([plan.month,plan.tiny,plan.saved.map(item=>item.month+' '+item.source)],['2026-12',{total:36029,items:7,negative:1,brutos:2410},['2026-11 tiny','2026-10 planilha']]);
+  const lines=Object.fromEntries(plan.closing.system.map(group=>[group.kind,group.value]));
+  assert.deepEqual([lines.bucha,lines.material,lines.latao],[24,24,2584.21]);
+  assert.deepEqual(plan.closing.outside.map(item=>[item.sku,item.value]),[['HR LR 001',100]]);
+  assert.deepEqual([plan.closing.categories.find(item=>item.name==='OK').value,plan.closing.guessed.map(item=>item.sku),plan.closing.pending.map(item=>[item.sku,item.value])],[450,['H 99','HR BH 1'],[['HR BH 1',72]]]);
+  await assert.rejects(importStockReport(report,{...from,preview:false,month:'2026-13',expectedPlan:plan.planToken}),/mês/);
+  await assert.rejects(importStockReport(report,{...from,preview:false,month:'2026-12',expectedPlan:'velho'}),{code:'BALANCE_STALE'});
+  assert.deepEqual(await importStockReport(report,{...from,preview:false,month:'2026-12',expectedPlan:plan.planToken}),{month:'2026-12'});
+  const [saved,...older]=(await getBalance()).closings;
+  assert.deepEqual([saved.month,saved.source,saved.total,saved.outside],['2026-12','visao',plan.closing.total,plan.closing.outside]);assert.equal(JSON.stringify(older),before);
+  await assert.rejects(importStockReport(report,{...from,preview:false,month:'2026-12',expectedPlan:plan.planToken}),{code:'BALANCE_STALE'});
 });
 
 import {config as serverConfig} from '../../server/config.js';

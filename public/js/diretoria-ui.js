@@ -115,6 +115,10 @@ async function drCosts() {
     + (before ? drCell(drCents(item.previous)) + drCell(diff === null ? '—' : moved(item) ? (diff > 0 ? '+' : '') + drPercent(diff) : 'igual') : '') + '</tr>'; } });
 }
 
+async function drFile64(file) {
+  if (file.size > 15000000) throw new Error('O arquivo excede 15 MB.');
+  return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.')); reader.readAsDataURL(file); });
+}
 // Envio mensal: confere antes de gravar.
 function drSendCosts() {
   const body = $('dr-body');
@@ -128,9 +132,7 @@ function drSendCosts() {
     if (!file) return;
     panel.innerHTML = ''; status.textContent = 'Lendo planilha…';
     try {
-      if (file.size > 15000000) throw new Error('O arquivo excede 15 MB.');
-      const fileBase64 = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.')); reader.readAsDataURL(file); });
-      const payload = { fileBase64, fileName: file.name }, plan = await request(DR_API + '/custos/preview', { method: 'POST', body: JSON.stringify(payload) });
+      const payload = { fileBase64: await drFile64(file), fileName: file.name }, plan = await request(DR_API + '/custos/preview', { method: 'POST', body: JSON.stringify(payload) });
       if (!panel.isConnected) return;
       panel.innerHTML = '<div class="sync-review-head"><div><h3>Confira antes de confirmar</h3><p>' + escapeHtml(plan.fileName) + '</p></div><span class="badge warn">Nada foi gravado ainda</span></div>'
         + '<div class="sync-metrics">' + metric('Custos na planilha', drNumber(plan.items)) + metric('Mudam de valor', drNumber(plan.changed)) + metric('Sem custo', drNumber(plan.without.length)) + metric('Total do balanço', drCents(plan.total)) + '</div>'
@@ -158,6 +160,52 @@ function drSendCosts() {
 
 // ---------- Estoque por categoria, para o balanço patrimonial ----------
 let drClosing = null;
+const drBalanceFrom = { planilha: item => 'Igual à planilha do balanço ' + escapeHtml(item.fileName), visao: item => 'Acabado: ' + escapeHtml(item.fileName) + ', enviado em ' + drDay(item.at) + ' · Em processo, brutos, latão e materiais: PCP', tiny: item => 'Acabado: Tiny em ' + drDay(item.at) + ' · Em processo, brutos, latão e materiais: PCP' };
+// O que conferir de um fechamento: o que veio do PCP, o que ficou do Tiny e o que não foi somado.
+function drBalanceChecks(item) {
+  const group = (title, list, show) => list.length ? '<details class="card sync-group"><summary><span>' + title + '</span><span class="badge">' + drNumber(list.length) + '</span></summary><ul>' + list.map(entry => '<li><strong>' + escapeHtml(entry.sku) + '</strong> · ' + escapeHtml(entry.description) + ' · ' + show(entry) + '</li>').join('') + '</ul></details>' : '';
+  return '<div class="dr-checks">' + group('Não somados: latão sem saldo no sistema ou item sem código', item.outside, entry => drNumber(entry.quantity, 2) + ' no Tiny · ' + drCents(entry.value))
+    + item.system.map(kind => group('PCP · ' + escapeHtml(kind.name) + ' · ' + drCents(kind.value), kind.items, entry => drNumber(entry.quantity, 2) + ' × ' + drCents(entry.unit) + ' = ' + drCents(entry.value))).join('') + group('Buchas finalizadas do Tiny e materiais ainda não contados no PCP', item.pending, entry => drNumber(entry.quantity, 2) + ' · ' + drCents(entry.value)) + group('Itens novos: confira a categoria', item.guessed, entry => escapeHtml(entry.category) + ' · ' + drCents(entry.value)) + group('Itens sem custo, somados como zero', item.without, entry => drNumber(entry.quantity, 2) + ' em estoque') + '</div>';
+}
+// Relatório do Tiny do dia 1º: confere, escolhe o mês e fecha o balanço.
+function drSendBalance() {
+  const body = $('dr-body');
+  body.innerHTML = '<section class="sync-shell"><div class="card sync-upload"><label class="sync-drop"><strong>Visão Financeira do Estoque</strong><span>O relatório do Tiny, como ele gera (.xls ou .xlsx). Brutos, peças em processo, latão e materiais contados vêm do PCP, como estão agora.</span><input id="dr-file" type="file" accept=".xls,.xlsx" aria-label="Visão Financeira do Estoque"><span class="secondary sync-choose">Selecionar</span></label></div>'
+    + '<p id="dr-status" role="status" aria-live="polite"></p><div id="dr-preview"></div></section>';
+  const input = $('dr-file'), status = $('dr-status'), panel = $('dr-preview'), metric = (label, value) => '<div class="card sync-metric"><small>' + label + '</small><strong>' + value + '</strong></div>';
+  const back = () => { panel.innerHTML = '<div class="sync-actions"><button type="button" class="secondary" id="dr-back">Voltar</button></div>'; $('dr-back').onclick = drBalance; };
+  back();
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    panel.innerHTML = ''; status.textContent = 'Lendo planilha…';
+    try {
+      const payload = { fileBase64: await drFile64(file), fileName: file.name }, plan = await request(DR_API + '/balanco/visao/preview', { method: 'POST', body: JSON.stringify(payload) }), { closing, tiny } = plan;
+      if (!panel.isConnected) return;
+      panel.innerHTML = '<div class="sync-review-head"><div><h3>Confira antes de confirmar</h3><p>' + escapeHtml(plan.fileName) + '</p></div><span class="badge warn">Nada foi gravado ainda</span></div>'
+        + '<div class="sync-metrics">' + metric('Total no Tiny', drCents(tiny.total)) + metric('Brutos do Tiny, que saem', drCents(tiny.brutos)) + metric('Do nosso sistema', drCents(closing.system.reduce((sum, kind) => sum + kind.value, 0))) + metric('Total do balanço', drCents(closing.total)) + '</div>'
+        + '<div class="sync-metrics">' + closing.categories.map(item => metric(escapeHtml(item.name), drCents(item.value))).join('') + '</div>'
+        + '<label class="dr-month">Mês do balanço<input id="dr-month" type="month" max="' + plan.limit + '" value="' + plan.month + '" required></label><p id="dr-month-note"></p>'
+        + (tiny.negative ? '<p class="dr-foot">' + drNumber(tiny.negative) + ' itens estão negativos no Tiny e entram como zero.</p>' : '') + drBalanceChecks(closing)
+        + '<div class="sync-actions"><button type="button" class="secondary" id="dr-cancel">Cancelar</button><button type="button" id="dr-confirm">Fechar o mês</button></div>';
+      status.textContent = '';
+      const month = $('dr-month'), check = () => {
+        const value = month.value, valid = /^\d{4}-\d{2}$/.test(value) && value <= plan.limit, old = plan.saved.find(item => item.month === value);
+        $('dr-month-note').className = old ? 'dr-note' : '';
+        $('dr-month-note').textContent = !valid ? 'Escolha um mês até ' + drMonth(plan.limit) + '.' : old ? 'Atenção: ' + drMonth(value) + ' já está fechado' + (old.source === 'planilha' ? ' pela planilha do balanço' : '') + ' e será substituído.' : 'Fecha o balanço de ' + drMonth(value) + '.';
+        $('dr-confirm').disabled = !valid;
+      };
+      month.oninput = check; check();
+      $('dr-cancel').onclick = drBalance;
+      $('dr-confirm').onclick = async () => {
+        $('dr-confirm').disabled = true; status.textContent = 'Salvando…';
+        try { await request(DR_API + '/balanco/visao', { method: 'POST', body: JSON.stringify({ ...payload, month: month.value, expectedPlan: plan.planToken }) }); drClosing = month.value; await drBalance(); notify('Balanço de ' + drMonth(drClosing) + ' fechado.'); }
+        catch (error) { status.textContent = error.message; if ($('dr-confirm')) $('dr-confirm').disabled = false; }
+      };
+    } catch (error) { status.textContent = error.message; if (panel.isConnected && !panel.innerHTML) back(); }
+    finally { input.value = ''; }
+  };
+}
 async function drBalance() {
   const body = $('dr-body'), open = () => body.isConnected && drTab === 'balanco';
   body.innerHTML = '<p role="status">Carregando balanço…</p>';
@@ -165,18 +213,18 @@ async function drBalance() {
   try { data = await request(DR_API + '/balanco'); } catch (error) { if (open()) body.innerHTML = '<p class="dr-note">' + escapeHtml(error.message) + '</p>'; return; }
   if (!open()) return;
   const { closings, position, names } = data, at = Math.max(0, closings.findIndex(item => item.month === drClosing)), current = closings[at], before = closings[at + 1];
-  if (!current) { body.innerHTML = '<div class="card compact-empty"><strong>Nenhum mês fechado ainda.</strong><p>Envie a planilha do balanço em <b>Custos</b>. Depois, o primeiro <b>Atualizar PCP</b> de cada mês fecha o resumo sozinho.</p></div>'; return; }
+  if (!current) { body.innerHTML = '<div class="card compact-empty"><strong>Nenhum mês fechado ainda.</strong><p>Envie a planilha do balanço em <b>Custos</b>. Depois, no dia 1º de cada mês, envie aqui a <b>Visão Financeira do Estoque</b> do Tiny.</p></div>'; return; }
   const money = value => drCell(drCents(value)), diff = (now, old) => drCell(before ? (Math.abs(now - old) < 0.005 ? '—' : (now > old ? '+ ' : '− ') + drCents(Math.abs(now - old))) : ''), past = name => before?.categories.find(item => item.name === name)?.value ?? 0;
   const line = (name, note, value, items, share, old, total) => '<tr' + (total ? ' class="dr-total"' : '') + '><td><strong>' + escapeHtml(name) + '</strong>' + (note ? '<small>' + escapeHtml(note) + '</small>' : '') + '</td>' + drCell('<strong>' + drCents(value) + '</strong>') + drCell(drNumber(items)) + drCell(Number(share * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%') + (before ? money(old) + diff(value, old) : '') + '</tr>';
-  const group = (title, list, show) => list.length ? '<details class="card sync-group"><summary><span>' + title + '</span><span class="badge">' + drNumber(list.length) + '</span></summary><ul>' + list.map(item => '<li><strong>' + escapeHtml(item.sku) + '</strong> · ' + escapeHtml(item.description) + ' · ' + show(item) + '</li>').join('') + '</ul></details>' : '';
-  body.innerHTML = '<section class="card dr-sheet"><div><strong>Estoque de ' + drMonth(current.month) + '</strong><small>' + (current.source === 'planilha' ? 'Igual à planilha do balanço ' + escapeHtml(current.fileName) : 'Acabado: Tiny em ' + drDay(current.at) + ' · Em processo, brutos e materiais: PCP') + '</small></div>'
-    + '<div class="dr-actions">' + (closings.length > 1 ? drSelect('dr-closing', 'Mês', '', closings.map(item => [item.month, drMonth(item.month)])) : '') + '<button type="button" id="dr-excel">Baixar Excel</button></div></section>'
-    + drTable('Estoque por categoria') + '<p class="dr-foot">O primeiro Atualizar PCP de cada mês fecha o resumo sozinho. Item com estoque zero ou negativo não entra.</p>'
+  body.innerHTML = '<section class="card dr-sheet"><div><strong>Estoque de ' + drMonth(current.month) + '</strong><small>' + (drBalanceFrom[current.source] ?? drBalanceFrom.tiny)(current) + '</small></div>'
+    + '<div class="dr-actions">' + (closings.length > 1 ? drSelect('dr-closing', 'Mês', '', closings.map(item => [item.month, drMonth(item.month)])) : '') + '<button type="button" class="secondary" id="dr-excel">Baixar Excel</button><button type="button" id="dr-send-balance">Enviar estoque do Tiny</button></div></section>'
+    + drTable('Estoque por categoria') + '<p class="dr-foot">No dia 1º, envie a Visão Financeira do Estoque do Tiny. Sem ela, o primeiro Atualizar PCP do mês fecha o resumo sozinho. Item com estoque zero ou negativo não entra.</p>'
     + (position?.month === current.month ? '<p class="dr-foot">Última posição do Tiny, em ' + drDay(position.at) + ': <b>' + drCents(position.total) + '</b>. <button type="button" class="lg-link" id="dr-redo">Refazer ' + drMonth(position.month) + ' com ela</button></p>' : '')
-    + '<div class="dr-checks">' + current.system.map(kind => group('PCP · ' + escapeHtml(kind.name) + ' · ' + drCents(kind.value), kind.items, item => drNumber(item.quantity, 2) + ' × ' + drCents(item.unit) + ' = ' + drCents(item.value))).join('') + group('Buchas finalizadas do Tiny e materiais ainda não contados no PCP', current.pending, item => drNumber(item.quantity, 2) + ' · ' + drCents(item.value)) + group('Itens novos: confira a categoria', current.guessed, item => escapeHtml(item.category) + ' · ' + drCents(item.value)) + group('Itens sem custo, somados como zero', current.without, item => drNumber(item.quantity, 2) + ' em estoque') + '</div>';
+    + drBalanceChecks(current);
   $('sp-head').innerHTML = '<tr><th>Categoria</th>' + ['Valor total', 'Itens (SKUs)', '% do total', ...(before ? ['Em ' + drMonth(before.month), 'Variação'] : [])].map(name => '<th class="stock-number">' + name + '</th>').join('') + '</tr>';
   $('sp-rows').innerHTML = current.categories.map(item => line(item.name, names[item.name], item.value, item.items, item.share, past(item.name))).join('') + line('TOTAL', '', current.total, current.items, current.total ? 1 : 0, before?.total ?? 0, true);
   if ($('dr-closing')) { $('dr-closing').value = current.month; $('dr-closing').onchange = event => { drClosing = event.target.value; drBalance(); }; }
+  $('dr-send-balance').onclick = drSendBalance;
   $('dr-excel').onclick = async () => {
     try {
       const response = await fetch(DR_API + '/balanco/' + current.month + '/planilha');
@@ -186,5 +234,5 @@ async function drBalance() {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) { notify(error.message, true); }
   };
-  if ($('dr-redo')) $('dr-redo').onclick = () => openModal('Refazer o fechamento de ' + drMonth(position.month), 'BALANÇO', '<p>O resumo de ' + drMonth(position.month) + ' passa a usar o acabado do Tiny de ' + drDay(position.at) + ' e o que o PCP tinha nesse envio, no total de <b>' + drCents(position.total) + '</b>. O fechamento guardado desse mês é substituído' + (closings.find(item => item.month === position.month)?.source === 'planilha' ? ', inclusive o que veio da planilha' : '') + '.</p>', async () => { await request(DR_API + '/balanco/refazer', { method: 'POST', body: '{}' }); drClosing = position.month; });
+  if ($('dr-redo')) $('dr-redo').onclick = () => openModal('Refazer o fechamento de ' + drMonth(position.month), 'BALANÇO', '<p>O resumo de ' + drMonth(position.month) + ' passa a usar o acabado do Tiny de ' + drDay(position.at) + ' e o que o PCP tinha nesse envio, no total de <b>' + drCents(position.total) + '</b>. O fechamento guardado desse mês é substituído' + (closings.find(item => item.month === position.month)?.source === 'tiny' ? '' : ', inclusive o que veio da planilha') + '.</p>', async () => { await request(DR_API + '/balanco/refazer', { method: 'POST', body: '{}' }); drClosing = position.month; });
 }

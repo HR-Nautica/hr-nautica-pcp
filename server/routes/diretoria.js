@@ -3,7 +3,7 @@ import { CatalogError } from '../product-catalog.js';
 import { requireAdmin } from '../operator-access.js';
 import { claimDiretoria, getDiretoria, getDiretoriaAccess, releaseDiretoria, requireOwner } from '../diretoria.js';
 import { getCostSheets, importCostSheet } from '../cost-sheet.js';
-import { exportBalance, getBalance, redoClosing } from '../balance-closing.js';
+import { exportBalance, getBalance, importStockReport, redoClosing } from '../balance-closing.js';
 import { fileBody } from './catalog.js';
 
 // O dono da aba vem sempre da sessão.
@@ -29,6 +29,7 @@ diretoriaRouter.get('/balanco/:month/planilha', async (req, res, next) => {
 });
 diretoriaRouter.get('/custos', run(async actor => { await requireOwner(actor); return getCostSheets(); }));
 for (const preview of [true, false]) {
+  diretoriaRouter.post(preview ? '/balanco/visao/preview' : '/balanco/visao', run(async (actor, req) => { await requireOwner(actor); const { buffer, fileName, expectedPlan } = fileBody(req); return importStockReport(buffer, { actor, fileName, preview, month: req.body.month, expectedPlan }); }));
   diretoriaRouter.post(preview ? '/custos/preview' : '/custos', run(async (actor, req) => { await requireOwner(actor); const { buffer, fileName, expectedPlan } = fileBody(req); return importCostSheet(buffer, { actor, fileName, preview, month: req.body.month, aluminum: req.body.aluminum, expectedPlan }); }));
 }
 diretoriaRouter.post('/claim', run(claimDiretoria));

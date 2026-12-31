@@ -8,3 +8,9 @@ export function costSheet({ general = [], helices = [], stock = null, drop = nul
   if (stock) add('Visão Financeira do Estoque', [['Código (SKU)', 'Produto', 'NCM', 'Quantidade', 'Unidade', 'Valor unitário', 'Valor total'], ...stock.map(([sku, name, quantity, cost]) => [sku, name, '', quantity, 'PÇ', cost, 0])]);
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
 }
+// Relatório Visão Financeira do Estoque do Tiny: rows = [sku, produto, quantidade, unidade, valor unitário, valor total].
+export function stockReport(rows) {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Código (SKU)', 'Produto', 'NCM', 'Quantidade', 'Unidade', 'Valor unitário', 'Valor total', null], ...rows.map(([sku, name, quantity, um, unit, value]) => [sku, name, '', quantity, um, unit, value, null])]), 'Visão Financeira do Estoque');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xls' });
+}
