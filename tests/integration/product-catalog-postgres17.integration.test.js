@@ -2155,9 +2155,9 @@ test('balanço: brutos, etapas, buchas, liga e material contado vêm do PCP',asy
   await importCostSheet(file,{...who,preview:false,month:'2026-10',aluminum:10,expectedPlan:(await importCostSheet(file,who)).planToken});
   await recordPosition(admin,{'H 22':[2,'HÉLICE H 22'],'HR BH 1':[9,'BUCHA'],'HR MP 1':[999,'COLA - MP'],'HR ALU 001':[999,'ALUMÍNIO'],'B H 22':[241,'HÉLICE BRUTA'],'HR-HC-022':[500,'HÉLICE COQUILHADA DA COQUILHA 22']},{fileName:'tiny.xlsx',at:'2026-11-02T12:00:00Z'},'pcp');
   const [closing]=(await getBalance()).closings,kinds=Object.fromEntries(closing.system.map(group=>[group.kind,group.items.map(item=>[item.sku,item.quantity,item.value])]));
-  // COQUILHA 22: 3 kg × 10. A OP A ainda está na fundição e conta como liga; bucha: finalizada, OP em aberto e vulcanização do PCP, sem a do Tiny.
-  assert.deepEqual(kinds,{processo:[['COQUILHA 22',7,210],['COQUILHA 22',7,210],['NR 22',3,198]],bruto:[['COQUILHA 22',10,300],['NR 22',4,264]],bucha:[['HR BH 1',40,160],['HR BH 1',30,120],['HR BH 1',6,24]],liga:[['HR ALU 001',50,750]],material:[['HR MP 1',8,16]]});
-  assert.deepEqual([closing.categories.find(item=>item.name==='OK').value,closing.items,closing.pending.map(item=>[item.sku,item.quantity,item.value])],[180,6,[]]);
+  // COQUILHA 22: 3 kg × 10. A OP A ainda está na fundição e conta como liga; bucha: finalizada do Tiny (9) e a já usinada do PCP (6); nem o saldo de 30 nem a OP em aberto de 40.
+  assert.deepEqual(kinds,{processo:[['COQUILHA 22',7,210],['COQUILHA 22',7,210],['NR 22',3,198]],bruto:[['COQUILHA 22',10,300],['NR 22',4,264]],bucha:[['HR BH 1',6,24]],liga:[['HR ALU 001',50,750]],material:[['HR MP 1',8,16]]});
+  assert.deepEqual([closing.categories.find(item=>item.name==='OK').value,closing.items,closing.pending.map(item=>[item.sku,item.quantity,item.value])],[180,6,[['HR BH 1',9,36]]]);
   const sheet=XLSX.read((await exportBalance('2026-11')).buffer,{type:'buffer'});
   assert.deepEqual([...new Set(XLSX.utils.sheet_to_json(sheet.Sheets.Itens).map(row=>row.Origem))],['Tiny','PCP']);
 });

@@ -6,12 +6,12 @@ import { OWN_RULE, readOwnStock, valueOwnStock } from './balance-stock.js';
 
 // Resumo do estoque por categoria para o balanço patrimonial (pedido do responsável em 30/12/2026): valor, itens e % de cada categoria no início do mês.
 // Um fechamento por mês. A planilha do balanço, quando enviada, é o fechamento do mês dela. Sem ela, o primeiro Atualizar PCP do mês fecha sozinho:
-// estoque acabado do Tiny + brutos, peças em processo, buchas, liga e materiais do PCP (balance-stock.js), com o valor unitário e a categoria da
+// estoque acabado e buchas finalizadas do Tiny + brutos, peças em processo, buchas já usinadas, liga e materiais do PCP (balance-stock.js), com o valor unitário e a categoria da
 // última planilha. Item novo usa o custo médio do Tiny e a categoria da regra abaixo.
 export const CLOSING_PREFIX = 'hrn_custos_fechamento_', POSITION_KEY = 'hrn_custos_posicao_v1', BOOK_KEY = 'hrn_custos_categorias_v1';
 export const CATEGORIES = Object.freeze({ EM: 'Embalagem', IMOBILIZADO: 'Máquinas, moldes e ferramentas', MP: 'Matéria-prima e semiacabado', OK: 'Produto para venda' });
 const round = value => Math.round(value * 100) / 100, round4 = value => Math.round(value * 1e4) / 1e4, keyOf = month => CLOSING_PREFIX + month.replace('-', '_');
-export const OWN_KINDS = Object.freeze({ processo: 'Peças em processo', bruto: 'Brutos em estoque', bucha: 'Buchas', liga: 'Liga de alumínio', material: 'Materiais contados no PCP', pronta: 'Prontas, ainda fora do Tiny' });
+export const OWN_KINDS = Object.freeze({ processo: 'Peças em processo', bruto: 'Brutos em estoque', bucha: 'Buchas já usinadas', liga: 'Liga de alumínio', material: 'Materiais contados no PCP', pronta: 'Prontas, ainda fora do Tiny' });
 export const monthOf = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(new Date(at)).slice(0, 7);
 
 // Regra tirada da planilha de 01/12/2026: acerta 1.878 dos 1.882 itens. Só vale para item que ainda não tem categoria na planilha.
