@@ -511,8 +511,11 @@ button.pb-card:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .dr-tabs button[aria-pressed="true"] { border-color: #38a8ff; color: #fff; background: #17314f; }
 .dr-reason { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .dr-reason--venda { background: #12362a; color: #6ee7b7; }
-.dr-reason--atraso { background: #3b2d0c; color: #fbbf24; }
-.dr-reason--planejamento { background: #40191f; color: #ff9aa4; }
+.dr-reason--compras { background: #3b2d0c; color: #fbbf24; }
+.dr-reason--producao { background: #17314f; color: #8fcaff; }
+.dr-reason--cobertura { background: #40191f; color: #ff9aa4; }
+.dr-reason--semdata { background: #22304a; color: #c9d4e5; }
+.dr-why td:first-child { min-width: 230px; max-width: 320px; white-space: normal; }
 .dr-class { display: inline-block; min-width: 22px; padding: 1px 6px; border-radius: 6px; text-align: center; font-size: 12px; background: #22304a; color: #fff; }
 .dr-class--A { background: #1d4f86; }
 .dr-class--B { background: #2b4260; }

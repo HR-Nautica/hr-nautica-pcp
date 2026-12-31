@@ -9,11 +9,11 @@ import { readSupplies } from './supply-analysis.js';
 import { unitFactor } from './supply-bom.js';
 import { materialItems } from './supply-materials.js';
 import { readHelicePace, readMonthlyUse } from './supply-monthly.js';
-import { readSupplyState, supplySku } from './supply-program.js';
+import { readHeliceShortageOrders, readFreeStates, SHORTAGE_RULE, shortageCause, supplyShortageOrders } from './shortage-cause.js';
+import { readSupplyState, supplyMonths, supplySku } from './supply-program.js';
 
 // Aba Diretoria (pedido do responsável em 30/12/2026): faltas e o motivo, giro, acuracidade, ruptura e curva ABC. Só leitura.
 export const FAMILIES = Object.freeze({ helice: 'Hélices', suprimento: 'Suprimentos de venda', bruto: 'Brutos', bucha: 'Buchas', material: 'Materiais e componentes', sem: 'Sem média de saída' });
-export const SHORTAGE_RULE = Object.freeze({ days: 30, averages: 2 });
 const SALE = new Set(['helice', 'suprimento']), COUNT_DAYS = 365, ABC_CUTS = [['A', 0.8], ['B', 0.95], ['C', Infinity]];
 const round = (value, places = 3) => Math.round(value * 10 ** places) / 10 ** places, sum = (list, get) => list.reduce((total, item) => total + (get(item) ?? 0), 0);
 const numeric = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
@@ -26,13 +26,6 @@ export function classifyAbc(items) {
   let before = 0;
   for (const item of moving) { classes.set(item.id, ABC_CUTS.find(([, cut]) => before < total * cut - 1e-9)[0]); before += item.monthly * item.cost; }
   return classes;
-}
-
-// Por que faltou (regra do responsável em 30/12/2026): venda do mês acima de 2 × a média = vendeu mais que a cobertura, está ok.
-// Fora disso é planejamento ou atraso: atraso quando o que falta já está em pedido ou em produção; planejamento quando não está.
-export function shortageReason({ missing, month, average, on_order }) {
-  if (average > 0 && month > average * SHORTAGE_RULE.averages) return 'venda';
-  return missing > 0 && on_order >= missing ? 'atraso' : 'planejamento';
 }
 
 // Venda dos últimos 30 dias pelas planilhas do Atualizar PCP: pedidos novos + o que saiu do estoque (as entradas lançadas no período voltam para a conta).
@@ -67,15 +60,22 @@ const summary = (list, { monthly = item => item.monthly } = {}) => {
 };
 
 // Faltou = vendido − estoque físico (com as peças prontas que o Tiny ainda não mostra), só nos itens de venda.
-export function buildDiretoria({ items, sales = new Map(), counts = new Map() }) {
+function shortageOf(item, sales) {
+  if (!SALE.has(item.family)) return null;
+  const { worst = 0, worst_at = null } = sales.get(item.id) ?? {}, available = item.physical === null ? null : item.physical + (item.awaiting ?? 0), missing = available === null ? 0 : round(Math.max(0, (item.sold ?? 0) - available));
+  return missing > 0 ? { now: true, quantity: missing, at: null } : worst > 0 ? { now: false, quantity: worst, at: worst_at } : null;
+}
+export const shortIds = (items, sales) => items.filter(item => shortageOf(item, sales)).map(item => item.id);
+
+// orders e states: por item (shortage-cause.js).
+export function buildDiretoria({ items, sales = new Map(), counts = new Map(), orders = new Map(), states = new Map(), now = new Date() }) {
   const classes = new Map([...classifyAbc(items.filter(item => SALE.has(item.family))), ...classifyAbc(items.filter(item => !SALE.has(item.family)))]);
   const rows = items.map(item => {
-    const { month = 0, worst = 0, worst_at = null } = sales.get(item.id) ?? {}, available = item.physical === null ? null : item.physical + (item.awaiting ?? 0);
-    const missing = SALE.has(item.family) && available !== null ? round(Math.max(0, (item.sold ?? 0) - available)) : 0, short = SALE.has(item.family) && (missing > 0 || worst > 0);
+    const { month = 0 } = sales.get(item.id) ?? {}, short = shortageOf(item, sales), { limits = { OC: SHORTAGE_RULE.oc, OP: SHORTAGE_RULE.month }, target = null, ...shown } = item;
     const value = item.cost > 0 && item.physical !== null ? Math.max(0, item.physical) * item.cost : null;
-    return { ...item, group: SALE.has(item.family) ? 'venda' : 'insumo', abc: classes.get(item.id) ?? null, stock_value: value, month_value: item.cost > 0 ? round(item.monthly * item.cost, 2) : null,
-      turnover: item.monthly > 0 && item.physical > 0 ? round(item.monthly * 12 / item.physical, 1) : null, counted: counts.get(item.id) ?? null, month_sales: month, missing,
-      shortage: short ? { now: missing > 0, quantity: missing > 0 ? missing : worst, at: missing > 0 ? null : worst_at, reason: shortageReason({ missing, month, average: item.sale_monthly, on_order: item.on_order ?? 0 }) } : null };
+    return { ...shown, group: SALE.has(item.family) ? 'venda' : 'insumo', abc: classes.get(item.id) ?? null, stock_value: value, month_value: item.cost > 0 ? round(item.monthly * item.cost, 2) : null,
+      turnover: item.monthly > 0 && item.physical > 0 ? round(item.monthly * 12 / item.physical, 1) : null, counted: counts.get(item.id) ?? null, month_sales: month,
+      shortage: short ? { ...short, target, ...shortageCause({ missing: short.quantity, month, average: item.sale_monthly, orders: orders.get(item.id), states: states.get(item.id), at: short.at, limits, now }) } : null };
   });
   const families = Object.entries(FAMILIES).map(([key, label]) => ({ key, label, ...summary(rows.filter(item => item.family === key)) })).filter(family => family.items);
   // No total, a saída é só a do que se vende: somar também os materiais contaria a mesma peça duas vezes.
@@ -131,8 +131,11 @@ async function readDiretoria() {
     const supplies = await readSupplies(client), { rows, graph, program } = supplies, costs = await readCurrentCosts(client), { units: tinyUnits } = await readSupplyState(client), control = await readControl(client);
     const use = await readMonthlyUse(client, { rows, graph, items: await materialItems(client, supplies), kits: program?.kits, helices: pace });
     const costOf = (sku, unit = null) => { const entry = costs.items[supplySku(sku)]; if (!entry) return null; const factor = unit ? unitFactor(entry.unit ?? tinyUnits[supplySku(sku)], unit) : 1; return factor ? entry.cost / factor : null; };
+    // Prazo da OP: os meses em produção definidos na cobertura. Prazo da OC: SHORTAGE_RULE.oc.
+    const ruleOf = (target, production) => ({ target, limits: { OC: SHORTAGE_RULE.oc, OP: Math.round((production > 0 ? production : 1) * SHORTAGE_RULE.month) } });
+    const months = supplyMonths(program), supplyRule = ruleOf(months.stock || null, months.production), heliceRule = ruleOf(helices.parameters.targetMonths, helices.parameters.productionMonths - helices.parameters.targetMonths);
     const items = helices.items.map(item => ({ id: item.id, sku: item.primary_sku, description: item.description, family: 'helice', unit: 'PÇ', physical: numeric(item.physical_quantity), awaiting: numeric(item.awaiting_tiny_quantity) ?? 0,
-      sold: numeric(item.expected_outgoing_quantity), free: item.stock_one_quantity, monthly: numeric(item.monthly_average) ?? 0, sale_monthly: numeric(item.monthly_average) ?? 0, on_order: numeric(item.incoming_quantity) ?? 0, cost: costOf(item.primary_sku) }));
+      sold: numeric(item.expected_outgoing_quantity), free: item.stock_one_quantity, monthly: numeric(item.monthly_average) ?? 0, sale_monthly: numeric(item.monthly_average) ?? 0, on_order: numeric(item.incoming_quantity) ?? 0, cost: costOf(item.primary_sku), ...heliceRule }));
     for (const row of brutos.rows) if (row.product_id) items.push({ id: row.product_id, sku: row.sku, description: row.description ?? row.sku, family: 'bruto', unit: 'PÇ', physical: row.physical, sold: 0, free: row.physical, monthly: row.monthly ?? 0, sale_monthly: 0, on_order: (row.in_production ?? 0) + (row.on_order ?? 0), cost: costOf(row.sku) });
     for (const row of buchas.rows) if (row.product_id) items.push({ id: row.product_id, sku: row.code, description: row.description ?? row.code, family: 'bucha', unit: 'PÇ', physical: row.finalizada, sold: 0, free: row.finalizada, monthly: row.consumption ?? 0, sale_monthly: 0, on_order: row.in_production, cost: costOf(row.code) });
     for (const row of rows) {
@@ -141,14 +144,17 @@ async function readDiretoria() {
       const unknown = row.uncounted || !row.controlled && consumableGroup({ primary_sku: row.sku, description: row.description, item_type: row.type }) === 'tubo';
       if (family === 'sem' && !(row.physical > 0) && !unknown) continue;
       items.push({ id: row.id, sku: row.sku, description: row.description, family, unit: row.unit, physical: unknown ? null : row.physical, awaiting: row.awaiting, sold: row.sold, free: unknown ? null : row.free, monthly, sale_monthly: row.monthly ?? 0,
-        on_order: row.on_order, cost: costOf(row.sku, row.controlled ? row.unit : null), uncounted: row.uncounted });
+        on_order: row.on_order, cost: costOf(row.sku, row.controlled ? row.unit : null), uncounted: row.uncounted, ...supplyRule });
     }
     const groups = new Map(rows.map(row => [row.id, consumableGroup({ primary_sku: row.sku, description: row.description, item_type: row.type })]));
     // Latão das buchas é medido em metros por outra tela e não entra na acuracidade.
     const counts = await readCounts(client, id => groups.get(id));
     for (const row of rows) if (control.latao.has(supplySku(row.sku))) counts.delete(row.id);
     const { sales, salesSince, complete } = await readSalesSteps(client);
-    return { ...buildDiretoria({ items, sales, counts }), costs: { month: costs.month, any: Object.keys(costs.items).length > 0 }, sales: { since: salesSince, complete }, rule: SHORTAGE_RULE, generatedAt: new Date().toISOString() };
+    const ids = shortIds(items, sales), bySku = supplyShortageOrders({ lines: supplies.orders.lines, history: supplies.orders.history, kits: program?.kits, positions: supplies.receipts.positions });
+    const orders = await readHeliceShortageOrders(client, ids), states = await readFreeStates(client, ids);
+    for (const row of rows) if (bySku.has(supplySku(row.sku))) orders.set(row.id, bySku.get(supplySku(row.sku)));
+    return { ...buildDiretoria({ items, sales, counts, orders, states }), costs: { month: costs.month, any: Object.keys(costs.items).length > 0 }, sales: { since: salesSince, complete }, rule: SHORTAGE_RULE, generatedAt: new Date().toISOString() };
   });
 }
 

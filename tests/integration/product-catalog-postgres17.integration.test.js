@@ -2122,12 +2122,18 @@ test('OC: compra muda a quantidade, chegada espera a conferência e a diferença
 });
 test('Diretoria: só o dono vê; custo do Tiny, falta com motivo e acuracidade',async()=>{
   const {id,make,count}=consumoKit();
-  await make('CON 1','CONECTOR');await make('CON 2','VALVULA');await make('CON 3','ENGATE');await make('HR MP 201','ANEL - MP');
+  await make('CON 1','CONECTOR');await make('CON 2','VALVULA');await make('CON 3','ENGATE');await make('HR MP 201','ANEL - MP');await make('CON 4','BICO - RV');
+  const plan=supplySheet({items:[['CON 4','BICO - RV','ALBERTO']],averages:[['CON 4',10]]}),planned=await importSupplySheet(plan,{actor:'pcp',fileName:'sup.xlsx'});
+  await importSupplySheet(plan,{actor:'pcp',fileName:'sup.xlsx',preview:false,expectedPlan:planned.planToken});
   const book=rows=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Produto','Código (SKU)','Un','Custo médio','Estoque físico','Média mensal'],...rows.map(([sku,cost,stock,average])=>['Produto',sku,'PÇ',cost,stock,average])]),'Sheet1');return XLSX.write(wb,{type:'buffer',bookType:'xlsx'});};
   const send=(rows,sales)=>syncTinyStock(book(rows),{actor:'pcp',fileName:'tiny.xlsx',sales:salesWorkbook(sales),requestId:id(),confirmSalesDrop:true});
-  await send([['CON 1',10,100,20],['CON 2',5,30,10],['CON 3',2,40,10],['HR MP 201',1,20,0]],[]);
+  await send([['CON 1',10,100,20],['CON 2',5,30,10],['CON 3',2,40,10],['HR MP 201',1,20,0],['CON 4',1,5,10]],[]);
   // CON 1: saíram 100 no mês, 5 × a média, e faltam 15. CON 2: 35 vendidas para média de 10.
-  await send([['CON 1',10,0,20],['CON 2',5,0,10],['CON 3',0,40,10],['HR MP 201',1,20,0]],[['CON 1',15],['CON 2',5]]);
+  await send([['CON 1',10,0,20],['CON 2',5,0,10],['CON 3',0,40,10],['HR MP 201',1,20,0],['CON 4',1,0,10]],[['CON 1',15],['CON 2',5],['CON 4',4]]);
+  // CON 4: OC aberta há 30 dias, quando o estoque durava meio mês. Já não cobria os 20 dias do prazo, e a OC ainda atrasou.
+  await sendSupplyOrder({requestId:id(),lines:[{sku:'CON 4',quantity:50}]},'pcp');
+  const opened=new Date(Date.now()-30*86400000).toISOString().slice(0,10);
+  await admin.query("UPDATE app_state SET value=jsonb_set(value::jsonb,'{lines,0,date}',to_jsonb($1::text))::text WHERE key='hrn_suprimentos_pedidos_v1'",[opened]);
   await admin.query("UPDATE product_catalog_imports SET imported_at=imported_at-interval '40 days' WHERE source_schema='tiny_stock_v1' AND imported_at=(SELECT min(imported_at) FROM product_catalog_imports WHERE source_schema='tiny_stock_v1')");
   await count([['HR MP 201',18]],'');
   assert.deepEqual([(await getDiretoriaAccess('ana')).access,(await getDiretoriaAccess('beto')).access],['open','open']);
@@ -2136,10 +2142,12 @@ test('Diretoria: só o dono vê; custo do Tiny, falta com motivo e acuracidade',
   await assert.rejects(claimDiretoria('beto'),{status:403});await assert.rejects(releaseDiretoria('beto'),{status:403});await assert.rejects(getDiretoria('beto'),{status:403});
   assert.equal((await getDiretoriaAccess('beto')).access,'none');
   const data=await getDiretoria('ana'),row=sku=>data.items.find(item=>item.sku===sku);
-  assert.deepEqual([row('CON 1').month_sales,row('CON 1').shortage.quantity,row('CON 1').shortage.reason],[115,15,'venda']);
-  assert.deepEqual([row('CON 2').month_sales,row('CON 2').shortage.quantity,row('CON 2').shortage.reason],[35,5,'venda']);
+  assert.deepEqual([row('CON 1').month_sales,row('CON 1').shortage.quantity,row('CON 1').shortage.reasons],[115,15,['venda']]);
+  assert.deepEqual([row('CON 2').month_sales,row('CON 2').shortage.quantity,row('CON 2').shortage.reasons],[35,5,['venda']]);
+  const late=row('CON 4').shortage;
+  assert.deepEqual([late.quantity,late.reasons,late.order.opened,late.order.coverage,late.order.limit,late.target],[4,['cobertura','compras'],opened,0.5,20,2]);
   assert.deepEqual([row('CON 1').cost,row('CON 1').abc,row('CON 3').cost,row('CON 3').shortage],[10,'A',null,null]);
-  assert.deepEqual([data.sales.complete,data.total.ruptures,data.total.counted,data.total.right],[true,2,1,0]);
+  assert.deepEqual([data.sales.complete,data.total.ruptures,data.total.counted,data.total.right],[true,3,1,0]);
   await releaseDiretoria('ana');assert.equal((await getDiretoriaAccess('beto')).access,'open');
 });
 
