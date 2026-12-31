@@ -1,4 +1,17 @@
+// Hélices, brutos e buchas ficam numa aba só, com a escolha no topo. O botão do menu guarda a última escolha.
+const orderPages = { 'orders-helices': 'Hélices', 'orders-brutos': 'Brutos', 'orders-buchas': 'Buchas' };
+function paintOrderTabs(page) {
+  const host = $('page-tabs');
+  host.hidden = !orderPages[page];
+  if (host.hidden) return;
+  if (!host.children.length) {
+    host.innerHTML = Object.entries(orderPages).map(([key, label]) => `<button type="button" class="secondary" data-order-page="${key}">${label}</button>`).join('');
+    host.onclick = event => { const key = event.target.closest('[data-order-page]')?.dataset.orderPage; if (key) navigateErpPage(key); };
+  }
+  host.querySelectorAll('[data-order-page]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.orderPage === page)));
+}
 function navigateErpPage(page, orderId){
+  if (orderPages[page]) $('nav-orders').dataset.page = page;
   const target=document.querySelector(`nav button[data-page="${page}"]`);
   document.querySelectorAll('nav button[data-page]').forEach(button=>button.classList.toggle('active',button===target));
   const group=target.closest('.nav-items').id;
@@ -94,15 +107,14 @@ async function renderHeliceOrders(selectedId) {
   // Buchas abrem no quadro por etapa; a lista fica em "Ver em lista".
   const board = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas' && buchaOrdersView === 'board';
   if (board && !selectedId) return renderBuchaBoard();
-  const forBushings = document.querySelector('nav button.active')?.dataset.page === 'orders-buchas';
-  const forBrutos = document.querySelector('nav button.active')?.dataset.page === 'orders-brutos';
+  const page = document.querySelector('nav button.active')?.dataset.page, forBushings = page === 'orders-buchas', forBrutos = page === 'orders-brutos';
   // Sem as prioridades a lista de OPs continua funcionando.
   const [{ items }, priorities, forecast] = await Promise.all([request('/api/catalog/orders/helices'),
     forBrutos ? request('/api/catalog/board/brutos/priorities').catch(error => ({ error: error.message })) : null,
     forBushings ? null : request('/api/catalog/board/forecast').catch(() => null)]);
   const forecasts = forecast?.orders ?? null;
-  const page = document.querySelector('nav button.active')?.dataset.page;
-  if (!['orders-helices', 'orders-brutos', 'orders-buchas'].includes(page)) return;
+  // Trocou de aba enquanto carregava: vale a última escolha.
+  if (!orderPages[page] || document.querySelector('nav button.active')?.dataset.page !== page) return;
   // Mesma estrutura de OP para hélices e brutos (coquilhas); cada página mostra só o seu tipo.
   const brute = page === 'orders-brutos', bushing = page === 'orders-buchas';
   const kindOf = item => item.kind === 'bruto' || item.kind === 'bucha' ? item.kind : 'helice';

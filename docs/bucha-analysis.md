@@ -1,6 +1,6 @@
 # Gestão de buchas — 21/12/2026
 
-Menu: **Análise de Produção → Buchas** e **Ordens de Produção → Buchas**. Espelha a aba "Estoque Buchas" da planilha PCP.
+Menu: **Análise de Produção → Buchas** e **Ordens de Produção**, com **Buchas** escolhida no topo. Espelha a aba "Estoque Buchas" da planilha PCP.
 
 ## Decisões do responsável
 
