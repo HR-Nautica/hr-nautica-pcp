@@ -31,7 +31,7 @@ export function rowsFromStock(stock, book = {}, costs = {}, own = null, raw = {}
   const system = own && valueOwnStock(own, { book, costs, raw, categoryOf });
   const tiny = Object.entries(stock).filter(([sku, [quantity, description]]) => quantity > 0 && !system?.skip(sku, description)).map(([sku, [quantity, description]]) => {
     const known = book[sku], unit = known?.[0] > 0 ? known[0] : costs[sku]?.cost ?? 0;
-    return [sku, description, quantity, unit, round(quantity * unit), known?.[1] ?? categoryOf(sku, description), known?.[1] ? null : 'nova'];
+    return [sku, description, quantity, round4(unit), round(quantity * unit), known?.[1] ?? categoryOf(sku, description), known?.[1] ? null : 'nova'];
   });
   return [...tiny, ...(system?.rows ?? []).map(row => [row.sku, row.description, round4(row.quantity), round4(row.unit), round(row.quantity * row.unit), row.category, null, row.kind])];
 }
@@ -43,6 +43,13 @@ export function summarize(rows) {
   return { categories: [...groups.values()].map(({ name, value, skus }) => ({ name, value: round(value), items: skus.size, share: total ? value / total : 0 })), total: round(total), items: [...groups.values()].reduce((sum, group) => sum + group.skus.size, 0) };
 }
 
+// O valor unitário da planilha vem com 2 casas; valor total ÷ quantidade devolve o exato. Com as mesmas quantidades, o fechamento dá o total da planilha.
+export function exactBook(book, rows) {
+  const exact = { ...book };
+  for (const [sku, , quantity, , value] of rows) if (quantity > 0 && value > 0 && exact[sku]) exact[sku] = [value / quantity, exact[sku][1]];
+  return exact;
+}
+
 const read = async (client, key) => { const row = (await client.query('SELECT value FROM public.app_state WHERE key=$1', [key])).rows[0]; return row ? JSON.parse(row.value) : null; };
 const save = async (client, key, value) => (await client.query('INSERT INTO public.app_state(key,value,version,updated_at) VALUES($1,$2,1,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,version=app_state.version+1,updated_at=clock_timestamp() RETURNING version', [key, JSON.stringify(value)])).rows[0].version;
 const LOCK = "SELECT pg_advisory_xact_lock(hashtext('balanco-fechamento-v1'))";
@@ -52,8 +59,8 @@ async function saveClosing(client, month, { rows, at, source, fileName }, actor)
 }
 // Posição gravada antes desta regra não tem a parte do PCP: usa a de agora.
 async function positionRows(client, position) {
-  const { items, raw } = await readCurrentCosts(client);
-  return rowsFromStock(position.stock, (await read(client, BOOK_KEY))?.items, items, position.own ?? await readOwnStock(client), raw);
+  const { items, raw } = await readCurrentCosts(client), book = await read(client, BOOK_KEY), sheet = book && await read(client, keyOf(book.month));
+  return rowsFromStock(position.stock, sheet?.source === 'planilha' ? exactBook(book.items, sheet.rows) : book?.items, items, position.own ?? await readOwnStock(client), raw);
 }
 
 // Fecha o mês da última posição do Tiny, se ele ainda não tiver fechamento. Antes da primeira planilha não há valor unitário nem categoria: nada é fechado.
