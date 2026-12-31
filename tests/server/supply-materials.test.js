@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildMaterials } from '../../server/supply-materials.js';
 import { buildBomGraph, unitFactor } from '../../server/supply-bom.js';
 import { consumableGroup } from '../../server/consumo-stock.js';
-import { monthlyUse, suggestPurchase } from '../../server/supply-monthly.js';
+import { monthlyUse, suggestPurchase, supplyUse } from '../../server/supply-monthly.js';
 
 let next = 0;
 const line = (parent, child, quantity, extra = {}) => ({ id: 'l' + ++next, version: 1, parent_product_id: parent, child_product_id: child, quantity, unit: 'UN', link_status: quantity === null ? 'pending' : 'active', family: 'F1', ...extra });
@@ -74,6 +74,21 @@ test('sugestão de compra: soma a mesma esfera dos cinco conectores e completa u
   assert.deepEqual([row(100, { lots: new Map([['ESFERA', 5000]]) }).suggested, row(100, { lots: new Map([['ESFERA', 5000]]) }).lot], [5000, 5000]);
   items.set('ESFERA', item('ESFERA', 0, { uncounted: true }));
   assert.deepEqual([row(100).monthly, row(100).suggested], [1800, null]);
+});
+
+test('consumo do mês: uso em montagem que já está na média conta uma vez', () => {
+  // MANG leva 1 CON e 2 de TUBO; CON leva 1 MOLA. CAIXA vai nas hélices.
+  const graph = buildBomGraph([line('MANG', 'CON', '1'), line('MANG', 'TUBO', '2'), line('CON', 'MOLA', '1')]), items = book(...['MANG', 'CON', 'TUBO', 'MOLA', 'CAIXA'].map(id => item(id, 0)));
+  const run = (list, helice) => { const rows = Object.entries(list).map(([id, [sales, other_use]]) => ({ id, monthly: sales + other_use, other_use })); return Object.fromEntries(supplyUse({ rows, made: rows.filter(row => graph.has(row.id)), graph, items, helice })); };
+  // A lista explica todo o uso: não soma de novo. MOLA segue o conector: 20 vendidos + 100 nas mangueiras.
+  assert.deepEqual(run({ MANG: [100, 0], CON: [20, 100], TUBO: [30, 200], MOLA: [0, 120] }), { MANG: 100, CON: 120, TUBO: 230, MOLA: 120 });
+  // Saiu mais do que a lista explica: a sobra continua contando, também para o material da peça. Saiu menos: vale a lista.
+  assert.deepEqual(run({ MANG: [100, 0], CON: [20, 150], TUBO: [30, 50] }), { MANG: 100, CON: 170, TUBO: 230, MOLA: 170 });
+  assert.deepEqual(run({ CAIXA: [5, 60] }, new Map([['CAIXA', 50]])), { CAIXA: 65 });
+  // Sem separar venda e uso (Planilha ou Tiny), a conta é a de antes.
+  assert.deepEqual(run({ MANG: [100, 0], CON: [120, 0] }), { MANG: 100, CON: 220, TUBO: 200, MOLA: 220 });
+  const loop = buildBomGraph([line('A', 'B', '1'), line('B', 'A', '1')]), rows = ['A', 'B'].map(id => ({ id, monthly: 10, other_use: 5 }));
+  assert.equal(supplyUse({ rows, made: rows, graph: loop, items: book(item('A', 0), item('B', 0)) }).size, 2);
 });
 
 test('sugestão de compra: lote mínimo só quando há o que comprar; fabricado aqui segue a falta', () => {

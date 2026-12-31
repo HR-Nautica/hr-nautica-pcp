@@ -63,3 +63,10 @@ test('revisão da média: vence 3 meses depois da última carga ou confirmação
   assert.equal(averageReview(['2026-11-30T12:00:00Z'], at('2027-01-01')).reviewAt, '2027-02-28');
   assert.deepEqual(averageReview([null, undefined]), { since: null, reviewAt: null, overdue: false });
 });
+
+test('suprimentos: com as vendas mês a mês, a reserva para montagem não conta o uso que as OPs já descontam', () => {
+  const months = Array.from({ length: 6 }, (_, at) => '2026-0' + (at + 1)), sales = { months, uses: months.map(() => 'usar'), items: { CON: Array(6).fill(20) } };
+  const plan = { ...program(['CON'], { CON: 120 }), imported_at: '2026-07-10T12:00:00Z' }, read = extra => { const [row] = buildSupplyRows([item('CON', 500, 0)], { program: plan, ...extra }); return [row.monthly, row.other_use, row.sale_reserve, row.available]; };
+  assert.deepEqual(read({ sales }), [120, 100, 60, 440]);
+  assert.deepEqual(read({}), [120, 0, 360, 140]);
+});
