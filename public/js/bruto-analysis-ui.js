@@ -154,7 +154,7 @@ async function renderBrutoAnalysis() {
       const parts = [[row.physical, 'saldo'], [row.polishing, 'polimento']].filter(([value]) => value > 0);
       const stockTip = parts.length > 1 ? parts.map(([value, label]) => label + ' ' + brutoPieces(value)).join(' · ') : '';
       // Origem geral das médias fica no ícone da barra; por linha, só quando mistura Tiny e planilha.
-      const averageTip = row.average_source === 'misto' ? 'Parte das hélices com média do Tiny e parte da planilha.' : '';
+      const averageTip = row.average_source === 'misto' ? 'As hélices deste bruto usam médias de fontes diferentes.' : '';
       const needTip = row.own_production ? (row.helice_op ? 'Inclui ' + brutoPieces(row.helice_op) + ' pç de Colocar OP das hélices.' : '')
         : row.purchase_triggers?.length ? 'Hélices abaixo de 2 meses: ' + row.purchase_triggers.map(item => item.sku + ' (' + brutoMonths(item.coverage) + ')').join(', ') + '.' : 'Hélices com 2 meses ou mais de cobertura: sem sugestão.';
       const tags = (row.supplier ? '<span class="ba-tag">NR</span>' : '') + (row.registered ? '' : '<span class="ba-tag ba-tag--warn">sem cadastro</span>');

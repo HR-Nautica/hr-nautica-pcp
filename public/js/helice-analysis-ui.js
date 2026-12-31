@@ -74,7 +74,10 @@ function openCoverageParameters(data) {
 function averageSourceTip(setting) {
   const date = value => value ? new Date(value.length === 10 ? value + 'T12:00:00' : value).toLocaleDateString('pt-BR') : '';
   const chosen = setting.changedBy ? ' Escolhida por ' + setting.changedBy + ' em ' + date(setting.changedAt) + '.' : '';
-  return (setting.source === 'planilha'
+  const month = value => salesMonth(value);
+  return (setting.source === 'vendas'
+    ? 'Vendas de ' + month(setting.vendas.window[0]) + ' a ' + month(setting.vendas.window.at(-1)) + ', planilha ' + setting.vendas.fileName + '.' + (setting.vendas.rush.length ? ' A compra antecipada de ' + setting.vendas.rush.map(month).join(' e ') + ' foi dividida com os 2 meses seguintes.' : '') + (setting.reviewAt ? ' Revisar em ' + date(setting.reviewAt) + '.' : '')
+    : setting.source === 'planilha'
     ? 'Média da planilha' + (setting.planilha ? ' ' + setting.planilha.fileName : '') + '; hélice fora dela usa a do Tiny.' + (setting.reviewAt ? ' Revisar em ' + date(setting.reviewAt) + '.' : '')
     : 'Última média importada do Tiny, que não é mais atualizada.') + chosen + ' Vale para Hélices, Quadro, Brutos e Buchas.';
 }
@@ -86,11 +89,12 @@ async function renderHeliceAnalysis() {
   installInfoTips();
   const totals = HeliceTableView.totals(data.items), source = data.averageSource;
   $('page-actions').innerHTML = '<button id="helice-batch">Colocar OP' + (totals.toOpen ? ' (' + totals.toOpen + ')' : '') + '</button><button class="secondary" id="analysis-sync">Atualizar PCP</button><details class="ba-menu"><summary class="secondary">Mais ações</summary><div role="menu">'
-    + '<button type="button" role="menuitem" id="helice-parameters">Parâmetros de cálculo</button><button type="button" role="menuitem" id="helice-reload">Recarregar análise</button></div></details>';
+    + '<button type="button" role="menuitem" id="helice-sales">Enviar vendas mês a mês</button><button type="button" role="menuitem" id="helice-parameters">Parâmetros de cálculo</button><button type="button" role="menuitem" id="helice-reload">Recarregar análise</button></div></details>';
   const menu = $('page-actions').querySelector('.ba-menu');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', () => { menu.open = false; }));
   $('helice-batch').onclick = () => renderHeliceBatch();
   $('analysis-sync').onclick = () => openPcpUpdate();
+  $('helice-sales').onclick = () => renderSalesImport();
   $('helice-parameters').onclick = () => openCoverageParameters(data);
   $('helice-reload').onclick = () => render();
   const months = value => coverageNumber(value) + (value < 2 ? ' mês' : ' meses');
@@ -138,22 +142,22 @@ async function renderHeliceAnalysis() {
     + '<div class="stock-stat"><small>Hélices vendidas <span id="pcp-position"></span></small><strong id="helice-total-sold">' + brutoPieces(totals.sold) + (totals.sold === null ? '' : ' pç') + '</strong></div>'
     + '<div class="stock-stat"><small>Entrar estoque para ' + goal + ' ' + infoIcon(entryTip, 'Entrar estoque') + '</small><strong id="helice-total-entry">' + (totals.entry === null ? '—' : brutoPieces(Math.round(totals.entry)) + ' pç') + '</strong></div>'
     + '<div class="stock-stat"><small>Colocar OP ' + infoIcon(suggestedTip, 'Colocar OP') + '</small><strong id="helice-total-suggested">' + brutoPieces(totals.suggested) + (totals.suggested === null ? '' : ' pç') + '</strong></div></section>'
-    + (source.overdue ? '<section class="card pb-warning average-due" role="status"><span><strong>Média de venda sem revisão há mais de 3 meses.</strong> Sugestões e prioridades usam a planilha ' + escapeHtml(source.planilha.fileName) + ', carregada em ' + new Date(source.planilha.importedAt).toLocaleDateString('pt-BR') + '.</span><button type="button" id="average-reload">Atualizar médias</button><button type="button" class="secondary" id="average-keep">Continuam valendo</button></section>' : '')
+    + (source.overdue ? '<section class="card pb-warning average-due" role="status"><span><strong>Média de venda sem revisão há mais de 3 meses.</strong> Sugestões e prioridades usam a planilha ' + escapeHtml(source[source.source].fileName) + ', carregada em ' + new Date(source[source.source].importedAt).toLocaleDateString('pt-BR') + '.</span><button type="button" id="average-reload">Atualizar médias</button><button type="button" class="secondary" id="average-keep">Continuam valendo</button></section>' : '')
     + (urgent.size ? '<section class="helice-urgent" role="status"><strong>Gerar OP urgente: ' + urgent.size + (urgent.size === 1 ? ' hélice' : ' hélices') + '</strong>' + infoIcon('Menos de ' + HeliceTableView.leadMonths + ' mês em estoque (físico − vendido) e nenhuma peça em produção. A hélice leva cerca de 1 mês para entrar no estoque. São as primeiras da tela Colocar OP; as outras sugestões de lá já têm peças em produção ou 1 mês ou mais em estoque.', 'OP urgente') + '<button type="button" class="secondary" id="helice-urgent-view" aria-pressed="false">Ver hélices</button></section>' : '')
     + '<section class="query-toolbar ba-toolbar helice-toolbar"><div class="ba-bar"><label class="ba-search">Buscar<input id="helice-search" type="search" placeholder="Produto, SKU ou bruto" autocomplete="off"></label>'
-    + '<div class="helice-average"><label>Média de venda<select id="average-source"><option value="planilha"' + (source.source === 'planilha' ? ' selected' : '') + '>Planilha</option><option value="tiny"' + (source.source === 'planilha' ? '' : ' selected') + '>Tiny</option></select></label>' + infoIcon(averageSourceTip(source), 'Média de venda') + '</div>'
+    + '<div class="helice-average"><label>Média de venda<select id="average-source">' + (source.vendas ? '<option value="vendas"' + (source.source === 'vendas' ? ' selected' : '') + '>Vendas mês a mês</option>' : '') + '<option value="planilha"' + (source.source === 'planilha' ? ' selected' : '') + '>Planilha</option><option value="tiny"' + (source.source === 'tiny' ? ' selected' : '') + '>Tiny</option></select></label>' + infoIcon(averageSourceTip(source), 'Média de venda') + '</div>'
     + '<details class="analysis-columns"><summary>Colunas <span id="analysis-column-count"></span></summary><div class="analysis-column-panel"><div class="analysis-view-presets"><button type="button" class="secondary" id="analysis-essential">Essenciais</button><button type="button" class="secondary" id="analysis-all">Todas</button></div>'
     + '<div class="analysis-column-options">' + labels.map(([label, key]) => '<label><input type="checkbox" data-column="' + key + '" ' + (visible.includes(key) ? 'checked' : '') + ' ' + (['general_priority', 'description'].includes(key) ? 'disabled' : '') + '><span>' + escapeHtml(label) + '</span></label>').join('') + '</div></div></details>'
     + '<span class="ba-count" id="helice-count" role="status" aria-live="polite"></span><span class="ba-status" id="average-source-status" role="status" aria-live="polite"></span></div></section>'
     + '<section class="helice-filters" aria-label="Situação do estoque"><div class="analysis-status-filters" id="analysis-status-filters"></div>'
-    + infoIcon('A cor usa Estoque 1 (físico − vendido) ÷ média, sem contar OP em aberto. Vermelho: vendido acima do estoque. Laranja: abaixo de ' + goal + '. Verde: ' + goal + ' ou mais. Cinza: sem venda média ou sem dados.', 'Cores') + '</section>'
+    + infoIcon('A cor usa Estoque 1 (físico − vendido) ÷ média, sem contar OP em aberto. Vermelho: vendido acima do estoque. Laranja: abaixo de ' + goal + '. Verde: ' + goal + ' ou mais. Cinza: sem venda média ou sem dados.', 'Cores') + '<button type="button" class="secondary helice-idle" id="helice-idle">Paradas</button></section>'
     + '<div class="card table-wrap helice-analysis-wrap" tabindex="0" role="region" aria-label="Análise de Hélices; role horizontalmente para ver todas as colunas"><table class="stock-table helice-analysis-table"><thead><tr></tr></thead><tbody></tbody></table></div>';
   showPcpPosition(soldTip);
   const table = $('content').querySelector('.helice-analysis-table'), tools = $('content').querySelector('.analysis-columns');
   const widths={general_priority:112,description:310,primary_sku:160,raw_code:155,location:170,entry_forecast:160,period_outgoing_quantity:165,target_stock_quantity:160,coverage_months:145};
   const renderFilters=()=>{
     if($('helice-urgent-view')){const on=statusFilter==='urgent';$('helice-urgent-view').textContent=on?'Ver todas':'Ver hélices';$('helice-urgent-view').setAttribute('aria-pressed',String(on));}
-    const groups=[['all','Todas'],['missing','Em falta','danger'],['low',`Abaixo de ${goal}`,'warning'],['covered',`${goal} ou mais`,'success'],['no-demand','Sem venda média'],['unknown','Sem informação']];
+    const groups=[['all','Todas'],['missing','Em falta','danger'],['low',`Abaixo de ${goal}`,'warning'],['covered',`${goal} ou mais`,'success'],['no-demand','Sem venda média'],['unknown','Sem informação']].filter(([key])=>key!=='unknown'||statusFilter===key||data.items.some(item=>statuses.get(item.id).key===key));
     $('analysis-status-filters').innerHTML=groups.map(([key,label,tone])=>`<button type="button" class="analysis-filter ${tone?`analysis-legend analysis-legend--${tone}`:''} ${key===statusFilter?'is-selected':''}" data-stock-status="${key}" aria-pressed="${key===statusFilter}">${label}<span>${key==='all'?data.items.length:data.items.filter(item=>statuses.get(item.id).key===key).length}</span></button>`).join('');
     $('analysis-status-filters').querySelectorAll('[data-stock-status]').forEach(button=>button.onclick=()=>{statusFilter=button.dataset.stockStatus;renderFilters();refresh();$('analysis-status-filters').querySelector(`[data-stock-status="${statusFilter}"]`).focus();});
   };
@@ -204,16 +208,17 @@ async function renderHeliceAnalysis() {
     table.querySelectorAll('[data-structure-product]').forEach(button=>button.onclick=()=>showProductDetail(button.dataset.structureProduct));
     table.querySelectorAll('[data-structure-order]').forEach(button=>button.onclick=()=>navigateErpPage('orders-helices', button.dataset.structureOrder));
   };
+  $('helice-idle').onclick = () => renderIdleHelices();
   if($('helice-urgent-view'))$('helice-urgent-view').onclick=()=>{statusFilter=statusFilter==='urgent'?'all':'urgent';renderFilters();refresh();};
   $('helice-search').oninput = refresh;
   tools.querySelectorAll('[data-column]').forEach(input=>input.onchange=()=>{visible=HeliceTableView.visibleColumns(labels.map(([,key])=>key),[...tools.querySelectorAll('[data-column]:checked')].map(control=>control.dataset.column).join(','));persistColumns();refresh();});
   const setView=keys=>{visible=HeliceTableView.visibleColumns(labels.map(([,key])=>key),keys.join(','));tools.querySelectorAll('[data-column]').forEach(input=>input.checked=visible.includes(input.dataset.column));persistColumns();refresh();};
   $('analysis-essential').onclick=()=>setView(HeliceTableView.essential);$('analysis-all').onclick=()=>setView(labels.map(([,key])=>key));
   if ($('average-reload')) {
-    $('average-reload').onclick = async () => { await navigateErpPage('analysis-brutos'); renderBrutoPlanilha(); };
+    $('average-reload').onclick = async () => { if (source.source === 'vendas') { renderSalesImport(); return; } await navigateErpPage('analysis-brutos'); renderBrutoPlanilha(); };
     $('average-keep').onclick = async event => {
       event.currentTarget.disabled = true;
-      try { await request('/api/catalog/analysis/helices/average-source', { method: 'PUT', body: JSON.stringify({ source: 'planilha', version: source.version }) }); await render(); notify('Médias confirmadas por mais 3 meses.'); }
+      try { await request('/api/catalog/analysis/helices/average-source', { method: 'PUT', body: JSON.stringify({ source: source.source, version: source.version }) }); await render(); notify('Médias confirmadas por mais 3 meses.'); }
       catch (error) { if ($('average-keep')) $('average-keep').disabled = false; notify(error.message, true); }
     };
   }
@@ -224,7 +229,7 @@ async function renderHeliceAnalysis() {
     try {
       await request('/api/catalog/analysis/helices/average-source', { method: 'PUT', body: JSON.stringify({ source: next, version: source.version }) });
       await render();
-      notify(next === 'planilha' ? 'Média de venda: planilha.' : 'Média de venda: Tiny.');
+      notify('Média de venda: ' + { vendas: 'vendas mês a mês', planilha: 'planilha', tiny: 'Tiny' }[next] + '.');
     } catch (error) { select.value = source.source; select.disabled = false; $('average-source-status').textContent = error.message; }
   };
   renderFilters();refresh();

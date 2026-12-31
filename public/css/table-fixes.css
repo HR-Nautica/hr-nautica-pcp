@@ -140,3 +140,16 @@ button:disabled {
 }
 .stock-planning-table{min-width:1450px}.stock-planning-table th.stock-number{white-space:normal;min-width:110px;max-width:155px;line-height:1.45;text-align:right}.stock-planning-table td.stock-number{text-align:right;font-variant-numeric:tabular-nums}.stock-planning-table .product-name{min-width:260px;max-width:360px;white-space:normal}.stock-planning-table .product-sku{min-width:155px}.stock-planning-table td.is-unknown{color:var(--muted)}
 .stock-planning-table{table-layout:auto}.stock-planning-table th:nth-child(n){width:auto}
+/* Hélices sem venda e meses das vendas. */
+.ba-table.ih-table { min-width: 860px; }
+.ba-table.ih-table th, .ba-table.ih-table td { padding: 8px 10px; }
+.ba-table.ih-table th { white-space: normal; }
+.ba-toolbar .ih-bar label { margin: 0; }
+.ih-table td.stock-number small { white-space: nowrap; }
+.ih-table td.stock-number small + small { white-space: normal; }
+.ba-table.ih-table td.product-name { min-width: 200px; }
+.ih-decision { min-width: 200px; }
+.ih-danger { color: var(--danger); } .ih-success { color: #4ade80; } .ih-warning { color: #fbbf24; } .ih-plain { color: var(--text); }
+.sh-months td select { min-height: 36px; width: auto; max-width: 100%; }
+.sync-metric strong span { display: inline; font-weight: 400; }
+.helice-idle { margin-left: auto; min-height: 36px; padding: 7px 12px; font-size: 13px; }

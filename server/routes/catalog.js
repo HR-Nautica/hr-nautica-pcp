@@ -15,6 +15,8 @@ import { getSupplyAnalysis, getSupplyOrders, getSupplyReceipts } from '../supply
 import { cancelSupplyLine, importSupplySheet, receiveSupplyItem, saveSupplyDue, saveSupplyMonths, saveSupplySecondary, sendSupplyOrder } from '../supply-program.js';
 import { adjustLiga, receiveLiga, saveLigaWeights } from '../liga-stock.js';
 import { getBuchaBoard } from '../bucha-board.js';
+import { importMonthlySales } from '../sales-history.js';
+import { getIdleHelices } from '../idle-helices.js';
 import { cancelOrder, previewOrderCancel } from '../order-cancel.js';
 import { previewRevert, revertLastReport } from '../order-revert.js';
 import { captureSeenAt, requireSeenAt } from '../open-guard.js';
@@ -236,6 +238,8 @@ router.post('/orders/helices/:id/execution', async (req, res, next) => {
 router.post('/orders/helices/:id/preview',async(req,res,next)=>{try{res.json({ok:true,...await previewHeliceOrder(req.params.id,req.body?.quantity)});}catch(error){reply(error,res,next);}});
 router.post('/orders/helices/:id',async(req,res,next)=>{try{res.status(201).json({ok:true,...await openHeliceOrder(req.params.id,req.body,actor(req))});}catch(error){reply(error,res,next);}});
 router.get('/analysis/helices',async(_req,res,next)=>{try{res.json({ok:true,...await getHeliceAnalysis()});}catch(error){reply(error,res,next);}});
+router.get('/analysis/helices/sem-venda',async(_req,res,next)=>{try{res.json({ok:true,...await getIdleHelices()});}catch(error){reply(error,res,next);}});
+for(const preview of [true,false])router.post('/analysis/helices/vendas'+(preview?'/preview':''),async(req,res,next)=>{try{const{buffer,fileName,expectedPlan}=fileBody(req);res.json({ok:true,...await importMonthlySales(buffer,{actor:actor(req),fileName,preview,expectedPlan,uses:req.body.uses})});}catch(error){reply(error,res,next);}});
 router.get('/analysis/helices/:id/structure',async(req,res,next)=>{try{res.json({ok:true,...await getHeliceStructure(req.params.id)});}catch(error){reply(error,res,next);}});
 router.put('/analysis/helices/average-source',async(req,res,next)=>{try{res.json({ok:true,...await saveAverageSource(req.body,actor(req))});}catch(error){reply(error,res,next);}});
 router.put('/analysis/helices/parameters',async(req,res,next)=>{try{res.json({ok:true,...await saveCoverageParameters(req.body,actor(req))});}catch(error){reply(error,res,next);}});

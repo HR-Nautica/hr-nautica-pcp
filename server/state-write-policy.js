@@ -41,7 +41,7 @@ export const PROTECTED_STATE_KEYS = Object.freeze({
 });
 
 // Dados da Diretoria e da conexão com o Tiny saem só pelas APIs próprias.
-export const PRIVATE_STATE = /^hrn_(custos_|diretoria_|tiny_conexao_)/;
+export const PRIVATE_STATE = /^hrn_(custos_|diretoria_|tiny_conexao_|vendas_)/;
 export const isPrivateStateKey = key => PRIVATE_STATE.test(String(key));
 
 export function genericStateWriteDecision(key, method) {
