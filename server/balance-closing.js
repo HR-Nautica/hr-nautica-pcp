@@ -2,7 +2,7 @@ import XLSX from 'xlsx';
 import { transaction, withConnection } from './database.js';
 import { CatalogError } from './product-catalog.js';
 import { readCurrentCosts } from './cost-sheet.js';
-import { readOwnStock, valueOwnStock } from './balance-stock.js';
+import { OWN_RULE, readOwnStock, valueOwnStock } from './balance-stock.js';
 
 // Resumo do estoque por categoria para o balanço patrimonial (pedido do responsável em 30/12/2026): valor, itens e % de cada categoria no início do mês.
 // Um fechamento por mês. A planilha do balanço, quando enviada, é o fechamento do mês dela. Sem ela, o primeiro Atualizar PCP do mês fecha sozinho:
@@ -11,7 +11,7 @@ import { readOwnStock, valueOwnStock } from './balance-stock.js';
 export const CLOSING_PREFIX = 'hrn_custos_fechamento_', POSITION_KEY = 'hrn_custos_posicao_v1', BOOK_KEY = 'hrn_custos_categorias_v1';
 export const CATEGORIES = Object.freeze({ EM: 'Embalagem', IMOBILIZADO: 'Máquinas, moldes e ferramentas', MP: 'Matéria-prima e semiacabado', OK: 'Produto para venda' });
 const round = value => Math.round(value * 100) / 100, round4 = value => Math.round(value * 1e4) / 1e4, keyOf = month => CLOSING_PREFIX + month.replace('-', '_');
-export const OWN_KINDS = Object.freeze({ processo: 'Peças em processo', bruto: 'Brutos em estoque', bucha: 'Buchas', liga: 'Liga de alumínio', material: 'Materiais contados no PCP', pronta: 'Prontas, ainda fora do Tiny' });
+export const OWN_KINDS = Object.freeze({ processo: 'Peças em processo', bruto: 'Brutos em estoque', bucha: 'Buchas prontas e em OP', liga: 'Liga de alumínio', material: 'Materiais contados no PCP', pronta: 'Prontas, ainda fora do Tiny' });
 export const monthOf = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(new Date(at)).slice(0, 7);
 
 // Regra tirada da planilha de 01/12/2026: acerta 1.878 dos 1.882 itens. Só vale para item que ainda não tem categoria na planilha.
@@ -57,10 +57,10 @@ async function saveClosing(client, month, { rows, at, source, fileName }, actor)
   const key = keyOf(month), version = await save(client, key, { month, at, source, file_name: fileName, updated_by: actor, updated_at: new Date().toISOString(), rows });
   await client.query('INSERT INTO public.audit_log(state_key,action,version,payload,actor,created_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())', [key, 'BALANCO_FECHA', version, JSON.stringify({ month, source, file_name: fileName, items: rows.length }), actor]);
 }
-// Posição gravada antes desta regra não tem a parte do PCP: usa a de agora.
+// Posição gravada por uma regra anterior: a parte do PCP é lida agora.
 async function positionRows(client, position) {
   const { items, raw } = await readCurrentCosts(client), book = await read(client, BOOK_KEY), sheet = book && await read(client, keyOf(book.month));
-  return rowsFromStock(position.stock, sheet?.source === 'planilha' ? exactBook(book.items, sheet.rows) : book?.items, items, position.own ?? await readOwnStock(client), raw);
+  return rowsFromStock(position.stock, sheet?.source === 'planilha' ? exactBook(book.items, sheet.rows) : book?.items, items, position.own?.rule === OWN_RULE ? position.own : await readOwnStock(client), raw);
 }
 
 // Fecha o mês da última posição do Tiny, se ele ainda não tiver fechamento. Antes da primeira planilha não há valor unitário nem categoria: nada é fechado.

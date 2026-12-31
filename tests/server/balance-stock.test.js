@@ -14,23 +14,26 @@ const stock = { 'HR HY 1': [3, 'HÉLICE'], 'HR BH 1': [50, 'BUCHA'], 'HR MP 1': 
 const own = { alloy: 100, lines: [
   { kind: 'bruto', sku: 'COQUILHA 22', description: 'Bruto em estoque', quantity: 2, helices: ['HR HY 1'] }, { kind: 'processo', sku: 'COQUILHA 22', description: 'Hélice em processo', quantity: 5, helices: [] },
   { kind: 'bruto', sku: 'COQUILHA 23', description: 'Bruto em estoque', quantity: 1, helices: ['HR HY 1'] }, { kind: 'bruto', sku: 'NR 22', description: 'Bruto em estoque', quantity: 2, helices: ['HR HY 2', 'HR HY 3', 'HR HY 4'] },
-  { kind: 'pronta', sku: 'HR HY 1', description: 'Pronta, ainda fora do Tiny', quantity: 1 }
-], replaced: { 'HR BH 1': { kind: 'bucha', quantity: 20, unit: 'PÇ', description: 'BUCHA' }, 'HR MP 1': { kind: 'material', quantity: 3000, unit: 'G', description: 'COLA - MP' }, 'HR LR 1': { kind: 'material', quantity: 12, unit: 'M', description: 'LATÃO' }, 'SUP 1': { kind: 'material', quantity: 999, unit: 'PÇ', description: 'CONECTOR' }, 'HR MP 2': { kind: 'material', quantity: 0, unit: 'PÇ', description: 'X - MP' } } };
+  { kind: 'pronta', sku: 'HR HY 1', description: 'Pronta, ainda fora do Tiny', quantity: 1 },
+  { kind: 'bucha', sku: 'HR BH 1', description: 'Bucha pronta para uso', quantity: 20 }, { kind: 'bucha', sku: 'HR BH 1', description: 'Bucha em OP', quantity: 1000 }
+], replaced: { 'HR MP 1': { kind: 'material', quantity: 3000, unit: 'G', description: 'COLA - MP' }, 'HR LR 1': { kind: 'material', quantity: 12, unit: 'M', description: 'LATÃO' }, 'SUP 1': { kind: 'material', quantity: 999, unit: 'PÇ', description: 'CONECTOR' }, 'HR MP 2': { kind: 'material', quantity: 0, unit: 'PÇ', description: 'X - MP' } } };
 
 test('balanço: acabado do Tiny; bruto, processo, bucha, liga e material contado do PCP', () => {
   const rows = rowsFromStock(stock, book, costs, own, { 'HR HY 1': 99, 'HR HY 2': 30, 'HR HY 3': 50 }), brief = rows.map(row => [row[0], row[2], row[3], row[4], row[5], row[7] ?? 'tiny']);
   assert.deepEqual(brief, [
     ['HR HY 1', 3, 100, 300, 'OK', 'tiny'],
+    // Bucha: soma a do Tiny, pelo valor da planilha, com a do PCP, pelo custo.
+    ['HR BH 1', 50, 8, 400, 'MP', 'tiny'],
     // Custo em kg e saldo em metros: continua o do Tiny.
     ['HR LR 1', 6, 50, 300, 'MP', 'tiny'],
     ['SUP 1', 4, 7, 28, 'OK', 'tiny'], ['HR CXA 1', 10, 2, 20, 'EM', 'tiny'],
     ['COQUILHA 22', 2, 60, 120, 'MP', 'bruto'], ['COQUILHA 22', 5, 60, 300, 'MP', 'processo'],
     // Sem peso não usa o custo da hélice; NR usa a média das hélices com custo.
     ['COQUILHA 23', 1, 0, 0, 'MP', 'bruto'], ['NR 22', 2, 40, 80, 'MP', 'bruto'],
-    ['HR HY 1', 1, 100, 100, 'OK', 'pronta'], ['HR BH 1', 20, 4, 80, 'MP', 'bucha'], ['HR MP 1', 3000, 0.01, 30, 'MP', 'material'], ['HR ALU 001', 100, 15, 1500, 'MP', 'liga']
+    ['HR HY 1', 1, 100, 100, 'OK', 'pronta'], ['HR BH 1', 20, 4, 80, 'MP', 'bucha'], ['HR BH 1', 1000, 4, 4000, 'MP', 'bucha'], ['HR MP 1', 3000, 0.01, 30, 'MP', 'material'], ['HR ALU 001', 100, 15, 1500, 'MP', 'liga']
   ]);
   const { total, categories, items } = summarize(rows);
-  assert.deepEqual([total, items, categories.map(item => [item.name, item.items])], [2858, 10, [['EM', 1], ['IMOBILIZADO', 0], ['MP', 7], ['OK', 2]]]);
+  assert.deepEqual([total, items, categories.map(item => [item.name, item.items])], [7258, 10, [['EM', 1], ['IMOBILIZADO', 0], ['MP', 7], ['OK', 2]]]);
 });
 
 test('balanço: liga não informada no PCP continua com a do Tiny', () => {

@@ -43,8 +43,9 @@ Diretoria → **Balanço** mostra, por mês, o valor, a quantidade de itens e o 
 - **Planilha do balanço enviada em Custos**: é o fechamento do mês dela, com o valor total e a categoria que estão na planilha.
 - **Sem a planilha do mês**: o primeiro **Atualizar PCP** do mês fecha sozinho, com o valor unitário e a categoria da última planilha (decisão do responsável em 31/12/2026: do Tiny, só o estoque acabado; o que está em processo vem do PCP, `server/balance-stock.js`). Os envios seguintes não mudam o mês fechado; **Refazer** troca pela última posição do Tiny.
 - Item com estoque zero ou negativo não entra. Item novo usa o custo médio do Tiny e a categoria pela regra (`categoryOf`), e aparece para conferência. Item sem custo soma zero e também aparece.
-- **Do PCP**: brutos em estoque e peças em processo, do polimento em diante (coquilha = alumínio × peso; NR = custo da planilha, pela média das hélices que o usam); buchas finalizadas, para vulcanizar, em retrabalho e aguardando recebimento, pelo custo da `custos+Helices`; liga, quando o saldo está informado; materiais já contados. Peça em "Produzindo fundido" ainda conta como liga.
-- **Do Tiny**: o acabado e os materiais que o PCP ainda não controla, listados para conferência. Os cadastros de bruto do Tiny (`B …`, `HR-HC`, `HR-HI`) não entram, para não contar a mesma peça duas vezes.
+- **Do PCP**: brutos em estoque e peças em processo, do polimento em diante (coquilha = alumínio × peso; NR = custo da planilha, pela média das hélices que o usam); buchas prontas para uso e em OP aberta, pelo custo da `custos+Helices`; liga, quando o saldo está informado; materiais já contados. Peça em "Produzindo fundido" ainda conta como liga.
+- **Buchas** (decisão do responsável em 31/12/2026): as do Tiny, pelo valor da planilha, **mais** as do PCP. A OP aberta já conta pelo preço de custo, porque a matéria-prima é comprada na abertura.
+- **Do Tiny**: o acabado, as buchas e os materiais que o PCP ainda não controla, listados para conferência. Os cadastros de bruto do Tiny (`B …`, `HR-HC`, `HR-HI`) não entram, para não contar a mesma peça duas vezes.
 - Hélice finalizada no PCP e ainda não lançada no Tiny entra como acabada, em linha própria.
 - As quantidades do PCP são as do momento do Atualizar PCP e ficam guardadas com a posição.
 - Mês fechado pela planilha do balanço continua igual à planilha.

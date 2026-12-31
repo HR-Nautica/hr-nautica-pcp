@@ -2153,11 +2153,11 @@ test('balanço: brutos, etapas, buchas, liga e material contado vêm do PCP',asy
   await order('F','HR BH 1','bucha',buchaRouting(),1,40);await order('G','HR BH 1','bucha',buchaRouting(),2,6);await order('H','H 22',null,standardRouting(),3,9,{status:'cancelled'});
   const who={actor:'ana',fileName:'balanco 01.10.26.xlsx'},file=costSheet({general:[['H 22','HÉLICE H 22',1,90],['H NR','HÉLICE H NR',1,95],['HR ALU 001','ALUMÍNIO',1,15]],helices:[['H 22','HÉLICE H 22',70],['H NR','HÉLICE H NR',66],['HR BH 1','BUCHA',4],['HR MP 1','COLA - MP',2]]});
   await importCostSheet(file,{...who,preview:false,month:'2026-10',aluminum:10,expectedPlan:(await importCostSheet(file,who)).planToken});
-  await recordPosition(admin,{'H 22':[2,'HÉLICE H 22'],'HR BH 1':[999,'BUCHA'],'HR MP 1':[999,'COLA - MP'],'HR ALU 001':[999,'ALUMÍNIO'],'B H 22':[241,'HÉLICE BRUTA'],'HR-HC-022':[500,'HÉLICE COQUILHADA DA COQUILHA 22']},{fileName:'tiny.xlsx',at:'2026-11-02T12:00:00Z'},'pcp');
+  await recordPosition(admin,{'H 22':[2,'HÉLICE H 22'],'HR BH 1':[9,'BUCHA'],'HR MP 1':[999,'COLA - MP'],'HR ALU 001':[999,'ALUMÍNIO'],'B H 22':[241,'HÉLICE BRUTA'],'HR-HC-022':[500,'HÉLICE COQUILHADA DA COQUILHA 22']},{fileName:'tiny.xlsx',at:'2026-11-02T12:00:00Z'},'pcp');
   const [closing]=(await getBalance()).closings,kinds=Object.fromEntries(closing.system.map(group=>[group.kind,group.items.map(item=>[item.sku,item.quantity,item.value])]));
-  // COQUILHA 22: 3 kg × 10. A OP A ainda está na fundição e conta como liga; a F ainda não foi usinada.
-  assert.deepEqual(kinds,{processo:[['COQUILHA 22',7,210],['COQUILHA 22',7,210],['NR 22',3,198]],bruto:[['COQUILHA 22',10,300],['NR 22',4,264]],bucha:[['HR BH 1',36,144]],liga:[['HR ALU 001',50,750]],material:[['HR MP 1',8,16]]});
-  assert.deepEqual([closing.categories.find(item=>item.name==='OK').value,closing.items,closing.pending],[180,6,[]]);
+  // COQUILHA 22: 3 kg × 10. A OP A ainda está na fundição e conta como liga; a bucha soma a do Tiny, as prontas e as OPs.
+  assert.deepEqual(kinds,{processo:[['COQUILHA 22',7,210],['COQUILHA 22',7,210],['NR 22',3,198]],bruto:[['COQUILHA 22',10,300],['NR 22',4,264]],bucha:[['HR BH 1',46,184],['HR BH 1',30,120]],liga:[['HR ALU 001',50,750]],material:[['HR MP 1',8,16]]});
+  assert.deepEqual([closing.categories.find(item=>item.name==='OK').value,closing.items,closing.pending.map(item=>[item.sku,item.quantity,item.value])],[180,6,[['HR BH 1',9,36]]]);
   const sheet=XLSX.read((await exportBalance('2026-11')).buffer,{type:'buffer'});
   assert.deepEqual([...new Set(XLSX.utils.sheet_to_json(sheet.Sheets.Itens).map(row=>row.Origem))],['Tiny','PCP']);
 });
