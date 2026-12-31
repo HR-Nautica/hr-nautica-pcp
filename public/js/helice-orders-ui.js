@@ -1,17 +1,21 @@
-// Hélices, brutos e buchas ficam numa aba só, com a escolha no topo. O botão do menu guarda a última escolha.
+// Na análise e nas ordens, hélices, brutos e buchas ficam numa aba só, com a escolha no topo. O botão do menu guarda a última escolha.
+const analysisPages = { 'analysis-helice': 'Hélices', 'analysis-brutos': 'Brutos', 'analysis-buchas': 'Buchas' };
 const orderPages = { 'orders-helices': 'Hélices', 'orders-brutos': 'Brutos', 'orders-buchas': 'Buchas' };
-function paintOrderTabs(page) {
-  const host = $('page-tabs');
-  host.hidden = !orderPages[page];
-  if (host.hidden) return;
-  if (!host.children.length) {
-    host.innerHTML = Object.entries(orderPages).map(([key, label]) => `<button type="button" class="secondary" data-order-page="${key}">${label}</button>`).join('');
-    host.onclick = event => { const key = event.target.closest('[data-order-page]')?.dataset.orderPage; if (key) navigateErpPage(key); };
+const pageTabs = { 'nav-analysis': analysisPages, 'nav-orders': orderPages };
+const pageMenu = page => Object.keys(pageTabs).find(id => pageTabs[id][page]);
+function paintPageTabs(page) {
+  const host = $('page-tabs'), menu = pageMenu(page);
+  host.hidden = !menu;
+  if (!menu) return;
+  if (host.dataset.menu !== menu) {
+    host.dataset.menu = menu;
+    host.innerHTML = Object.entries(pageTabs[menu]).map(([key, label]) => `<button type="button" class="secondary" data-tab-page="${key}">${label}</button>`).join('');
+    host.onclick = event => { const key = event.target.closest('[data-tab-page]')?.dataset.tabPage; if (key) navigateErpPage(key); };
   }
-  host.querySelectorAll('[data-order-page]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.orderPage === page)));
+  host.querySelectorAll('[data-tab-page]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.tabPage === page)));
 }
 function navigateErpPage(page, orderId){
-  if (orderPages[page]) $('nav-orders').dataset.page = page;
+  if (pageMenu(page)) $(pageMenu(page)).dataset.page = page;
   const target=document.querySelector(`nav button[data-page="${page}"]`);
   document.querySelectorAll('nav button[data-page]').forEach(button=>button.classList.toggle('active',button===target));
   const group=target.closest('.nav-items').id;
