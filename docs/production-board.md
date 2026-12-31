@@ -1,6 +1,6 @@
 # Quadro de prioridades por etapa — 21/12/2026
 
-Menu: **Produção → Quadro de prioridades** (admin). As OPs de hélices, brutos e buchas ficam numa aba só, **Ordens de Produção**, com a escolha no topo (31/12/2026). Quadro com as 9 etapas do PCP de hélices; cada coluna lista os lotes na ordem de prioridade daquela etapa. Clicar num lote de hélice abre a OP para apontar a etapa.
+Menu: **Hélices → Quadro de prioridades** (admin). As OPs de hélices, brutos e buchas ficam numa aba só, **Ordens de Produção**, com a escolha no topo (31/12/2026). Quadro com as 9 etapas do PCP de hélices; cada coluna lista os lotes na ordem de prioridade daquela etapa. Clicar num lote de hélice abre a OP para apontar a etapa.
 
 ## Decisões do responsável
 
