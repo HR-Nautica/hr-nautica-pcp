@@ -83,7 +83,7 @@ export function mergeCosts(sheet, tiny, weights = {}) {
 }
 export async function readCurrentCosts(client) {
   const [sheet] = await readSheets(client, 1), tiny = await readCosts(client), { weights } = await readLiga(client);
-  return { items: mergeCosts(sheet, tiny.items, weights), month: sheet?.month ?? null, file_name: sheet?.file_name ?? null, updated_at: sheet?.updated_at ?? null, tiny_at: tiny.updated_at };
+  return { items: mergeCosts(sheet, tiny.items, weights), raw: sheet?.raw ?? {}, month: sheet?.month ?? null, file_name: sheet?.file_name ?? null, updated_at: sheet?.updated_at ?? null, tiny_at: tiny.updated_at };
 }
 
 const products = async client => new Map((await client.query('SELECT primary_sku,description FROM public.master_items')).rows.map(row => [supplySku(row.primary_sku), row.description]));
