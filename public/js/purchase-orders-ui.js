@@ -349,23 +349,67 @@ function openPurchaseOrderModal(row, targetMonths, seenAt) {
 // OC de latão: metros, barras de 3 m, buchas atendidas e entradas com nota fiscal.
 const poMeters = value => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 }) + ' m';
 const poPending = line => Math.round((line.quantity - line.received_quantity) * 1000) / 1000;
+// A nota (XML) preenche o número e o custo por kg de cada latão; sem o XML, o custo é digitado. Cada entrada refaz o custo médio do diâmetro.
 function openLataoReceive(order) {
   const requestId = poRequestId(), pending = order.lines.filter(line => poPending(line) > 0);
-  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
-    <div class="table-wrap"><table class="ba-table la-list"><thead><tr><th>Latão</th><th class="stock-number">Pendente</th><th class="stock-number">Metros que chegaram</th></tr></thead><tbody>
-    ${pending.map((line, index) => `<tr><td><strong>${escapeHtml(line.sku)}</strong><small>${escapeHtml(line.description)} · ${escapeHtml(line.bar_note)}</small></td><td class="stock-number">${poMeters(poPending(line))}</td>
-      <td class="stock-number"><input class="po-qty" name="meters:${index}" type="number" min="0" step="any" value="${poPending(line)}" aria-label="Metros que chegaram de ${escapeHtml(line.sku)}"></td></tr>`).join('')}
-    </tbody></table></div><label>Observação (opcional)<input name="notes" maxlength="500"></label>
-    <p class="analysis-hint">Os metros entram no estoque de latão. Se chegar tudo, a OC é baixada; se chegar parte, o restante continua pendente.${pending.length > 1 ? ' Use zero no latão que não veio nesta nota.' : ''}</p>${poActorNote()}`, async form => {
-    const invoice = String(form.get('invoice') ?? '').trim(), lines = pending.map((line, index) => ({ diameter: line.diameter, meters: Number(form.get('meters:' + index)) }));
+  let nfe = null, fileBase64 = null;
+  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<label>Nota fiscal em XML<input id="la-nfe" type="file" accept=".xml,text/xml"></label><p class="analysis-hint" id="la-nfe-status" role="status" aria-live="polite">Preenche o número e o custo sozinho. Sem o XML, digite o custo por kg.</p>
+    <label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
+    <div class="la-receive">${pending.map((line, index) => `<fieldset><legend><strong>${escapeHtml(line.sku)}</strong> ${escapeHtml(line.description)}</legend>
+      <p class="analysis-hint">Pendente: ${poMeters(poPending(line))} · ${escapeHtml(line.bar_note)}</p>
+      <label class="la-item hidden">Item da nota<select name="item:${index}"></select></label>
+      <label>Metros que chegaram<input name="meters:${index}" type="number" min="0" step="any" value="${poPending(line)}"></label>
+      <label>Custo (R$ por kg)<input name="cost:${index}" type="number" min="0.01" max="10000" step="any" inputmode="decimal"></label></fieldset>`).join('')}</div>
+    <label>Observação (opcional)<input name="notes" maxlength="500"></label>
+    <p class="analysis-hint">Os metros entram no estoque de latão e o custo entra na média do diâmetro. Se chegar parte, o restante continua pendente.${pending.length > 1 ? ' Use zero no latão que não veio nesta nota.' : ''}</p>${poActorNote()}`, async form => {
+    const invoice = String(form.get('invoice') ?? '').trim();
+    const lines = pending.map((line, index) => { const item = nfe ? String(form.get('item:' + index) ?? '') : ''; return { diameter: line.diameter, meters: Number(form.get('meters:' + index)), ...(item !== '' ? { item: Number(item) } : { costKg: Number(form.get('cost:' + index)) }) }; });
     if (!invoice) throw new Error('Informe o número da nota fiscal.');
     const wrong = lines.findIndex(line => !Number.isFinite(line.meters) || line.meters < 0);
     if (wrong >= 0) throw new Error(pending[wrong].sku + ': informe os metros que chegaram, zero ou mais.');
     if (!lines.some(line => line.meters > 0)) throw new Error('Informe os metros que chegaram de ao menos um latão.');
+    const free = lines.findIndex(line => line.meters > 0 && line.item === undefined && !(line.costKg > 0));
+    if (free >= 0) throw new Error(pending[free].sku + (nfe ? ': escolha o item da nota ou digite o custo por kg.' : ': envie o XML da nota ou digite o custo por kg.'));
     const confirmExcess = poExcess(lines.map((line, index) => { const extra = Math.round((line.meters - poPending(pending[index])) * 1000) / 1000; return { sku: pending[index].sku, extra, text: poMeters(extra) }; }));
     if (confirmExcess === null) throw new Error('Confira os metros recebidos.');
-    await request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, confirmExcess, lines: lines.filter(line => line.meters > 0), invoice, notes: form.get('notes') }) });
+    const send = confirmCost => request(`/api/catalog/purchase-orders/${order.id}/receive-latao`, { method: 'POST', body: JSON.stringify({ requestId, version: order.version, confirmExcess, confirmCost, lines: lines.filter(line => line.meters > 0), nfe: fileBase64, invoice, notes: form.get('notes') }) });
+    try { await send(false); }
+    catch (error) {
+      if (error.code !== 'PO_COST_CHECK') throw error;
+      if (!confirm(error.message + '\n\nEstá certo? Dar entrada assim mesmo?')) throw new Error('Confira o item da nota, os metros e o custo.');
+      await send(true);
+    }
   });
   $('modal-save').textContent = 'Dar entrada';
   $('modal').addEventListener('close', () => { $('modal-save').textContent = 'Salvar'; }, { once: true });
+  const fields = $('modal-form').elements, status = $('la-nfe-status');
+  // Com item escolhido, o custo é o da nota; nota em outra unidade é convertida pelos metros informados.
+  const show = index => {
+    const cost = fields['cost:' + index], chosen = nfe && fields['item:' + index].value !== '' ? nfe.items[Number(fields['item:' + index].value)] : null;
+    cost.readOnly = Boolean(chosen);
+    if (!chosen) return;
+    const kg = Number(fields['meters:' + index].value) * nfe.weights[pending[index].diameter], value = chosen.cost_kg ?? (kg > 0 ? chosen.value / kg : null);
+    cost.value = value ? Math.round(value * 100) / 100 : '';
+  };
+  pending.forEach((_line, index) => { fields['item:' + index].onchange = () => { if (fields['item:' + index].value === '') fields['cost:' + index].value = ''; show(index); }; fields['meters:' + index].oninput = () => show(index); });
+  const reset = () => { nfe = fileBase64 = null; document.querySelectorAll('.la-item').forEach(label => label.classList.add('hidden')); pending.forEach((_line, index) => { fields['item:' + index].innerHTML = ''; if (fields['cost:' + index].readOnly) fields['cost:' + index].value = ''; fields['cost:' + index].readOnly = false; }); };
+  let reading = 0;
+  $('la-nfe').onchange = async event => {
+    const file = event.target.files[0], turn = ++reading;
+    reset();
+    if (!file) { status.textContent = 'Sem o XML, digite o custo por kg.'; return; }
+    status.textContent = 'Lendo a nota…';
+    try {
+      const base64 = await poFile64(file), data = await request(`/api/catalog/purchase-orders/${order.id}/nfe`, { method: 'POST', body: JSON.stringify({ fileBase64: base64, fileName: file.name }) });
+      if (turn !== reading || !status.isConnected) return;
+      nfe = data; fileBase64 = base64;
+      fields.invoice.value = nfe.number ?? '';
+      const option = item => `<option value="${item.index}">${escapeHtml(item.description)} · ${item.quantity.toLocaleString('pt-BR')} ${escapeHtml(item.unit)}</option>`;
+      pending.forEach((line, index) => { fields['item:' + index].innerHTML = nfe.items.map(option).join('') + '<option value="">Digitar o custo</option>'; fields['item:' + index].value = nfe.suggested[line.diameter] ?? ''; show(index); });
+      document.querySelectorAll('.la-item').forEach(label => label.classList.remove('hidden'));
+      const missing = pending.filter(line => nfe.suggested[line.diameter] === null || nfe.suggested[line.diameter] === undefined);
+      status.textContent = `Nota ${nfe.number} · ${nfe.supplier ?? ''}. ` + (missing.length ? 'Escolha o item de: ' + missing.map(line => line.sku).join(', ') + '.' : 'Confira o item e os metros de cada latão.');
+    } catch (error) { if (turn === reading) { status.textContent = error.message; event.target.value = ''; } }
+  };
 }
+const poFile64 = file => new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] ?? ''); reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.')); reader.readAsDataURL(file); });

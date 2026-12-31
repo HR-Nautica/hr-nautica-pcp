@@ -93,7 +93,7 @@ function drAbc(data) {
 }
 
 // ---------- Custos da planilha do balanço ----------
-const drSources = { helices: ['custos+Helices', 'Planilha do balanço, aba custos+Helices'], geral: ['vis>fin.ATUAL', 'Planilha do balanço, aba vis>fin.ATUAL'], estoque: ['Visão Financeira do Estoque', 'Planilha do balanço, aba Visão Financeira do Estoque (item com estoque negativo)'], aluminio: ['Alumínio × peso', 'Bruto fundido aqui: alumínio pago por kg vezes o peso da peça'], tiny: ['Tiny', 'Não está na planilha do balanço: usa o custo médio do Tiny'] };
+const drSources = { helices: ['custos+Helices', 'Planilha do balanço, aba custos+Helices'], geral: ['vis>fin.ATUAL', 'Planilha do balanço, aba vis>fin.ATUAL'], estoque: ['Visão Financeira do Estoque', 'Planilha do balanço, aba Visão Financeira do Estoque (item com estoque negativo)'], aluminio: ['Alumínio × peso', 'Bruto fundido aqui: alumínio pago por kg vezes o peso da peça'], nota: ['Notas de entrada', 'Latão: custo médio das notas de entrada, por diâmetro'], tiny: ['Tiny', 'Não está na planilha do balanço: usa o custo médio do Tiny'] };
 async function drCosts() {
   const body = $('dr-body'), open = () => body.isConnected && drTab === 'custos';
   body.innerHTML = '<p role="status">Carregando custos…</p>';

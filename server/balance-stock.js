@@ -1,6 +1,6 @@
 import { applyControl, readControl } from './consumo-stock.js';
 import { readHeliceOrders } from './helice-order-store.js';
-import { readLataoStock } from './latao-stock.js';
+import { brassKgPerMeter, readLataoStock } from './latao-stock.js';
 import { readLiga } from './liga-stock.js';
 import { boardStageOf, readBrutoProducts, readOpenBrutoLots } from './production-board.js';
 import { BRUTO_LAST_STAGE, FINISHED_STAGE, buchaStageOf } from './production-stages.js';
@@ -13,6 +13,7 @@ import { outsideTiny } from './tiny-position.js';
 // - Buchas: a finalizada vem do Tiny, quantidade e custo; a do PCP não entra. Do PCP entram as já usinadas (vulcanização, retrabalho e recebimento),
 //   pelo custo da custos+Helices. A OP em aberto não soma: o latão dela ainda está no estoque de latão e só sai ao registrar a Usinagem.
 // - Latão: a quantidade é sempre a do PCP, em metros por diâmetro; vira quilo pelo peso teórico da barra redonda, porque o custo é por quilo.
+//   O custo é a média das notas de entrada (brass-costs.js); diâmetro ainda sem nota usa o do Tiny.
 //   Latão sem saldo no PCP não entra e aparece numa lista (outsideBrass).
 // - Liga e materiais com o saldo no PCP. Material ainda não contado aqui continua com o saldo do Tiny.
 export const ALLOY_SKU = 'HR ALU 001';
@@ -20,12 +21,6 @@ export const ALLOY_SKU = 'HR ALU 001';
 export const OWN_RULE = 6;
 const BUCHA_NAMES = { vulcanizacao: 'Vulcanização', retrabalho: 'Retrabalho', recebimento: 'Aguardando recebimento' };
 export const isBrass = (sku, description) => /^HR LR\b/.test(sku) || /^LAT[ÃA]O (REDONDO|QUADRADO|SEXTAVADO)\b/i.test(String(description ?? '').trim());
-// Diâmetro em polegadas, como na tela Buchas: 3/4", 1", 1.1/8". kg/m = π/4 × d² × 8,5 g/cm³.
-export function brassKgPerMeter(diameter) {
-  const text = String(diameter ?? '').replace(/["']/g, ' ').trim(), found = /^(?:(\d+)[\s.]+)?(\d+)\/([1-9]\d*)$/.exec(text), whole = /^\d+$/.test(text) ? Number(text) : null;
-  const inches = found ? Number(found[1] ?? 0) + Number(found[2]) / Number(found[3]) : whole;
-  return inches ? Math.PI / 4 * (inches * 25.4) ** 2 * 8.5 / 1000 : null;
-}
 const isAlloy = sku => /^HR ALU\b/.test(sku), isFoundry = code => /^(COQUILHA \d+|INJETADA)$/.test(code);
 // Cadastros do Tiny para bruto (B …, HR-HC, HR-HI): as mesmas peças já vêm das etapas do PCP.
 export const isTinyRaw = (sku, description) => /^(B |HR-H[CI]-|COQUILHA \d|NR \d|INJETADA$)/.test(sku) || /^H[ÉE]LICE (BRUTA|COQUILHADA)/i.test(String(description ?? '').trim());
@@ -103,9 +98,9 @@ export function valueOwnStock(own, { stock = {}, book = {}, costs = {}, raw = {}
     push(sku, description, quantity, (book[sku]?.[0] || cost?.cost || 0) / factor, category, kind);
   }
   for (const { diameter, sku, meters } of brassLines(own, stock)) {
-    const weight = brassKgPerMeter(diameter), metric = unitFactor(book[sku]?.[2] ?? costs[sku]?.unit ?? 'KG', 'M');
+    const weight = brassKgPerMeter(diameter), nota = [costs[sku], costs['LATÃO ' + diameter]].find(cost => cost?.source === 'nota'), metric = nota ? null : unitFactor(book[sku]?.[2] ?? costs[sku]?.unit ?? 'KG', 'M');
     // Custo por metro, se houver, dispensa o peso.
-    if (weight && meters > 0) push(sku, `Latão redondo ${diameter} · ${String(meters).replace('.', ',')} m`, metric ? meters : meters * weight, (book[sku]?.[0] || costs[sku]?.cost || 0) / (metric ?? 1), 'MP', 'latao');
+    if (weight && meters > 0) push(sku, `Latão redondo ${diameter} · ${String(meters).replace('.', ',')} m · ${nota ? 'custo médio das notas' : 'custo do Tiny, ainda sem nota'}`, metric ? meters : meters * weight, (nota?.cost || book[sku]?.[0] || costs[sku]?.cost || 0) / (metric ?? 1), 'MP', 'latao');
   }
   if (alloyKnown) push(ALLOY_SKU, 'Liga de alumínio', own.alloy, book[ALLOY_SKU]?.[0] || costs[ALLOY_SKU]?.cost || 0, 'MP', 'liga');
   return { rows, skip: (sku, description) => dropped.has(sku) || own.brass && isBrass(sku, description) || isTinyRaw(sku, description) || alloyKnown && isAlloy(sku) };

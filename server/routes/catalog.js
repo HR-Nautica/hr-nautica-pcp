@@ -18,7 +18,7 @@ import { getBuchaBoard } from '../bucha-board.js';
 import { cancelOrder, previewOrderCancel } from '../order-cancel.js';
 import { previewRevert, revertLastReport } from '../order-revert.js';
 import { captureSeenAt, requireSeenAt } from '../open-guard.js';
-import { createLataoOrder, receiveLataoOrder } from '../purchase-orders.js';
+import { createLataoOrder, previewLataoInvoice, receiveLataoOrder } from '../purchase-orders.js';
 import { cancelPurchaseOrder, closePurchaseOrder, createPurchaseOrder, exportOpenPurchaseOrders, exportPurchaseOrder, getPurchaseSuggestion, listPurchaseOrders, receivePurchaseOrder } from '../purchase-orders.js';
 import { exportStockInventory, importStockInventory } from '../stock-inventory.js';
 import { addBomLine, addRoutingStep, CatalogError, createProduct, deactivateProduct, deleteBomLine, deleteRoutingStep, deleteStep, deleteSupplier, getProduct, listProducts, listSteps, listStock, listSuppliers, saveStep, saveSupplier, updateProduct } from "../product-catalog.js";
@@ -57,6 +57,9 @@ router.post('/purchase-orders', async (req, res, next) => {
 });
 router.post('/purchase-orders/latao', async (req, res, next) => {
   try { res.status(201).json({ ok: true, ...await createLataoOrder(requireSeenAt(req.body), actor(req)) }); } catch (error) { reply(error, res, next); }
+});
+router.post('/purchase-orders/:id/nfe', async (req, res, next) => {
+  try { res.json({ ok: true, ...await previewLataoInvoice(req.params.id, fileBody(req).buffer) }); } catch (error) { reply(error, res, next); }
 });
 router.post('/purchase-orders/:id/receive-latao', async (req, res, next) => {
   try { res.json({ ok: true, ...await receiveLataoOrder(req.params.id, req.body, actor(req)) }); } catch (error) { reply(error, res, next); }

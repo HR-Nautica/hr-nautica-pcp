@@ -8,6 +8,16 @@ export const LATAO_STOCK_KEY = 'hrn_latao_stock_v1';
 const PLANILHA_KEY = 'hrn_bucha_planilha_v1', SETTINGS_KEY = 'hrn_bucha_settings_v1';
 const LOCK = "SELECT pg_advisory_xact_lock(hashtext('latao-stock-v1'))";
 const MAX_MOVEMENTS = 300;
+// Diâmetro em polegadas, como na tela Buchas: 3/4", 1", 1.1/8".
+export function brassInches(diameter) {
+  const text = String(diameter ?? '').replace(/["']/g, ' ').trim(), found = /^(?:(\d+)[\s.]+)?(\d+)\/([1-9]\d*)$/.exec(text);
+  return found ? Number(found[1] ?? 0) + Number(found[2]) / Number(found[3]) : /^[1-9]\d*$/.test(text) ? Number(text) : null;
+}
+// Peso teórico da barra redonda: π/4 × d² × 8,5 g/cm³.
+export function brassKgPerMeter(diameter) {
+  const inches = brassInches(diameter);
+  return inches ? Math.PI / 4 * (inches * 25.4) ** 2 * 8.5 / 1000 : null;
+}
 export const roundMeters = value => Math.round(Number(value) * 1000) / 1000;
 
 async function readState(client, key) {
