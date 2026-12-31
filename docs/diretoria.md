@@ -12,7 +12,10 @@ Pedido do responsável: uma aba só do diretor, com faltas e o motivo, giro, acu
 | Indicador | Conta |
 |---|---|
 | **Faltou** | Vendido − estoque físico, nos itens de venda (hélices e suprimentos). Peça pronta que o Tiny ainda não mostra conta como estoque. A lista também traz o que faltou nos últimos 30 dias e já foi resolvido. |
-| **Motivo** (regra do responsável) | Venda de 30 dias maior que 2 × a média do mês: **vendeu acima da cobertura**, está ok. Fora disso, **atraso** se o que falta já está em pedido ou em produção, ou **planejamento** se não está. |
+| **Motivo** (regra do responsável, 31/12/2026; `server/shortage-cause.js`) | Venda de 30 dias maior que 2 × a média do mês: **vendeu acima da média**, está ok. Fora disso: **compras**, OC aberta há mais de 20 dias; **produção**, OP aberta há mais que os meses em produção da cobertura; **cobertura**, sem pedido que cobrisse a falta ou pedido aberto quando o estoque já não durava o prazo dele. Pode ter mais de um. |
+| **Cobertura do dia** | Estoque livre do último Atualizar PCP até a abertura do pedido ÷ média atual, até 180 dias atrás. Sem posição daquele dia, não aparece e não pesa no motivo. |
+| **Falta já resolvida** | Vale o que estava aberto no pior dia da falta e quanto o pedido levou para chegar. Pedido aberto depois é cobertura. |
+| **Sem data** | Pedido da carga inicial, sem a data de abertura. Se já passou do prazo desde a carga, conta como atraso. |
 | **Venda de 30 dias** | Pelas planilhas do Atualizar PCP: pedidos novos + o que saiu do estoque, somando de volta as entradas lançadas no Tiny. Entrada que não passou pelo ERP esconde parte da venda. |
 | **Ruptura** | Itens com média de saída e estoque livre zero ou menos ÷ itens com média de saída e saldo conhecido. |
 | **Giro** | Saída de 12 meses ÷ estoque, os dois pelo custo do item. No total, a saída é só a dos itens de venda; nas famílias, é o consumo de cada uma. |

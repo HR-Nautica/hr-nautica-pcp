@@ -1,6 +1,9 @@
 "use strict";
 // Aba Diretoria: faltas e o motivo, giro, acuracidade, ruptura, curva ABC e custos. Contas e acesso em server/diretoria.js; custos em server/cost-sheet.js; balanço em server/balance-closing.js.
-const DR_API = '/api/diretoria', drReasons = { venda: ['Vendeu acima da cobertura', 'A venda dos últimos 30 dias passou de 2 vezes a média do mês. Está ok.'], atraso: ['Atraso', 'O que falta já está em pedido ou em produção, mas ainda não chegou.'], planejamento: ['Planejamento', 'O que está em pedido ou em produção não cobre a falta.'] };
+const DR_API = '/api/diretoria', drReasons = {
+  cobertura: ['Cobertura', 'O estoque estava curto: não havia pedido, ele não cobria a falta, ou foi aberto quando o estoque já não durava até ele chegar.'],
+  compras: ['Compras', 'A OC já estava aberta e passou do prazo para chegar.'], producao: ['Produção', 'A OP já estava aberta e passou do prazo.'],
+  semdata: ['Sem data', 'Há pedido aberto, mas é da carga inicial: o sistema não sabe quando foi feito.'], venda: ['Vendeu acima da média', 'A venda dos últimos 30 dias passou de 2 vezes a média do mês. Está ok.'] };
 const drTabs = { faltas: 'Faltas', giro: 'Giro e ruptura', abc: 'Curva ABC', custos: 'Custos', balanco: 'Balanço' };
 let drTab = 'faltas';
 const drNumber = (value, digits = 0) => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: digits }), drPercent = value => value === null ? '—' : drNumber(value * 100, 1) + '%';
@@ -25,11 +28,11 @@ async function renderDiretoria() {
   if (!here()) return;
   installInfoTips();
   const { total } = data, now = data.items.filter(item => item.shortage?.now), tile = (label, value, note, tip, bad) => '<div class="dr-tile' + (bad ? ' dr-tile--bad' : '') + '"><span>' + label + infoIcon(tip, label) + '</span><strong>' + value + '</strong><small>' + note + '</small></div>';
-  const count = reason => now.filter(item => item.shortage.reason === reason).length, wrong = count('atraso') + count('planejamento');
+  const wrong = now.filter(item => !item.shortage.reasons.includes('venda')).length, causes = ['cobertura', 'compras', 'producao'].map(reason => [now.filter(item => item.shortage.reasons.includes(reason)).length, drReasons[reason][0].toLowerCase()]).filter(([count]) => count).map(([count, name]) => drNumber(count) + ' ' + name).join(' · ');
   $('page-actions').innerHTML = '<button class="secondary" id="dr-release">Liberar aba</button>';
   $('dr-release').onclick = () => openModal('Liberar a aba Diretoria', 'DIRETORIA', '<p>Você deixa de ser o dono da aba. O próximo administrador que a abrir pode ficar com ela.</p>', async () => { await request(DR_API + '/release', { method: 'POST', body: '{}' }); });
   $('content').innerHTML = '<section class="dr-tiles" aria-label="Resumo">'
-    + tile('Faltando agora', drNumber(now.length), now.length ? drNumber(wrong) + ' por atraso ou planejamento' : 'nenhum item', 'Itens de venda com vendido maior que o estoque.', wrong > 0)
+    + tile('Faltando agora', drNumber(now.length), now.length ? causes || 'venda acima da média' : 'nenhum item', 'Itens de venda com vendido maior que o estoque. O mesmo item pode ter mais de um motivo.', wrong > 0)
     + tile('Ruptura', drPercent(total.rupture), drNumber(total.ruptures) + ' de ' + drNumber(total.moving - total.no_balance) + ' itens que giram', 'Itens com saída no mês e sem estoque livre (estoque menos vendido igual a zero ou menos).')
     + tile('Giro do estoque', drTurn(total.turnover), total.turnover === null ? 'falta o custo dos itens' : 'por ano · dura ' + drMonths(total.coverage), 'Saída de um ano dos itens de venda, pelo custo, dividida pelo valor de todo o estoque.')
     + tile('Acuracidade', drPercent(total.accuracy), total.counted ? drNumber(total.right) + ' de ' + drNumber(total.counted) + ' itens contados' : 'nenhuma contagem ainda', 'Itens em que a última contagem, em até 12 meses, bateu com o saldo do sistema. A primeira contagem de um item não entra.')
@@ -58,16 +61,26 @@ function drList({ page, rows, columns, filters, row, empty }) {
   paint();
 }
 
+// O pedido que explica a falta: quando abriu, quanto o estoque durava naquele dia e quanto demorou.
+function drWhy({ reasons, order, others, target }) {
+  if (reasons.includes('venda')) return '';
+  if (!order) return 'Nenhuma OP ou OC aberta quando faltou.';
+  const number = order.number ? (/^[A-Z]/.test(order.number) ? '' : order.type + ' ') + order.number : order.type, days = drNumber(order.days ?? 0) + (order.days === 1 ? ' dia' : ' dias');
+  const cover = order.coverage === null ? '' : order.coverage <= 0 ? ', já em falta' : ', com ' + drNumber(order.coverage, 1) + (order.coverage >= 1.95 ? ' meses' : ' mês') + ' de estoque' + (target ? ' (meta ' + drNumber(target, 1) + ')' : '');
+  return escapeHtml(number) + (order.opened ? ' aberta em ' + drDay(order.opened + 'T12:00:00-03:00') + (order.after ? ', depois de faltar' : cover) + (order.closed ? '; levou ' : '; há ') + days : order.since ? ' já existia em ' + drDay(order.since + 'T12:00:00-03:00') + (order.closed ? '' : ', há ' + days) : ' sem data de abertura')
+    + ' · prazo ' + drNumber(order.limit) + (order.arrived && !order.closed ? '. Chegou, falta conferir' : '') + (others ? '. Mais ' + drNumber(others) + (others === 1 ? ' pedido' : ' pedidos') : '') + '.';
+}
 function drShortages(data) {
-  const rows = data.items.filter(item => item.shortage), order = { planejamento: 0, atraso: 1, venda: 2 };
-  $('dr-body').innerHTML = drBar(drSelect('dr-when', 'Quando', '', [['now', 'Agora (' + rows.filter(item => item.shortage.now).length + ')'], ['all', '30 dias (' + rows.length + ')']]) + drSelect('dr-reason', 'Motivo', 'Todos', Object.entries(drReasons).map(([key, [name]]) => [key, name])))
-    + drTable('Itens que faltaram') + '<p class="dr-foot">Venda de 30 dias calculada pelas planilhas do Atualizar PCP: pedidos novos mais o que saiu do estoque.' + (data.sales.complete ? '' : ' <b>O histórico começa em ' + drDay(data.sales.since) + ' e ainda não tem 30 dias</b>: a venda do mês pode estar menor que a real, e o motivo pode mudar.') + '</p>';
-  drList({ page: 'dr-faltas', rows, empty: 'Nada faltando para os filtros escolhidos.', filters: [['dr-when', (item, value) => value === 'all' || item.shortage.now], ['dr-reason', (item, value) => item.shortage.reason === value]], columns: [
-    { label: 'Motivo', first: 'asc', get: item => order[item.shortage.reason] * 1e9 - item.shortage.quantity, tip: 'Vendeu acima da cobertura: venda de 30 dias maior que 2 vezes a média do mês. Fora disso: atraso, se o que falta já está em pedido ou em produção; planejamento, se não está.' },
+  const rows = data.items.filter(item => item.shortage), keys = Object.keys(drReasons), order = item => Math.min(...item.shortage.reasons.map(reason => keys.indexOf(reason)));
+  $('dr-body').innerHTML = drBar(drSelect('dr-when', 'Quando', '', [['now', 'Agora (' + rows.filter(item => item.shortage.now).length + ')'], ['all', '30 dias (' + rows.length + ')']]) + drSelect('dr-reason', 'Motivo', 'Todos', Object.entries(drReasons).map(([key, [name]]) => [key, name + ' (' + rows.filter(item => item.shortage.reasons.includes(key)).length + ')'])))
+    + drTable('Itens que faltaram') + '<p class="dr-foot">Prazo da OC: ' + data.rule.oc + ' dias. Prazo da OP: os meses em produção definidos na cobertura. A cobertura do dia só aparece quando havia Atualizar PCP até a abertura do pedido. Venda de 30 dias calculada pelas planilhas do Atualizar PCP: pedidos novos mais o que saiu do estoque.' + (data.sales.complete ? '' : ' <b>O histórico começa em ' + drDay(data.sales.since) + ' e ainda não tem 30 dias</b>: a venda do mês pode estar menor que a real, e o motivo pode mudar.') + '</p>';
+  $('sp-head').closest('table').classList.add('dr-why');
+  drList({ page: 'dr-faltas', rows, empty: 'Nada faltando para os filtros escolhidos.', filters: [['dr-when', (item, value) => value === 'all' || item.shortage.now], ['dr-reason', (item, value) => item.shortage.reasons.includes(value)]], columns: [
+    { label: 'Motivo', first: 'asc', get: item => order(item) * 1e9 - item.shortage.quantity, tip: 'Cobertura: o estoque estava curto quando o pedido foi aberto, ou não havia pedido que cobrisse a falta. Compras: OC aberta há mais de ' + data.rule.oc + ' dias. Produção: OP fora do prazo. Vendeu acima da média: mais de 2 vezes a média em 30 dias, está ok.' },
     { label: 'Item', text: true, get: item => item.description }, { label: 'Faltou', get: item => item.shortage.quantity }, { label: 'Vendido', get: item => item.sold }, { label: 'Estoque', get: item => item.physical, tip: 'Estoque físico, mais as peças prontas que ainda não foram lançadas no Tiny.' },
     { label: 'Venda 30 dias', get: item => item.month_sales }, { label: 'Média do mês', get: item => item.sale_monthly }, { label: 'Em pedido', get: item => item.on_order, tip: 'Em pedido de compra ou em produção.' }],
-  row: item => { const { reason, now, quantity, at } = item.shortage, [name, why] = drReasons[reason];
-    return '<tr><td><span class="dr-reason dr-reason--' + reason + '" title="' + why + '">' + name + '</span>' + (item.sale_monthly > 0 ? '' : '<small>sem média cadastrada</small>') + '</td>' + drItem(item) + drCell('<strong>' + drNumber(quantity, 2) + '</strong>' + (now ? '' : '<small>já resolvido, em ' + drDay(at) + '</small>')) + drCell(drNumber(item.sold ?? 0, 2)) + drCell(drNumber(item.physical + (item.awaiting ?? 0), 2))
+  row: item => { const { reasons, now, quantity, at } = item.shortage, why = drWhy(item.shortage);
+    return '<tr><td>' + reasons.map(reason => '<span class="dr-reason dr-reason--' + reason + '" title="' + drReasons[reason][1] + '">' + drReasons[reason][0] + '</span>').join(' ') + (why ? '<small>' + why + '</small>' : '') + (item.sale_monthly > 0 ? '' : '<small>sem média cadastrada</small>') + '</td>' + drItem(item) + drCell('<strong>' + drNumber(quantity, 2) + '</strong>' + (now ? '' : '<small>já resolvido, em ' + drDay(at) + '</small>')) + drCell(drNumber(item.sold ?? 0, 2)) + drCell(drNumber(item.physical + (item.awaiting ?? 0), 2))
       + drCell(drNumber(item.month_sales, 1) + (item.sale_monthly > 0 ? '<small>' + drNumber(item.month_sales / item.sale_monthly, 1) + '× a média</small>' : '')) + drCell(item.sale_monthly > 0 ? drNumber(item.sale_monthly, 1) : '—') + drCell(item.on_order ? drNumber(item.on_order, 2) : '—') + '</tr>'; } });
 }
 
