@@ -353,7 +353,7 @@ const poPending = line => Math.round((line.quantity - line.received_quantity) * 
 function openLataoReceive(order) {
   const requestId = poRequestId(), pending = order.lines.filter(line => poPending(line) > 0);
   let nfe = null, fileBase64 = null;
-  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<label>Nota fiscal em XML<input id="la-nfe" type="file" accept=".xml,text/xml"></label><p class="analysis-hint" id="la-nfe-status" role="status" aria-live="polite">Preenche o número e o custo sozinho. Sem o XML, digite o custo por kg.</p>
+  openModal(`Dar entrada · ${order.number}`, 'COMPRAS', `<label>Nota fiscal em XML<input id="la-nfe" type="file" accept=".xml,text/xml"></label><p class="analysis-hint" id="la-nfe-status" role="status" aria-live="polite">Preenche o número e o custo sozinho. Sem o XML, digite o custo por kg, já com IPI e frete da nota.</p>
     <label>Número da nota fiscal<input name="invoice" maxlength="60" required autocomplete="off"></label>
     <div class="la-receive">${pending.map((line, index) => `<fieldset><legend><strong>${escapeHtml(line.sku)}</strong> ${escapeHtml(line.description)}</legend>
       <p class="analysis-hint">Pendente: ${poMeters(poPending(line))} · ${escapeHtml(line.bar_note)}</p>
